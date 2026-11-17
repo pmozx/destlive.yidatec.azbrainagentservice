@@ -5,6 +5,7 @@
 #   构建上下文 = 仓库根目录（由 devops/scripts/package.sh 调用）：
 #     docker build -f devops/config/Dockerfile \
 #       --build-arg NPM_REGISTRY=... --build-arg PYPI_INDEX_URL=... \
+#       --build-arg DEBIAN_MIRROR=... \
 #       -t <IMAGE_NAME>:<TAG> .
 #
 #   本工程为前后端一体化：前端在镜像内构建（node 阶段），产物并入后端
@@ -65,10 +66,28 @@ ENV PATH="/home/.venv/bin:${PATH}"
 
 WORKDIR /home
 
+# Debian apt 镜像：默认走国内 TUNA 源（fonts-noto-cjk 等大包下载更快）；
+# 置空或在构建命令里传 --build-arg DEBIAN_MIRROR= 保留基础镜像的官方源。
+# bookworm 的源定义可能是 deb822（/etc/apt/sources.list.d/debian.sources）
+# 或传统 list（/etc/apt/sources.list），两者都改写，只替换域名、保留路径
+# （deb.debian.org/debian-security 与 security.debian.org 均映射到 <镜像>/debian-security）。
+ARG DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn
+
 # 文档预处理依赖：LibreOffice 无 GUI 转换 + 中文字体。放在 Python 依赖层之前，
 # 仅本层变化时才重装依赖。draw/math 不能省：缺失会导致 PDF 丢图/公式空白；
 # --no-install-recommends 下不会拉 JRE，headless 转换不执行宏。
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# 源改写与安装放在同一层，改镜像地址会重建本层，但后续 uv 依赖层仍可复用
+RUN set -eu; \
+    if [ -n "${DEBIAN_MIRROR}" ]; then \
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+            [ -f "$f" ] || continue; \
+            sed -i -E "s#https?://(security\.debian\.org|deb\.debian\.org)#https://${DEBIAN_MIRROR}#g" "$f"; \
+        done; \
+        echo "apt 源已切换至 https://${DEBIAN_MIRROR}"; \
+        grep -rhE '^(deb |URIs:)' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null || true; \
+    fi; \
+    apt-get update -o Acquire::Retries=3; \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
         libreoffice-writer \
         libreoffice-calc \
         libreoffice-impress \

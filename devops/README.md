@@ -154,7 +154,8 @@ service_brain_agent/
 
 - `WORKDIR=/home`：`app/config/path_conf.py` 的 `BASE_DIR` 由代码位置推导为 `/home`（仓库内的 `backend/`），日志写 `/home/logs`（compose 挂载 `devops/data/logs`）、静态资源读 `/home/static`；
 - 镜像**不含 `backend/env/`**：`Dockerfile.dockerignore` 排除，`package.sh` 构建后再断言 `/home/env` 为空、且无前端工程目录；
-- 依赖源：`backend/uv.lock` 已固化镜像源地址；内网构建可传 `--build-arg PYPI_INDEX_URL=<私有源>` 与 `--build-arg NPM_REGISTRY=<私有 npm 源>`（默认 `https://registry.npmmirror.com`）。
+- 依赖源：`backend/uv.lock` 已固化镜像源地址；内网构建可传 `--build-arg PYPI_INDEX_URL=<私有源>` 与 `--build-arg NPM_REGISTRY=<私有 npm 源>`（默认 `https://registry.npmmirror.com`）；
+- apt 源：运行阶段安装 LibreOffice 与中文字体走 `--build-arg DEBIAN_MIRROR`（默认 `mirrors.tuna.tsinghua.edu.cn`，与阿里云/中科大等镜像同构：替换域名、保留 `/debian`、`/debian-security` 路径）。传空值 `--build-arg DEBIAN_MIRROR=` 保留基础镜像的官方 `deb.debian.org`；apt 更新/安装均带 `Acquire::Retries=3`。
 
 ### 4.3 镜像 tag 与推送
 
@@ -623,6 +624,7 @@ bash devops/scripts/manual/deploy.sh prod <image_tag>
 | `NODE_IMAGE`            | `deploy-defaults.sh`            | `node:22-alpine`                                           | 前端构建基础镜像                        |
 | `NPM_REGISTRY`          | `deploy-defaults.sh`            | `https://registry.npmmirror.com`                           | 前端依赖源                              |
 | `PYPI_INDEX_URL`        | `deploy-defaults.sh`            | 空（用 `uv.lock` 固化源）                                   | 可选：覆盖 Python 依赖源                |
+| `DEBIAN_MIRROR`         | `deploy-defaults.sh`            | `mirrors.tuna.tsinghua.edu.cn`                             | 构建期 apt 源域名（置空用官方源）       |
 | `DOCKER_REPO_USERNAME` / `DOCKER_REPO_PASSWORD` | 执行机环境变量 | 无                                                         | 可选；两者须同时提供，仅本次登录用       |
 
 > 容器名、compose 项目名、共享网络名不设变量：三者都固定为 `service-brain-agent`，写在

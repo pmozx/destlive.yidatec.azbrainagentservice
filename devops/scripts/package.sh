@@ -6,7 +6,8 @@ set -e
 #
 #   - 依赖变量（默认值见 deploy-defaults.sh，可被执行机环境变量覆盖）：
 #               DOCKER_REPO_URL、DOCKER_REPO_NAMESPACE、IMAGE_NAME_APP、
-#               PYTHON_IMAGE、NODE_IMAGE、NPM_REGISTRY、PYPI_INDEX_URL
+#               PYTHON_IMAGE、NODE_IMAGE、NPM_REGISTRY、PYPI_INDEX_URL、
+#               DEBIAN_MIRROR
 #   - 镜像仓库凭证不入库：执行机一次性 docker login 预认证；或导出
 #     DOCKER_REPO_USERNAME / DOCKER_REPO_PASSWORD（两者须同时提供，仅本次登录用）
 #   - 构建产物 tag 写入 image_tag.txt，供同 Job 内的部署脚本读取
@@ -49,6 +50,9 @@ if [ -n "${NPM_REGISTRY:-}" ]; then
 fi
 if [ -n "${PYPI_INDEX_URL:-}" ]; then
     BUILD_ARGS+=(--build-arg "PYPI_INDEX_URL=${PYPI_INDEX_URL}")
+fi
+if [ -n "${DEBIAN_MIRROR:-}" ]; then
+    BUILD_ARGS+=(--build-arg "DEBIAN_MIRROR=${DEBIAN_MIRROR}")
 fi
 
 docker build \

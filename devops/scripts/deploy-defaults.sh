@@ -46,6 +46,8 @@ init_deploy_env() {
     export NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
     # 留空表示按 uv.lock 内固化的源下载；内网构建时可导出私有源地址
     export PYPI_INDEX_URL="${PYPI_INDEX_URL:-}"
+    # Debian apt 镜像域名（构建期装 LibreOffice/中文字体）；置空保留官方 deb.debian.org
+    export DEBIAN_MIRROR="${DEBIAN_MIRROR:-mirrors.tuna.tsinghua.edu.cn}"
 
     # compose 形态（容器名 / 项目名 / 共享网络名固定为 service-brain-agent，不设变量）
     export APP_PORT="${APP_PORT:-8002}"
