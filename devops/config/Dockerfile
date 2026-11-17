@@ -65,6 +65,22 @@ ENV PATH="/home/.venv/bin:${PATH}"
 
 WORKDIR /home
 
+# 文档预处理依赖：LibreOffice 无 GUI 转换 + 中文字体。放在 Python 依赖层之前，
+# 仅本层变化时才重装依赖。draw/math 不能省：缺失会导致 PDF 丢图/公式空白；
+# --no-install-recommends 下不会拉 JRE，headless 转换不执行宏。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libreoffice-writer \
+        libreoffice-calc \
+        libreoffice-impress \
+        libreoffice-draw \
+        libreoffice-math \
+        fonts-noto-cjk \
+        fonts-wqy-zenhei \
+        fonts-liberation \
+        fontconfig \
+    && fc-cache -fv \
+    && rm -rf /var/lib/apt/lists/*
+
 # 先装依赖：uv 按 uv.lock 精确还原（--frozen：锁文件与 pyproject.toml 不一致即失败），
 # 仅 backend/pyproject.toml / backend/uv.lock 变更时重建该层；--no-install-project 不把
 # 本工程自身装进 venv（服务以 /home 为 CWD 直接跑 app 包）

@@ -237,6 +237,44 @@ class Settings(BaseSettings):
         description="页图预签名 URL 有效期（秒），默认 7 天；每次投影响应都按该值重签",
     )
 
+    # ---- 文档预处理（流水线第一步：Office 高保真转 PDF、文本编码归一）----
+    # Office 转换走 LibreOffice 无头子进程（参数见 core/document/converter.py）；
+    # 全部带默认值，未配置时行为与接入前一致（总开关打开但环境无 soffice 时回退直解）。
+    PREPROCESS_ENABLE: bool = Field(
+        default=True, description="是否启用文档预处理步骤；false 时按原始文件直接解析（完全回到接入前行为）"
+    )
+    PREPROCESS_OFFICE_ENABLE: bool = Field(default=True, description="是否用 LibreOffice 把 Office 文档转成 PDF")
+    PREPROCESS_SOFFICE_BIN: str = Field(
+        default="",
+        description="soffice 可执行文件路径；留空依次探测 PATH 上的 soffice/libreoffice 与常见安装路径",
+    )
+    PREPROCESS_TIMEOUT_SECONDS: float = Field(
+        default=120.0, description="单个文档转换超时（秒）；超时杀进程树并按 504 语义失败"
+    )
+    PREPROCESS_MAX_CONCURRENCY: int = Field(
+        default=1, description="LibreOffice 转换并发上限（进程级共享）；单实例峰值约 200–600MB，建议 1–2"
+    )
+    PREPROCESS_MAX_PDF_BYTES: int = Field(
+        default=50 * 1024 * 1024, description="转换后 PDF 大小告警阈值（字节，只告警不中断）"
+    )
+    PREPROCESS_EXCEL_SINGLE_PAGE: bool = Field(
+        default=True,
+        description="Excel 转 PDF 时每张工作表压成单页（SinglePageSheets，LO 7.2+），保证宽高一致",
+    )
+    PREPROCESS_OFFICE_FALLBACK: bool = Field(
+        default=True,
+        description="Office 转换失败时是否回退为按原文件解析；加密文档仍直接失败（不降级）",
+    )
+    PREPROCESS_KEEP_ARTIFACT: bool = Field(
+        default=True, description="是否把归一化后的 PDF 归档到对象存储（parse-normalized/，依赖 S3_ENABLE）"
+    )
+    PREPROCESS_PROFILE_DIR: str = Field(
+        default="", description="LibreOffice profile 根目录；留空用系统临时目录（每次转换仍建独立子目录）"
+    )
+    PREPROCESS_REQUIRED: bool = Field(
+        default=False, description="启动自检：开启时检测不到 LibreOffice 直接拒绝启动（生产建议开启）"
+    )
+
     # ==================== AI 问答检索生成策略（kb 域：/v1 检索 + 问答、/kb/chat 管理端） ====================
     # 检索与生成的「策略」参数收口在这里，换模型无需改代码（模型地址见 LLM_* / EMBEDDING_* / RERANK_*）。
     # KB_LLM_TIMEOUT / KB_LLM_FIRST_TOKEN_TIMEOUT / KB_CHAT_STREAM_* 由 /kb/chat/ask/stream 消费；

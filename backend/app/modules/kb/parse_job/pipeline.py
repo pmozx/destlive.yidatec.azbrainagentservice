@@ -1,4 +1,4 @@
-"""解析流水线（#01 / #02 的执行体）：类型与容量校验 → 拉取 → 解析 → 切片/FAQ → 页图 → 建议。
+"""解析流水线（#01 / #02 的执行体）：类型与容量校验 → 拉取 → 预处理 → 解析 → 切片/FAQ → 页图 → 建议。
 
 为什么整条流水线在领域层而不是契约接入层：
 
@@ -39,15 +39,16 @@ from app.core.agents import PURPOSE_PARSE_FAQ, load_profile
 from app.core.clients import get_llm_client
 from app.core.clients.download import DOWNLOAD_TIMEOUT_SECONDS, DownloadError, download_bytes
 from app.core.clients.s3 import get_s3_client
+from app.core.document import DocumentPreprocessor, PreprocessedDocument
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.rag import ChunkedDocument, TextChunk, parse_and_chunk, split_text, supported_suffixes
-from app.core.rag.page_render import render_pdf_pages
+from app.core.rag.page_render import extract_page_map, render_pdf_pages
 from app.core.rag.parsers import ParsedDocument
 from app.utils.page_locator import PageLocator
 
 from ..parse_result.preview import preview_available, upload_pages
-from .artifacts import archive_document, artifacts_available
+from .artifacts import archive_document, archive_normalized, artifacts_available, load_normalized
 from .service import KbParseJobService
 from .step import (
     PARSE_STEPS,
@@ -58,6 +59,7 @@ from .step import (
     STEP_FAQ,
     STEP_PAGES,
     STEP_PERSIST,
+    STEP_PREPROCESS,
     STEP_PROGRESS,
     STEP_SKIPPED,
     STEP_SUCCEEDED,
@@ -67,6 +69,9 @@ from .step import (
 
 PARSE_JOB_SERVICE = KbParseJobService()
 STEP_SERVICE = KbParseStepService()
+
+# 预处理器的信号量是进程级共享的，因此整条流水线复用同一个实例即可（无状态）
+PREPROCESSOR = DocumentPreprocessor()
 
 # FAQ 提取的质量与格式约束（prompt_text 由 GSI 提供，这里补「输出形状 + 条目自足」的硬约束）。
 # 两类噪声必须堵住：问题脱离原文就看不懂（「它有哪些特点？」）、答案是半句话（「该研究旨在」），
@@ -409,10 +414,11 @@ async def _resume_point(
     if step not in steps:
         return 0, {}
     index = steps.index(step)
-    if steps[index] == STEP_ARTIFACTS:
-        # artifacts 吃的是解析器给的对象（图片字节 / 版面 JSON），事后再取不回来，
-        # 只能与 extract 同跑。chunk 不在此列：它只需要正文与页码快照，
-        # 换切块口径时可以只重切片、不重新解析（重跑一次 MinerU 是分钟级成本）。
+    if steps[index] in (STEP_PREPROCESS, STEP_EXTRACT, STEP_ARTIFACTS):
+        # 这三步必须同轮：preprocess 产出的归一化字节不进台账（JSONB 放不下二进制），
+        # extract 吃的就是那份字节；artifacts 吃的是解析器给的对象（图片字节 / 版面 JSON），
+        # 事后再取不回来。一次转换是秒级成本，远低于把二进制落库的复杂度。
+        # chunk 不在此列：它只需要正文与页码快照，换切块口径时可以只重切片、不重新解析。
         index = 0
     while index > 0:
         ready, outputs = await STEP_SERVICE.completed_before(
@@ -494,7 +500,7 @@ async def run_parse_job(
     object_key: str | None = None,
     file_url: str | None = None,
 ) -> None:
-    """后台流水线：解析 → 归档产物 → FAQ/分片 → 页图 → 建议 → 写产物。
+    """后台流水线：预处理 → 解析 → 归档产物 → FAQ/分片 → 页图 → 建议 → 写产物。
 
     每一步都落一行台账（含耗时、失败原因、续跑快照），失败一律转 ``failed``；
     ``failure_code`` / ``failure_message`` 由调用方给：它们落库后会被原样回传，
@@ -514,6 +520,7 @@ async def run_parse_job(
         chunk_step = STEP_FAQ if resource_type == "faq" else STEP_CHUNK
         restored_extract = outputs.get(STEP_EXTRACT) or {}
         restored_chunks = outputs.get(chunk_step) or {}
+        restored_preprocess = outputs.get(STEP_PREPROCESS) or {}
         text = str(restored_extract.get("text") or "")
         page_map: list[tuple[str, int]] = [
             (str(item[0]), int(item[1])) for item in restored_extract.get("page_map") or []
@@ -528,18 +535,77 @@ async def run_parse_job(
         # 解析器对象只在 extract 同轮可得；不走 extract 时不依赖它们（见 _resume_point）
         document: ParsedDocument | None = None
         chunked: ChunkedDocument | None = None
+        # 原件只拉一次：preprocess 与 extract 共用这次字节（否则同一文件走两遍网络）
+        source: bytes | None = data
+        preprocessed: PreprocessedDocument | None = None
 
-        # ── extract：取源 + 解析（快照口径：正文/页码/告警，供后续步骤续跑） ──
+        # ── preprocess：类型嗅探 + Office 转 PDF / 文本编码归一（解析的输入口径） ──
+        if STEP_PREPROCESS in todo:
+            async with _track_step(job_id, attempt, STEP_PREPROCESS) as step:
+                if not settings.PREPROCESS_ENABLE:
+                    step.skip("文档预处理未启用（PREPROCESS_ENABLE=false）。")
+                else:
+                    if source is None:
+                        source = await _load_source(object_key, file_url)
+                    preprocessed = await asyncio.to_thread(PREPROCESSOR.process, file_name, source)
+                    warnings.extend(preprocessed.warnings)
+                    detail: dict[str, Any] = {
+                        "kind": str(preprocessed.kind),
+                        "converted": preprocessed.converted,
+                        "engine": preprocessed.engine,
+                        "input_bytes": len(source),
+                        "output_bytes": len(preprocessed.data),
+                        "elapsed_ms": preprocessed.elapsed_ms,
+                        "warnings": list(preprocessed.warnings),
+                    }
+                    for key in ("pages", "family", "source_suffix", "conversion_ms"):
+                        value = preprocessed.meta.get(key)
+                        if value not in (None, ""):
+                            detail[key] = value
+                    snapshot: dict[str, Any] = {
+                        "kind": str(preprocessed.kind),
+                        "converted": preprocessed.converted,
+                        "name": preprocessed.name,
+                        "warnings": list(preprocessed.warnings),
+                    }
+                    if preprocessed.is_pdf and settings.PREPROCESS_KEEP_ARTIFACT and artifacts_available():
+                        try:
+                            captured = await asyncio.to_thread(
+                                archive_normalized, job_id, preprocessed.data, attempt=attempt
+                            )
+                        except Exception as exc:  # noqa: BLE001 归档只是排查/续跑快照，失败不影响解析
+                            logger.warning("归一化 PDF 归档失败（job_id={}）：{}", job_id, exc)
+                        else:
+                            snapshot["object_key"] = captured["object_key"]
+                            detail["normalized_bytes"] = captured["size"]
+                    step.record(detail=detail, output=snapshot)
+
+        # ── extract：取源 + 解析（优先用归一化输入；快照口径：正文/页码/告警） ──
         if STEP_EXTRACT in todo:
             async with _track_step(job_id, attempt, STEP_EXTRACT) as step:
-                content = data if data is not None else await _load_source(object_key, file_url)
-                chunked = await parse_and_chunk(Path(file_name), data=content)
+                if source is None:
+                    source = await _load_source(object_key, file_url)
+                parse_name = preprocessed.name if preprocessed is not None else file_name
+                parse_data = preprocessed.data if preprocessed is not None else source
+                chunked = await parse_and_chunk(Path(parse_name), data=parse_data)
                 document = chunked.document
                 text = document.text.strip()
                 if not text:
                     raise CustomException(msg="文档解析后无有效内容。", status_code=status.HTTP_400_BAD_REQUEST)
                 page_map = list(document.page_map)
-                warnings = ["解析内容过短，请人工确认解析质量。"] if len(text) < 20 else []
+                page_map_source = "mineru" if page_map else ""
+                # MinerU flash 模式不返回版面块，页图/目录会因缺页码而无法联动：
+                # 归一化 PDF 就在手里，按页抽文本兜底，分片仍能回填 page_from/page_to。
+                if not page_map and preprocessed is not None and preprocessed.is_pdf:
+                    try:
+                        page_map = await asyncio.to_thread(extract_page_map, preprocessed.data)
+                    except Exception as exc:  # noqa: BLE001 页码只是辅助定位，失败不影响解析
+                        logger.warning("PDF 页文本提取失败（job_id={}）：{}", job_id, exc)
+                    else:
+                        page_map_source = "pdf-text" if page_map else ""
+                # preprocess 的告警（转换回退 / 编码归一）必须保留，不能在这里覆盖掉
+                if len(text) < 20:
+                    warnings.append("解析内容过短，请人工确认解析质量。")
                 step.record(
                     detail={
                         "parser": str(document.meta.get("parser") or ""),
@@ -547,6 +613,7 @@ async def run_parse_job(
                         "chars": len(text),
                         "images": len(document.images),
                         "section_chunks": len(chunked.chunks),
+                        "page_map_source": page_map_source,
                     },
                     output={
                         "text": text,
@@ -590,8 +657,9 @@ async def run_parse_job(
                     warnings.extend(faq_warnings)
                 else:
                     if chunked is not None:
-                        # 首次解析：复用 extract 已切好的分片
-                        pieces, page_source = chunked.chunks, chunked.document.page_map
+                        # 首次解析：复用 extract 已切好的分片；页码优先用 extract 步回填后的映射
+                        # （MinerU 无版面块时已由 PDF 页文本兜底）
+                        pieces, page_source = chunked.chunks, page_map or chunked.document.page_map
                     else:
                         # 续跑（仅重切片）：按快照正文现切，切片策略只在 core.rag 一处
                         if not text:
@@ -608,19 +676,36 @@ async def run_parse_job(
                         )
                 step.record(detail={"chunks": len(chunks)}, output={"chunks": chunks, "warnings": warnings})
 
-        # ── pages：PDF 页图（非致命，失败只告警） ────────────────────────────
+        # ── pages：PDF 页图（非致命，失败只告警；Office 用归一化后的 PDF） ──
         if STEP_PAGES in todo:
             async with _track_step(job_id, attempt, STEP_PAGES) as step:
-                if Path(file_name).suffix.lower() != ".pdf" or not preview_available():
-                    step.skip("非 PDF 或未开启页图能力（PARSE_PREVIEW_ENABLE/S3_ENABLE）。")
+                if not preview_available():
+                    step.skip("未开启页图能力（PARSE_PREVIEW_ENABLE/S3_ENABLE）。")
                 else:
-                    content = data if data is not None else await _load_source(object_key, file_url)
-                    pages, page_warnings, page_error = await _build_pages(job_id, content)
-                    warnings.extend(page_warnings)
-                    if page_error:
-                        step.degrade(page_error)
+                    content: bytes | None = None
+                    if preprocessed is not None and preprocessed.is_pdf:
+                        content = preprocessed.data
+                    elif preprocessed is None and Path(file_name).suffix.lower() == ".pdf":
+                        content = source if source is not None else await _load_source(object_key, file_url)
+                    elif preprocessed is None:
+                        # 续跑：preprocess 未重跑，但上一轮转换成功时留了归一化 PDF 快照
+                        stored_key = str(restored_preprocess.get("object_key") or "")
+                        if stored_key and artifacts_available():
+                            try:
+                                content = await asyncio.to_thread(load_normalized, stored_key)
+                            except Exception as exc:  # noqa: BLE001 页图只是预览，读不到就跳过
+                                logger.warning(
+                                    "归一化 PDF 读取失败（job_id={} key={}）：{}", job_id, stored_key, exc
+                                )
+                    if content is None:
+                        step.skip("没有可渲染的 PDF（非 PDF、转换已关闭或归一化快照不可用）。")
                     else:
-                        step.record(detail={"pages": len(pages)}, output={"pages": pages})
+                        pages, page_warnings, page_error = await _build_pages(job_id, content)
+                        warnings.extend(page_warnings)
+                        if page_error:
+                            step.degrade(page_error)
+                        else:
+                            step.record(detail={"pages": len(pages)}, output={"pages": pages})
 
         # ── suggest：建议元数据（纯本地推导，不额外调模型） ──────────────────
         if STEP_SUGGEST in todo:

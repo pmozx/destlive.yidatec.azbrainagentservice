@@ -18,15 +18,23 @@ from app.utils.page_locator import build_page_map
 
 from .parsers import ParsedDocument, ParsedImage, register_parser
 
-# MinerU 支持且本地内置解析器不覆盖的类型（.txt/.md/.html 仍走本地，省一次上传）
+# MinerU 支持且本地内置解析器不覆盖的类型（.txt/.md/.html 仍走本地，省一次上传）。
+# rtf/docm/xlsm/pptm 与 odf 会先被预处理转成 PDF，这里列出来是为了让上传白名单放行。
 MINERU_SUFFIXES: tuple[str, ...] = (
     ".pdf",
     ".doc",
     ".docx",
+    ".docm",
     ".ppt",
     ".pptx",
+    ".pptm",
     ".xls",
     ".xlsx",
+    ".xlsm",
+    ".rtf",
+    ".odt",
+    ".ods",
+    ".odp",
     ".png",
     ".jpg",
     ".jpeg",

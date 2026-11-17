@@ -7,6 +7,7 @@
 
 键布局（一次解析一份完整快照，全局前缀由 ``S3_KEY_PREFIX`` 再加）：
 
+    parse-normalized/<job_id>/<attempt>/normalized.pdf  预处理产物（Office 转出的 PDF）
     parse-artifacts/<job_id>/full.md            解析正文（MinerU 为版面还原后的 Markdown）
     parse-artifacts/<job_id>/content_list.json  版面块列表（精准解析才有，flash 模式为空）
     parse-artifacts/<job_id>/images/001-<name>  内嵌图片（序号前缀避免同名覆盖）
@@ -28,9 +29,12 @@ from app.core.rag.parsers import ParsedDocument
 
 # 对象键前缀：与原件（parse-sources）、页图（parse-previews）隔离，便于各自配生命周期
 _KEY_PREFIX = "parse-artifacts"
+# 预处理产物单独前缀：它是「解析输入」而非解析产物，生命周期与排查口径都不同
+_NORMALIZED_PREFIX = "parse-normalized"
 
 MARKDOWN_NAME = "full.md"
 CONTENT_LIST_NAME = "content_list.json"
+NORMALIZED_NAME = "normalized.pdf"
 
 # ``job_id`` / 图片名都来自外部，做白名单替换，杜绝 ``../`` 之类的键穿越
 _UNSAFE_JOB_ID = re.compile(r"[^A-Za-z0-9._-]")
@@ -54,6 +58,37 @@ def _image_name(name: str, index: int) -> str:
     if "." not in stem:
         stem = f"{stem}.png"
     return f"{index:03d}-{stem}"
+
+
+def normalized_key(job_id: str, attempt: int = 1) -> str:
+    """归一化 PDF 的对象键：按 ``attempt`` 隔离，重跑不会覆盖上一轮排查现场。"""
+    return f"{_NORMALIZED_PREFIX}/{_UNSAFE_JOB_ID.sub('_', job_id)}/{max(1, int(attempt))}/{NORMALIZED_NAME}"
+
+
+def archive_normalized(
+    job_id: str,
+    data: bytes,
+    *,
+    attempt: int = 1,
+    client: S3Client | None = None,
+) -> dict[str, Any]:
+    """把预处理产出的 PDF 上传到对象存储，返回可落库的键与大小。
+
+    同步阻塞（boto3 上传走网络），调用方请用 ``asyncio.to_thread`` 包一层。
+    保留它主要是为了排查「解析结果为什么是这样」与续跑页图：归一化后的字节
+    不可能塞进步骤台账的 JSONB，只能落到对象存储。
+    """
+    bucket = client or get_s3_client()
+    key = normalized_key(job_id, attempt)
+    bucket.upload_bytes(data, key, content_type="application/pdf")
+    logger.info("归一化 PDF 已归档：job_id={} attempt={} key={} size={}B", job_id, attempt, key, len(data))
+    return {"object_key": key, "size": len(data)}
+
+
+def load_normalized(object_key: str, *, client: S3Client | None = None) -> bytes:
+    """按对象键取回归一化 PDF（续跑页图 / 管理端预览用）；同步阻塞，调用方放线程里跑。"""
+    bucket = client or get_s3_client()
+    return bucket.download_bytes(object_key)
 
 
 def archive_document(

@@ -92,10 +92,31 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ MinerU 解析器安装失败（二进制文档将不可解析）: {e!s}")
 
-    # 对象存储：启用时保证桶存在，页图预览与文档原件都依赖它；失败只告警，
-    # 真正上传时 S3ClientError 会转成可读错误，不拖住启动
     from app.config.setting import settings
 
+    # 文档预处理：Office → PDF 依赖 LibreOffice。启动期只探测一次（找不到 soffice 时
+    # 不会发起子进程），默认只告警——本地没装时 PDF/文本仍能解析，Office 回退直解；
+    # PREPROCESS_REQUIRED=true 时检测失败直接拒绝启动（生产建议开启）
+    if settings.PREPROCESS_OFFICE_ENABLE:
+        from app.core.document import LibreOfficeConverter
+
+        try:
+            version = await asyncio.to_thread(LibreOfficeConverter().version)
+        except Exception as e:
+            version = None
+            logger.error(f"❌ LibreOffice 检测异常: {e!s}")
+        if version:
+            logger.info("==== 文档预处理就绪：{} ====", version)
+        else:
+            logger.warning(
+                "⚠️ 未检测到 LibreOffice：Office 文档将回退为直解；"
+                "需要高保真请安装 LibreOffice 或配置 PREPROCESS_SOFFICE_BIN"
+            )
+            if settings.PREPROCESS_REQUIRED:
+                raise RuntimeError("PREPROCESS_REQUIRED=true，但未检测到可用的 LibreOffice。")
+
+    # 对象存储：启用时保证桶存在，页图预览与文档原件都依赖它；失败只告警，
+    # 真正上传时 S3ClientError 会转成可读错误，不拖住启动
     if settings.S3_ENABLE and settings.S3_AUTO_CREATE:
         from app.core.clients import get_s3_client
 

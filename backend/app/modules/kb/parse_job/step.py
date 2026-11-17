@@ -4,8 +4,8 @@
 
 1. 要按「状态 + 开始时间」扫卡住的步骤（超时改判失败），JSONB 走不了索引；
 2. 重跑会追加新的 ``attempt`` 行，历史必须留着——页面要回答「上一轮是哪一步失败的」；
-3. ``output`` 是续跑快照（解析文本 + 页码映射、FAQ 切片），读路径与台账不同，
-   台账投影一律不带它，避免把几十 KB 文本塞进轮询响应。
+3. ``output`` 是续跑快照（归一化 PDF 的对象键、解析文本 + 页码映射、FAQ 切片），
+   读路径与台账不同，台账投影一律不带它，避免把几十 KB 文本塞进轮询响应。
 
 ``attempt`` 是乐观锁：重跑时任务行 ``attempt += 1``，旧协程写产物/改状态时
 条件里必须带自己的 ``attempt``，握手失败就放弃——否则卡死的旧执行迟到的结果
@@ -32,7 +32,9 @@ STEP_FAILED = "failed"
 STEP_SKIPPED = "skipped"
 PARSE_STEP_STATUSES: tuple[str, ...] = (STEP_RUNNING, STEP_SUCCEEDED, STEP_FAILED, STEP_SKIPPED)
 
-# 步骤口径（顺序即执行顺序）：``faq`` 与 ``chunk`` 互斥，按 resource_type 二选一
+# 步骤口径（顺序即执行顺序）：``preprocess`` 把 Office 转成 PDF / 文本归一；
+# ``faq`` 与 ``chunk`` 互斥，按 resource_type 二选一
+STEP_PREPROCESS = "preprocess"
 STEP_EXTRACT = "extract"
 STEP_ARTIFACTS = "artifacts"
 STEP_FAQ = "faq"
@@ -41,6 +43,7 @@ STEP_PAGES = "pages"
 STEP_SUGGEST = "suggest"
 STEP_PERSIST = "persist"
 PARSE_STEPS: tuple[str, ...] = (
+    STEP_PREPROCESS,
     STEP_EXTRACT,
     STEP_ARTIFACTS,
     STEP_FAQ,
@@ -52,6 +55,7 @@ PARSE_STEPS: tuple[str, ...] = (
 
 # 每步完成后的进度（进度只认这张表，pipeline 不再自带一份数字，避免两处漂移）
 STEP_PROGRESS: dict[str, int] = {
+    STEP_PREPROCESS: 15,
     STEP_EXTRACT: 35,
     STEP_ARTIFACTS: 45,
     STEP_FAQ: 55,
@@ -62,7 +66,9 @@ STEP_PROGRESS: dict[str, int] = {
 }
 
 # 失败即中断任务的步骤；``artifacts`` / ``pages`` 是增强能力，失败只降级成告警
-FATAL_STEPS: frozenset[str] = frozenset({STEP_EXTRACT, STEP_FAQ, STEP_CHUNK, STEP_SUGGEST, STEP_PERSIST})
+FATAL_STEPS: frozenset[str] = frozenset(
+    {STEP_PREPROCESS, STEP_EXTRACT, STEP_FAQ, STEP_CHUNK, STEP_SUGGEST, STEP_PERSIST}
+)
 
 
 class KbParseStepModel(MappedBase):
@@ -82,7 +88,9 @@ class KbParseStepModel(MappedBase):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="主键ID")
     job_id: Mapped[str] = mapped_column(String(64), nullable=False, comment="parse_job.uuid")
     attempt: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False, comment="第几次执行（1 起）")
-    step: Mapped[str] = mapped_column(String(32), nullable=False, comment="extract/artifacts/faq/chunk/pages/suggest/persist")
+    step: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="preprocess/extract/artifacts/faq/chunk/pages/suggest/persist"
+    )
     status: Mapped[str] = mapped_column(
         String(16),
         default=STEP_RUNNING,
@@ -104,7 +112,7 @@ class KbParseStepModel(MappedBase):
     error_message: Mapped[str | None] = mapped_column(Text, default=None, nullable=True, comment="步骤失败原因")
     detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False, comment="轻量元数据（解析器/页数/条数）")
     output: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB, default=None, nullable=True, comment="续跑快照（extract/faq 才有；台账投影不返回）"
+        JSONB, default=None, nullable=True, comment="续跑快照（preprocess/extract/faq 等才有；台账投影不返回）"
     )
 
 

@@ -52,7 +52,9 @@ class KbParseStepOutSchema(BaseModel):
 
     id: int = Field(..., description="记录行 ID")
     attempt: int = Field(..., description="第几次执行（1 起）")
-    step: str = Field(..., description="extract/artifacts/faq/chunk/pages/suggest/persist")
+    step: str = Field(
+        ..., description="preprocess/extract/artifacts/faq/chunk/pages/suggest/persist"
+    )
     status: str = Field(..., description="running/succeeded/failed/skipped")
     fatal: bool = Field(..., description="失败是否中断任务（false=降级继续）")
     started_time: DateTimeStr = Field(..., description="开始时间")
@@ -61,12 +63,18 @@ class KbParseStepOutSchema(BaseModel):
     error_code: str | None = Field(default=None, description="步骤失败码")
     error_message: str | None = Field(default=None, description="步骤失败原因 / 跳过原因")
     detail: dict[str, Any] = Field(default_factory=dict, description="轻量元数据（解析器/页数/条数）")
+    preview_url: str | None = Field(
+        default=None,
+        description="文档预处理产出的 PDF 预览路径（仅 preprocess 行；相对 API 前缀，同源代理给 pdf.js）",
+    )
 
 
 class KbParseRetrySchema(BaseModel):
     """重跑请求：缺省从上一轮失败的那一步继续。"""
 
-    from_step: Literal["extract", "artifacts", "faq", "chunk", "pages", "suggest", "persist"] | None = Field(
+    from_step: Literal[
+        "preprocess", "extract", "artifacts", "faq", "chunk", "pages", "suggest", "persist"
+    ] | None = Field(
         default=None,
         description=(
             "从哪一步重跑；缺省取上一轮第一处失败的步骤，再往前自动回退到有快照的位置。"

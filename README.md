@@ -214,23 +214,41 @@ MINERU_MODEL=vlm                 # 精准解析模型：vlm / pipeline / html
 MINERU_TIMEOUT=300               # 轮询总超时（秒），大文档成分钟级
 MINERU_OCR=true                  # 扫描件必须开
 MINERU_LANGUAGE=ch
+
+# 文档预处理（流水线第一步）：Office 经 LibreOffice 高保真转 PDF，再交给 MinerU 解析
+PREPROCESS_ENABLE=true           # 总开关；false 时完全回到接入前行为
+PREPROCESS_OFFICE_ENABLE=true
+PREPROCESS_SOFFICE_BIN=          # 留空自动探测 soffice/libreoffice（容器内为 /usr/bin/soffice）
+                                 # Windows 本机填 soffice.com（exe 是 GUI 子系统，--version 无输出会被误判未安装）
+PREPROCESS_TIMEOUT_SECONDS=120
+PREPROCESS_MAX_CONCURRENCY=1     # 进程级共享；单实例峰值约 200–600MB，建议 1–2
+PREPROCESS_MAX_PDF_BYTES=52428800
+PREPROCESS_EXCEL_SINGLE_PAGE=true  # 每张工作表压成一页，保证宽高一致（需 LibreOffice 7.2+）
+PREPROCESS_OFFICE_FALLBACK=true  # 转换失败回退按原文件解析；加密文档仍直接失败
+PREPROCESS_KEEP_ARTIFACT=true    # 归一化 PDF 归档到 parse-normalized/（步骤预览与页码回退都依赖它，需 S3_ENABLE）
+PREPROCESS_PROFILE_DIR=          # LibreOffice profile 根目录；留空用系统临时目录
+PREPROCESS_REQUIRED=false        # true 时启动自检不到 LibreOffice 直接拒绝启动（生产建议开启）
 ```
 
-解析器分工（`app/core/rag/parsers.py` + `app/core/rag/mineru.py`）：
+解析器分工（`app/core/document/preprocess.py` + `app/core/rag/parsers.py` + `app/core/rag/mineru.py`）：
 
 | 文件类型 | 处理方式 |
 | --- | --- |
-| `.pdf` `.doc(x)` `.ppt(x)` `.xls(x)` `.png/.jpg/.jpeg/.bmp/.tif/.tiff/.webp` | MinerU（启动时由 `install_mineru_parser()` 按 `MINERU_ENABLE` 注册，`prepend` 优先） |
-| `.txt` `.md` `.csv` `.json` `.yaml` `.log` | 内置纯文本解析器（UTF-8 BOM → UTF-8 → GB18030），不浪费一次上传 |
-| `.html` `.htm` | 内置 HTML 解析器（剥离标签与 script/style） |
+| `.doc(x)/.docm` `.xls(x)/.xlsm` `.ppt(x)/.pptm` `.rtf` `.odt/.ods/.odp` | 预处理用 LibreOffice 无头转 PDF（Excel 默认单页工作表）→ MinerU 按 PDF 解析 |
+| `.pdf` | 预处理校验文件头/页数/加密状态后原样交 MinerU |
+| `.png/.jpg/.jpeg/.bmp/.tif/.tiff/.webp` | 预处理校验魔数后交 MinerU |
+| `.txt` `.md` `.csv` `.json` `.yaml` `.log` | 预处理去 BOM/编码归一为 UTF-8，再交内置纯文本解析器（不浪费一次上传） |
+| `.html` `.htm` | 预处理识别编码并归一为 UTF-8，再交内置 HTML 解析器（剥离标签与 script/style） |
 
-MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片时用单调游标按文本前缀回填 `page_no`（一级匹配不上退到窗口匹配、仍不中沿用上一块页码）。
+步骤台账新增首步 `preprocess`（进度 15%）：台账记录真实类型、是否转换、引擎版本、输入/输出字节与耗时；转换失败按 `PREPROCESS_OFFICE_FALLBACK` 决定回退直解（步骤记 succeeded + 告警）还是任务失败。预处理的 PDF（Office 转换结果或 PDF 直通原件）会归档到 `parse-normalized/<job_id>/<attempt>/normalized.pdf`；步骤接口返回同源预览路径 `preview_url`（`/api/v1/kb/parse-jobs/preprocess/{job_id}/preview?attempt=N`），由后端代理读取 PDF 后交给前端 pdf.js，历史轮次各看各的 PDF，也不依赖对象存储的跨域配置。
+
+MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片时用单调游标按文本前缀回填 `page_no`（一级匹配不上退到窗口匹配、仍不中沿用上一块页码）。**flash 模式没有 `content_list`**，此时流水线用归一化 PDF 逐页抽文本兜底（`extract` 步骤 `detail.page_map_source=pdf-text`），让「解析产物 → 目录 / 页码」仍能定位页图；页图本身也始终从归一化 PDF 渲染，Office 文档不需要再转一次。页数超过 `PARSE_PREVIEW_MAX_PAGES` 时页图只到前 N 页，可点「PDF 原页」用 pdf.js 查看后续页面。
 两件事要注意：
 
-1. **flash 与 precise 差别很大**：未配 `MINERU_API_TOKEN` 走 flash，只回 Markdown —— 既没有 `content_list`（页码只能留空），也没有图片（落不了 `content_list.json` / `images/`）。要页码与完整产物必须配 token 走 precise；
+1. **flash 与 precise 差别很大**：未配 `MINERU_API_TOKEN` 走 flash，只回 Markdown —— 没有 `content_list`（页码改由 PDF 文本兜底）也没有图片（落不了 `content_list.json` / `images/`）。要完整版面产物必须配 token 走 precise；
 2. MinerU 的提交+轮询是分钟级阻塞调用，一律在解析线程池里执行，不占事件循环。
 
-解析产物正文不入对象存储（`full.md` / `content_list.json` 只作为契约 #01/#02 的返回载荷存在），落库的是 `sbp_ai_kb_parse_result` 与 `sbp_ai_kb_chunk`；**唯一进对象存储的是 PDF 页图**（`parse-previews/` 下，供 `#02 result.pages` 预签名预览）。
+解析产物正文不入对象存储：落库的是 `sbp_ai_kb_parse_result` 与 `sbp_ai_kb_chunk`。对象存储里与解析相关的对象分三类：PDF 页图（`parse-previews/`，供 `#02 result.pages` 预签名预览）、MinerU 完整产物（`parse-artifacts/` 下的 `full.md` / `content_list.json` / `images/`）、预处理归一化 PDF（`parse-normalized/`，供步骤预览、页码回退与续跑页图）。pdf.js 预览不直连对象存储：后端 `/api/v1/kb/parse-jobs/preprocess/{job_id}/preview` 同源代理读取归一化 PDF（支持 HTTP Range），因此**不需要给桶配 CORS**；页图 `<img>` 仍用预签名 URL。
 
 联调验收用 `app/scripts/contract/verify_m1.py`（服务已启动后执行，退出码非 0 即验收不达标）：
 

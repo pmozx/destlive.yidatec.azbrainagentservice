@@ -9,8 +9,8 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Path, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Path, Query, Request, UploadFile, status
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
@@ -78,6 +78,56 @@ async def get_parse_job_steps_controller(
     """单条任务的每步执行记录（含历史轮次）：耗时、失败原因、降级/跳过说明。"""
     result = await KbParseJobAdminService(db).list_steps(job_id)
     return SuccessResponse(data=result, msg="获取解析步骤成功")
+
+
+@KbParseJobRouter.get(
+    "/preprocess/{job_id}/preview",
+    summary="02-3 预览预处理 PDF",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}, "description": "归一化 PDF 字节流"}},
+)
+async def preview_preprocess_pdf_controller(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    job_id: Annotated[str, Path(description="契约 job_id", min_length=1, max_length=64)],
+    attempt: Annotated[int | None, Query(ge=1, description="执行轮次；缺省取最近一轮")] = None,
+) -> Response:
+    """同源代理读取归一化 PDF：pdf.js 不再直连对象存储，规避桶未配置 CORS 的跨域错误。
+
+    支持 ``Range``：pdf.js 默认按块拉取，整包回吐会让大文档重复下载；
+    首字节与总长都在内存里，切片即可，不必再做流式改造。
+    """
+    content = await KbParseJobAdminService(db).load_preprocess_pdf(job_id, attempt)
+    total = len(content)
+    headers = {
+        "Content-Disposition": 'inline; filename="normalized.pdf"',
+        "Cache-Control": "private, max-age=60",
+        "X-Content-Type-Options": "nosniff",
+        "Accept-Ranges": "bytes",
+    }
+    range_header = (request.headers.get("range") or "").strip()
+    if range_header.startswith("bytes=") and total > 0:
+        try:
+            spec = range_header.removeprefix("bytes=").split(",")[0]
+            start_text, _, end_text = spec.partition("-")
+            if start_text:
+                start = int(start_text)
+                end = int(end_text) if end_text else total - 1
+            else:  # 后缀区间 bytes=-N：取最后 N 字节
+                start = max(0, total - int(end_text))
+                end = total - 1
+        except ValueError:
+            start, end = 0, total - 1
+        start = max(0, min(start, total - 1))
+        end = max(start, min(end, total - 1))
+        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        return Response(
+            content=content[start : end + 1],
+            status_code=status.HTTP_206_PARTIAL_CONTENT,
+            media_type="application/pdf",
+            headers=headers,
+        )
+    return Response(content=content, media_type="application/pdf", headers=headers)
 
 
 @KbParseJobRouter.post(

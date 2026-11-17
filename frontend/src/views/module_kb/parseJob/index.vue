@@ -262,8 +262,17 @@
                   <el-table-column label="说明" min-width="220" show-overflow-tooltip>
                     <template #default="{ row }">{{ stepSummary(row) }}</template>
                   </el-table-column>
-                  <el-table-column label="操作" width="118" align="center">
+                  <el-table-column label="操作" width="156" align="center">
                     <template #default="{ row }">
+                      <el-button
+                        v-if="row.step === 'preprocess' && row.preview_url"
+                        link
+                        type="primary"
+                        size="small"
+                        @click="openStepPreview(row)"
+                      >
+                        预览
+                      </el-button>
                       <el-button
                         v-if="row.status === 'failed'"
                         link
@@ -275,7 +284,7 @@
                       >
                         从此步重跑
                       </el-button>
-                      <span v-else>-</span>
+                      <span v-if="!(row.step === 'preprocess' && row.preview_url) && row.status !== 'failed'">-</span>
                     </template>
                   </el-table-column>
                   <template #empty>
@@ -399,6 +408,16 @@
                   <section class="kb-merge__panel">
                     <header class="kb-merge__head">
                       <span class="kb-merge__title">{{ activePage ? `第 ${activePage.page_no} 页` : '页图预览' }}</span>
+                      <el-button
+                        v-if="normalizedPreviewUrl"
+                        link
+                        type="primary"
+                        size="small"
+                        class="kb-merge__action"
+                        @click="openNormalizedPreview(activeGroup?.pageNo)"
+                      >
+                        PDF 原页
+                      </el-button>
                       <span class="kb-merge__meta">{{ sourceFileName }}</span>
                     </header>
                     <div class="kb-merge__body kb-merge__body--preview">
@@ -420,7 +439,17 @@
                           </div>
                         </template>
                       </el-image>
-                      <el-empty v-else :description="previewHint" :image-size="70" />
+                      <el-empty v-else :description="previewHint" :image-size="70">
+                        <el-button
+                          v-if="normalizedPreviewUrl"
+                          size="small"
+                          type="primary"
+                          plain
+                          @click="openNormalizedPreview(activeGroup?.pageNo)"
+                        >
+                          在预处理 PDF 中查看
+                        </el-button>
+                      </el-empty>
                     </div>
                   </section>
 
@@ -581,6 +610,20 @@
         </div>
       </template>
     </el-dialog>
+
+    <!-- 预处理 PDF 预览：pdf.js 直读对象存储预签名地址，页图超过渲染上限时也能看原页 -->
+    <el-dialog
+      v-model="pdfPreview.visible"
+      :title="pdfPreview.title"
+      width="1080px"
+      top="5vh"
+      destroy-on-close
+      class="kb-pdf-dialog"
+    >
+      <div class="kb-pdf-dialog__body">
+        <PdfPreview v-if="pdfPreview.visible && pdfPreview.url" :src="pdfPreview.url" :initial-page="pdfPreview.page" />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -600,6 +643,7 @@ import {
 } from '@/api/module_kb/parseJob'
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import MarkdownView from '@/components/common/MarkdownView.vue'
+import PdfPreview from '@/components/common/PdfPreview.vue'
 import SectionCard from '@/components/common/SectionCard.vue'
 import { useTable } from '@/hooks/useTable'
 import { formatDateTime } from '@/utils/format'
@@ -718,6 +762,7 @@ const activeTab = ref('fileMeta')
 // ── 流水线步骤台账（跟踪 / 失败原因 / 从失败步续跑） ────────────────────
 // 步骤口径与后端 pipeline 一致：faq 与 chunk 按资源类型互斥，不会同时出现
 const STEP_LABELS = {
+  preprocess: '文档预处理（LibreOffice → PDF）',
   extract: '解析（MinerU → 文本）',
   artifacts: '产物归档（对象存储）',
   faq: 'FAQ 抽取',
@@ -735,6 +780,34 @@ const STEP_STATUS = {
 
 const retrying = ref(false)
 const stepsLoading = ref(false)
+
+/** pdf.js 预览弹窗：src 为同源 API 地址（后端代理读取归一化 PDF，规避对象存储 CORS） */
+const pdfPreview = reactive({ visible: false, url: '', page: 1, title: 'PDF 预览' })
+
+const API_BASE = (import.meta.env.VITE_APP_BASE_API || '/api/v1').replace(/\/$/, '')
+
+/** 后端返回的是相对 API 前缀的预览路径，这里补成同源地址交给 pdf.js */
+function resolvePreviewUrl(path) {
+  if (!path) return ''
+  if (/^https?:\/\//i.test(path)) return path
+  return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`
+}
+
+function openStepPreview(row) {
+  pdfPreview.url = resolvePreviewUrl(row.preview_url)
+  pdfPreview.page = 1
+  pdfPreview.title = `文档预处理预览 · 第 ${row.attempt ?? 1} 轮`
+  pdfPreview.visible = true
+}
+
+/** 从解析产物的页图面板跳到预处理 PDF 原页：页图超出渲染上限时仍可查看 */
+function openNormalizedPreview(page) {
+  if (!normalizedPreviewUrl.value) return
+  pdfPreview.url = normalizedPreviewUrl.value
+  pdfPreview.page = Math.max(1, Number(page) || 1)
+  pdfPreview.title = `预处理 PDF · ${sourceFileName.value}`
+  pdfPreview.visible = true
+}
 
 function stepLabel(step) {
   return STEP_LABELS[step] || step || '-'
@@ -758,7 +831,10 @@ function stepSummary(row) {
   if (row.error_message) return row.error_message
   const detail = row.detail || {}
   const parts = []
+  if (detail.kind) parts.push(detail.converted ? `已转 PDF（${detail.kind}）` : String(detail.kind))
+  if (detail.normalized_bytes) parts.push('PDF 已归档')
   if (detail.parser) parts.push(detail.parser)
+  if (detail.page_map_source === 'pdf-text') parts.push('页码按 PDF 回填')
   if (detail.pages) parts.push(`${detail.pages} 页`)
   if (detail.chars) parts.push(`${detail.chars} 字`)
   if (detail.images !== undefined) parts.push(`${detail.images} 张图`)
@@ -789,6 +865,14 @@ const stepAttempts = computed(() => {
 const failedStep = computed(() => {
   const attempt = detail.value?.attempt ?? 1
   return (detail.value?.steps || []).find((row) => (row.attempt ?? 1) === attempt && row.status === 'failed') || null
+})
+
+/** 预处理 PDF 预览地址：优先当前轮次，历史轮次兜底取最近一条（后端已按轮次给出同源路径） */
+const normalizedPreviewUrl = computed(() => {
+  const rows = (detail.value?.steps || []).filter((row) => row.step === 'preprocess' && row.preview_url)
+  const attempt = detail.value?.attempt ?? 1
+  const row = rows.find((item) => (item.attempt ?? 1) === attempt) || rows[rows.length - 1]
+  return resolvePreviewUrl(row?.preview_url)
 })
 
 /** 只有失败与运行中可重跑：成功的重跑会覆盖已审核产物（后端同样 409） */
@@ -1142,6 +1226,7 @@ async function openDetail(row) {
   previewRetryKey.value = 0
   chunkEditor.visible = false
   publishDialog.visible = false
+  pdfPreview.visible = false
   retrying.value = false
   stepsLoading.value = false
   related.data = null
@@ -1338,6 +1423,10 @@ async function openDetail(row) {
     max-width: 60%;
     font-size: 12px;
     color: var(--app-text-secondary);
+  }
+
+  &__action {
+    flex: none;
   }
 
   &__body {
@@ -1579,5 +1668,11 @@ async function openDetail(row) {
     font-size: 12px;
     color: var(--app-text-secondary);
   }
+}
+
+/* 预处理 PDF 预览：弹窗内给 pdf.js 一个确定的可用高度 */
+.kb-pdf-dialog__body {
+  height: 74vh;
+  min-height: 420px;
 }
 </style>

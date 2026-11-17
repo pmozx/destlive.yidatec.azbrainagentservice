@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import UploadFile, status
@@ -37,7 +38,7 @@ from ..parse_result.crud import KbParseResultCRUD
 from ..parse_result.preview import refresh_pages
 from ..publication.schema import KbPublicationEntryChunkSchema, KbPublicationEntryChunksWriteSchema
 from ..publication.service import KbPublicationService
-from .artifacts import presign_artifacts
+from .artifacts import artifacts_available, load_normalized, presign_artifacts
 from .crud import KbParseJobCRUD
 from .pipeline import (
     PARSE_JOB_SERVICE,
@@ -58,7 +59,7 @@ from .schema import (
     KbParseResultOutSchema,
     KbParseStepOutSchema,
 )
-from .step import STEP_FAILED, KbParseStepService
+from .step import STEP_FAILED, STEP_PREPROCESS, KbParseStepService
 
 STEP_SERVICE = KbParseStepService()
 
@@ -74,6 +75,16 @@ PARSE_FAILED_MESSAGE = "文档解析失败，请检查文件内容或联系管�
 
 #: 卡死改判码：步骤长时间无进展（进程还在但连接半死）时由惰性看门狗写入
 PARSE_STALLED = "PARSE_STALLED"
+
+
+def preprocess_preview_path(job_id: str, attempt: int) -> str:
+    """预处理 PDF 的同源预览路径（相对 API 前缀）。
+
+    pdf.js 在浏览器里直连对象存储会触发 CORS：桶的跨域规则不在本服务控制范围内，
+    也不该要求部署方为此改桶配置。改由本服务读对象存储再回吐，前端经同源 ``/api``
+    前缀访问即可，开发环境由 Vite 代理、生产由本服务托管，天然无跨域。
+    """
+    return f"/kb/parse-jobs/preprocess/{quote(job_id, safe='')}/preview?attempt={max(1, int(attempt))}"
 
 
 def _int_of(value: Any) -> int | None:
@@ -191,9 +202,50 @@ class KbParseJobAdminService:
         )
 
     async def list_steps(self, job_id: str) -> list[KbParseStepOutSchema]:
-        """步骤台账（含历史执行轮次，按 attempt/id 升序）；前端据此渲染时间线。"""
+        """步骤台账（含历史执行轮次，按 attempt/id 升序）；前端据此渲染时间线。
+
+        ``preprocess`` 行的续跑快照里有归一化 PDF 的对象键，这里投影成**同源**预览路径：
+        浏览器经前端同源代理访问本服务，不再直连对象存储（pdf.js 会被桶的 CORS 拦住）。
+        未归档（S3 关闭 / 未转换）时 ``preview_url`` 为 ``None``，前端隐藏预览入口。
+        """
         rows = await STEP_SERVICE.list_steps(job_id)
-        return [KbParseStepOutSchema.model_validate(row) for row in rows]
+        items: list[KbParseStepOutSchema] = []
+        for row in rows:
+            item = KbParseStepOutSchema.model_validate(row)
+            if row.step == STEP_PREPROCESS and artifacts_available():
+                key = str((row.output or {}).get("object_key") or "")
+                if key:
+                    item.preview_url = preprocess_preview_path(job_id, row.attempt)
+            items.append(item)
+        return items
+
+    async def load_preprocess_pdf(self, job_id: str, attempt: int | None = None) -> bytes:
+        """读取预处理产出的归一化 PDF（预览接口用）；缺快照或文件已不可用按 404。
+
+        ``attempt`` 缺省取最近一轮；指定轮次时只认该轮的快照，避免回放到别的轮次。
+        """
+        rows = await STEP_SERVICE.list_steps(job_id)
+        candidates = [
+            row
+            for row in rows
+            if row.step == STEP_PREPROCESS and (attempt is None or int(row.attempt) == int(attempt))
+        ]
+        if not candidates:
+            raise CustomException(
+                msg="该任务没有可预览的预处理 PDF。", status_code=status.HTTP_404_NOT_FOUND
+            )
+        key = str((candidates[-1].output or {}).get("object_key") or "")
+        if not key or not artifacts_available():
+            raise CustomException(
+                msg="预处理 PDF 未归档到对象存储。", status_code=status.HTTP_404_NOT_FOUND
+            )
+        try:
+            return await asyncio.to_thread(load_normalized, key)
+        except Exception as exc:  # noqa: BLE001 对象被清理/存储故障都归为「预览不可用」
+            logger.warning("预处理 PDF 读取失败（job_id={} key={}）：{}", job_id, key, exc)
+            raise CustomException(
+                msg="预处理 PDF 已不可用，请从预处理步骤重跑。", status_code=status.HTTP_404_NOT_FOUND
+            ) from exc
 
     async def retry(self, job_id: str, *, from_step: str | None = None) -> tuple[KbParseJobOutSchema, ParseSubmitTask]:
         """重跑：把失败/卡死的任务重新排队，从失败那一步继续（响应后执行）。

@@ -26,6 +26,7 @@ from app.core.database import async_session_factory
 from app.core.table_bootstrap import ensure_pgvector_extension
 from app.modules.kb.bootstrap import ensure_tables
 from app.modules.kb.chunk.model import KbChunkModel
+from app.modules.kb.parse_job import admin_service as admin_service_module
 from app.modules.kb.parse_job.model import KbParseJobModel
 from app.modules.kb.parse_job.pipeline import PARSE_JOB_SERVICE
 from app.modules.kb.parse_job.step import KbParseStepModel
@@ -38,6 +39,7 @@ UPLOAD_PATH = "/api/v1/kb/parse-jobs/upload"
 UPDATE_CHUNK_PATH = "/api/v1/kb/parse-jobs/update-chunk/{job_id}"
 PUBLISH_PATH = "/api/v1/kb/parse-jobs/publish/{job_id}"
 STEPS_PATH = "/api/v1/kb/parse-jobs/steps/{job_id}"
+PREVIEW_PATH = "/api/v1/kb/parse-jobs/preprocess/{job_id}/preview"
 RETRY_PATH = "/api/v1/kb/parse-jobs/retry/{job_id}"
 DETAIL_PATH = "/api/v1/kb/parse-jobs/detail/{job_id}"
 
@@ -317,6 +319,8 @@ async def test_admin_detail_exposes_step_timeline(monkeypatch) -> None:
         assert detail["status"] == "succeeded"
         assert detail["attempt"] == 1
         steps = {item["step"]: item for item in detail["steps"]}
+        assert steps["preprocess"]["status"] == "succeeded"
+        assert steps["preprocess"]["detail"]["kind"] == "markdown"
         assert steps["extract"]["status"] == "succeeded"
         assert steps["chunk"]["status"] == "succeeded"
         assert steps["persist"]["status"] == "succeeded"
@@ -326,9 +330,12 @@ async def test_admin_detail_exposes_step_timeline(monkeypatch) -> None:
         assert steps["extract"]["detail"]["chars"] > 0
         # 产物归档不可用时不给假地址，也不影响任务成功
         assert detail["artifact_urls"] is None
+        # 对象存储关闭时预处理 PDF 没有归档也没有预览地址（前端据此隐藏预览入口）
+        assert steps["preprocess"]["preview_url"] is None
 
         listed = (await call("GET", STEPS_PATH.format(job_id=job_id))).json()["data"]
         assert [item["step"] for item in listed] == [
+            "preprocess",
             "extract",
             "artifacts",
             "chunk",
@@ -337,8 +344,54 @@ async def test_admin_detail_exposes_step_timeline(monkeypatch) -> None:
             "persist",
         ]
         assert all(item["attempt"] == 1 for item in listed)
+        assert all(item["preview_url"] is None for item in listed)
     finally:
         await _cleanup(job_id)
+
+
+@requires_db
+async def test_preprocess_preview_streams_archived_pdf(monkeypatch) -> None:
+    """预览由本服务代理读取：同源返回 application/pdf，pdf.js 不再直连对象存储。"""
+    await _prepare_tables()
+    response = await _upload(
+        file_name="preview.md",
+        content="# 预览\n\n这段正文用于生成步骤台账，预览接口只关心 preprocess 行的对象键。".encode(),
+    )
+    job_id = response.json()["data"]["uuid"]
+    try:
+        async with async_session_factory() as session, session.begin():
+            await session.execute(
+                update(KbParseStepModel)
+                .where(KbParseStepModel.job_id == job_id, KbParseStepModel.step == "preprocess")
+                .values(output={"object_key": f"parse-normalized/{job_id}/1/normalized.pdf"})
+            )
+        monkeypatch.setattr(admin_service_module, "artifacts_available", lambda: True)
+        monkeypatch.setattr(admin_service_module, "load_normalized", lambda key: b"%PDF-1.4 preview")
+
+        preview = await call("GET", PREVIEW_PATH.format(job_id=job_id))
+        assert preview.status_code == 200
+        assert preview.headers["content-type"] == "application/pdf"
+        assert preview.headers["content-disposition"].startswith("inline")
+        assert preview.content == b"%PDF-1.4 preview"
+
+        partial = await call(
+            "GET", PREVIEW_PATH.format(job_id=job_id), headers={"Range": "bytes=0-3"}
+        )
+        assert partial.status_code == 206
+        assert partial.content == b"%PDF"
+        assert partial.headers["content-range"] == "bytes 0-3/16"
+
+        listed = (await call("GET", STEPS_PATH.format(job_id=job_id))).json()["data"]
+        preprocess = next(item for item in listed if item["step"] == "preprocess")
+        assert preprocess["preview_url"] == f"/kb/parse-jobs/preprocess/{job_id}/preview?attempt=1"
+    finally:
+        await _cleanup(job_id)
+
+
+@requires_db
+async def test_preprocess_preview_missing_job_returns_404() -> None:
+    response = await call("GET", PREVIEW_PATH.format(job_id=f"missing-{uuid.uuid4().hex}"))
+    assert response.status_code == 404
 
 
 @requires_db
