@@ -23,7 +23,7 @@
 | C2 + C3 + C9 | 查询层类型化：`Query` / `Condition` / `PageRequest` 收口 | Strong | ✅ **已完成** | `backend/app/core/query.py` |
 | C7 | `rich_print` 477 行，实际只用了 1 个函数 | Strong | ✅ **已完成** | `backend/app/core/rich_print.py` |
 | C8 + C9 剩余 | docstring 变成可校验的规格 + 裸 `-> Any` 分级清扫 | Strong | ✅ **已完成** | `backend/scripts/check_docstrings.py` |
-| C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | 待办（需先 grilling） | `backend/app/__init__.py` |
+| C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | ✅ **已完成** | `backend/app/startup.py` |
 | C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | 待办（需先 grilling，最大一块） | `backend/app/modules_gsi/**` |
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | 待办（需先 grilling） | `backend/app/modules/kb/parse_job/step.py` |
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | 待办（边界先谈清） | `backend/app/modules_api/**` |
@@ -86,12 +86,33 @@
 
 **写标准时抓到的自相矛盾**：初稿 1.4 写「参数只在语义非显然时写」，与闸门 R3「有参数就必须有 Args 段」互斥——照初稿执行，每碰一个函数要么违规、要么写废话。最终把 1.4 改成「写行为、不写类型」：段必须列全（机器校验），描述里出现类型名就是错的。
 
+### C1：`lifespan` 变成步骤表
+
+**解决了什么**：`backend/app/__init__.py` 里 154 行的 `lifespan` 平铺 16 步（启动 13 + 关停 3），失败语义混着三种代码形状（被调函数自守、现场 `try/except`、裸调用）、靠读注释才能分辨；「哪些步骤有先后依赖」也只能从注释里还原。现在步骤是可枚举的数据，失败之后怎么办由 `Step.on_error` 决定，`lifespan` 只剩三行。
+
+**落地物**：
+
+- `backend/app/startup.py`（301 行）—— `Step` 值对象 + `_run` 执行器 + `STARTUP_STEPS` / `SHUTDOWN_STEPS` 两张表 + 16 个步骤函数
+- `backend/app/__init__.py` —— 235 行降到 91 行，只剩装配（异常出口、两套路由、健康检查、前端挂载）
+- `backend/tests/core/test_startup.py` —— 假表验四种执行语义，真表验顺序快照
+
+**七个决策**（全部按推荐落地，无改口）：
+
+1. 步骤表放 `app/startup.py` 单文件，与 `app/bootstrap.py` 平级——一个管表、一个管顺序
+2. 顺序靠**元组位置**表达，不引入依赖图；五条真实硬约束写进模块 docstring
+3. 失败语义收敛成 `on_error: Literal["self", "guard", "fatal"]`，从代码形状变成数据
+4. `settings.X_ENABLE` 这类开关留在步骤函数体内首行，表里不放条件字段
+5. 日志归步骤自己（「新建 3 张表」这种信息只有步骤知道），执行器只打失败
+6. `run_startup(steps=STARTUP_STEPS)` 允许注入假表——这是本条唯一的 seam
+7. 关停复用同一个执行器，但 `abortable=False`：关停阶段抛异常没有接收方，不能带走后面的连接释放
+
+**一处刻意的收紧**：`on_error="self"` 的步骤如果仍然抛出异常，执行器记 `warning` 而不是沉默——被调函数的正常失败路径已在内部打过日志，能走到执行器说明它的兜底漏了，这是需要修的信息，不是噪音。
+
+**一处行为变化**（比原来更稳）：关停阶段的 `flush_pending_api_logs` 与 `engine.dispose` 原本是裸调用，现在失败只记日志。原实现里前一步抛异常会带走后面的连接池释放。
+
 ---
 
 ## 四、待办候选的证据摘要
-
-**C1 — `lifespan` 步骤表**
-`backend/app/__init__.py` 的 `lifespan` 是约 153 行顺序执行的函数（文件共 230 行），12 个启动步骤平铺。目标是变成声明式的步骤表，让「启动了什么」可枚举、可单独测试。**需要一个设计决策：步骤之间有哪些隐式依赖顺序**，所以先 grilling。
 
 **C4 — GSI 只读资源声明化（最大一块）**
 12 个只读资源各由 6 个文件组成，靠隐式模板复制，新增一个资源要抄 6 个文件。目标是声明 1 条、生成其余。**注意：现在并发安全了**（查询层那条线已合入，GSI 12 个资源的文件不再被别的线占着），但它是本清单里改动面最大的一条，值得单独一轮。
@@ -109,10 +130,9 @@
 
 ## 五、建议顺序
 
-1. **C1** —— 一轮 grilling 后落地
-2. **C4** —— 单独一轮，最大一块
-3. **C5 / C6** —— 各自一轮
-4. **C10** —— 等你裁决，不是排期项
+1. **C4** —— 单独一轮，最大一块
+2. **C5 / C6** —— 各自一轮
+3. **C10** —— 等你裁决，不是排期项
 
 C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
 
