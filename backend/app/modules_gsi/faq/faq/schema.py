@@ -6,6 +6,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.query import q_field
+
 
 class SbpFaqOutSchema(BaseModel):
     """FAQ 主记录输出（仅契约允许字段）。"""
@@ -21,12 +23,6 @@ class SbpFaqOutSchema(BaseModel):
 class SbpFaqQueryParam(BaseModel):
     """FAQ 主记录查询参数。"""
 
-    faq_no: str | None = Field(
-        default=None, description="FAQ 编号（精确）", json_schema_extra={"q": "eq"}
-    )
-    status: str | None = Field(
-        default=None, description="业务状态", json_schema_extra={"q": "eq"}
-    )
-    deleted: int | None = Field(
-        default=None, description="逻辑删除：0否 1是", json_schema_extra={"q": "eq"}
-    )
+    faq_no: str | None = q_field("eq", description="FAQ 编号（精确）")
+    status: str | None = q_field("eq", description="业务状态")
+    deleted: int | None = q_field("eq", description="逻辑删除：0否 1是")

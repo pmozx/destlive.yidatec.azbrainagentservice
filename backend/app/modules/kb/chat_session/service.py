@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
-from app.utils.common_util import search_to_dict
+from app.core.query import PageRequest, Query
 from app.utils.cursor import decode_cursor, encode_cursor
 
 from ..chat_message.crud import KbChatMessageCRUD
@@ -61,8 +61,8 @@ def parse_user_pk(user_id: str) -> int:
 class KbChatSessionService:
     """问答会话服务（管理端维护 + 契约归属链路）。"""
 
-    #: 契约字段 → 表列名：``session_id`` 就是 ``uuid``。通用 CRUD 按「字段名 == 列名」拼条件，
-    #: 不在 ``_build_conditions`` 里映射，就会被它的 ``hasattr`` 兜底静默跳过（筛选填了等于没填）。
+    #: 契约字段 → 表列名：``session_id`` 就是 ``uuid``。查询值对象按「字段名 == 列名」索引条件，
+    #: 不在 :meth:`page` 里先换名，就会被 ``_where`` 的 ``hasattr`` 兜底静默跳过（筛选填了等于没填）。
     _SEARCH_COLUMN_ALIASES = {"session_id": "uuid"}
 
     def __init__(self, db: AsyncSession) -> None:
@@ -76,11 +76,8 @@ class KbChatSessionService:
 
     async def page(
         self,
-        *,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: KbChatSessionQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[KbChatSessionOutSchema]:
         """管理端分页：单表查询，支持会话 ID / 用户 / 标题 / 状态过滤。
 
@@ -90,18 +87,16 @@ class KbChatSessionService:
         却有值）。这里与其它出口统一走 ``to_out(to_record(row))``，只保留一种映射口径。
         筛选条件同理按 :attr:`_SEARCH_COLUMN_ALIASES` 把 ``session_id`` 换到 ``uuid`` 列上。
         """
-        conditions = search_to_dict(search) or {}
+        query = Query.of(search)
         for field, column in self._SEARCH_COLUMN_ALIASES.items():
-            if field in conditions:
-                conditions[column] = conditions.pop(field)
+            condition = query.conditions.get(field)
+            if condition is not None:
+                query = query.without(field).with_condition(column, condition)
         result = await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"last_active_at": "desc"}, {"id": "desc"}],
-            search=conditions,
+            page.with_default_order([("last_active_at", "desc"), ("id", "desc")]),
+            query=query,
         )
-        result.items = [self.to_out(self.to_record(row)) for row in result.items]
-        return result
+        return page.result(result.total, [self.to_out(self.to_record(row)) for row in result.items])
 
     async def detail(self, session_id: str) -> KbChatSessionDetailOutSchema:
         """管理端详情：会话字段 + 未删除消息总数（正文走消息列表分页取）。"""

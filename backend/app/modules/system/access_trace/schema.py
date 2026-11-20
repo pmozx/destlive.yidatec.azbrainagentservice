@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.base_schema import BaseQueryParam
+from app.core.query import q_field
 from app.core.validator import DateTimeStr
 from app.modules.system.payload_filter import PAYLOAD_KEYWORD_MAX_LENGTH
 
@@ -59,15 +60,15 @@ class AccessTraceDetailOutSchema(AccessTraceOutSchema):
 class AccessTraceQueryParam(BaseQueryParam):
     """调用明细查询参数（`q` 决定比较方式；JSONB 内部字段由 service 单独转条件）。"""
 
-    request_id: str | None = Field(None, description="契约追踪 ID", json_schema_extra={"q": "like"})
-    request_path: str | None = Field(
-        None, description="请求路径；不传时只查 /v1 契约调用，传了则按条件查（可回溯 /api/v1）", json_schema_extra={"q": "like"}
+    request_id: str | None = q_field("like", description="契约追踪 ID")
+    request_path: str | None = q_field(
+        "like", description="请求路径；不传时只查 /v1 契约调用，传了则按条件查（可回溯 /api/v1）"
     )
-    request_method: str | None = Field(None, description="请求方式", json_schema_extra={"q": "eq"})
-    client_id: str | None = Field(None, description="调用方标识", json_schema_extra={"q": "like"})
-    auth_mode: str | None = Field(None, description="鉴权方式：jwt/hmac", json_schema_extra={"q": "eq"})
-    status: int | None = Field(None, ge=0, le=1, description="操作状态(0:成功 1:失败)", json_schema_extra={"q": "eq"})
-    response_code: int | None = Field(None, ge=100, le=599, description="响应状态码", json_schema_extra={"q": "eq"})
+    request_method: str | None = q_field("eq", description="请求方式")
+    client_id: str | None = q_field("like", description="调用方标识")
+    auth_mode: str | None = q_field("eq", description="鉴权方式：jwt/hmac")
+    status: int | None = q_field("eq", ge=0, le=1, description="操作状态(0:成功 1:失败)")
+    response_code: int | None = q_field("eq", ge=100, le=599, description="响应状态码")
     signature_result: str | None = Field(
         None, description="签名结果：passed/failed/skipped（security_check 内部字段）", pattern="^(passed|failed|skipped)$"
     )
@@ -102,9 +103,9 @@ class NonceOutSchema(BaseModel):
 class NonceQueryParam(BaseQueryParam):
     """防重放查询参数。"""
 
-    client_id: str | None = Field(None, description="调用方标识", json_schema_extra={"q": "like"})
-    nonce: str | None = Field(None, description="nonce（模糊）", json_schema_extra={"q": "like"})
-    request_id: str | None = Field(None, description="关联请求 ID", json_schema_extra={"q": "like"})
+    client_id: str | None = q_field("like", description="调用方标识")
+    nonce: str | None = q_field("like", description="nonce（模糊）")
+    request_id: str | None = q_field("like", description="关联请求 ID")
 
 
 # ── 幂等台账（sbp_ai_system_idempotency）────────────────────────────────
@@ -128,10 +129,10 @@ class IdempotencyOutSchema(BaseModel):
 class IdempotencyQueryParam(BaseQueryParam):
     """幂等台账查询参数。"""
 
-    scope: str | None = Field(None, description="幂等域：job/request/event", json_schema_extra={"q": "eq"})
-    biz_id: str | None = Field(None, description="幂等键", json_schema_extra={"q": "like"})
-    status: str | None = Field(None, description="台账状态", json_schema_extra={"q": "eq"})
-    body_hash: str | None = Field(None, description="请求体摘要", json_schema_extra={"q": "like"})
+    scope: str | None = q_field("eq", description="幂等域：job/request/event")
+    biz_id: str | None = q_field("like", description="幂等键")
+    status: str | None = q_field("eq", description="台账状态")
+    body_hash: str | None = q_field("like", description="请求体摘要")
 
 
 # ── 结果台账（sbp_ai_system_request_log）────────────────────────────────
@@ -156,10 +157,10 @@ class RequestLogOutSchema(BaseModel):
 class RequestLogQueryParam(BaseQueryParam):
     """结果台账查询参数。"""
 
-    request_id: str | None = Field(None, description="契约请求 ID", json_schema_extra={"q": "like"})
-    operation: str | None = Field(None, description="completion/mutation/delete", json_schema_extra={"q": "eq"})
-    status: str | None = Field(None, description="running/succeeded/failed/expired", json_schema_extra={"q": "eq"})
-    error_code: str | None = Field(None, description="失败码", json_schema_extra={"q": "eq"})
+    request_id: str | None = q_field("like", description="契约请求 ID")
+    operation: str | None = q_field("eq", description="completion/mutation/delete")
+    status: str | None = q_field("eq", description="running/succeeded/failed/expired")
+    error_code: str | None = q_field("eq", description="失败码")
 
 
 # ── 追踪与汇总 ──────────────────────────────────────────────────────────

@@ -6,6 +6,8 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.core.query import q_field
+
 
 def publication_subtitle(teams: Sequence[str]) -> str:
     """受众团队 → 展示副标题，形如「正式知识 · IT团队」；无团队时只回「正式知识」。
@@ -82,18 +84,10 @@ class SbpKmDocPublicationOutSchema(BaseModel):
 class SbpKmDocPublicationQueryParam(BaseModel):
     """文档按团队生效关系查询参数。"""
 
-    doc_id: str | None = Field(
-        default=None, description="知识主键", json_schema_extra={"q": "eq"}
-    )
-    team: str | None = Field(
-        default=None, description="获授权受众团队", json_schema_extra={"q": "eq"}
-    )
-    record_id: str | None = Field(
-        default=None, description="生效快照主键", json_schema_extra={"q": "eq"}
-    )
-    index_status: str | None = Field(
-        default=None, description="索引同步状态", json_schema_extra={"q": "eq"}
-    )
+    doc_id: str | None = q_field("eq", description="知识主键")
+    team: str | None = q_field("eq", description="获授权受众团队")
+    record_id: str | None = q_field("eq", description="生效快照主键")
+    index_status: str | None = q_field("eq", description="索引同步状态")
 
 
 class SbpKmDocPublicationWithTeamOutSchema(BaseModel):

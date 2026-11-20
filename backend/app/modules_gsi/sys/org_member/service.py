@@ -5,8 +5,8 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
+from app.core.query import PageRequest, Query
 from app.modules_gsi.sys.org.service import SbpSysOrgService
-from app.utils.common_util import search_to_dict
 
 from .crud import SbpSysOrgMemberCRUD
 from .schema import (
@@ -26,25 +26,18 @@ class SbpSysOrgMemberService:
         self.crud = SbpSysOrgMemberCRUD(db)
 
     async def page(
-        self,
-        page_no: int,
-        page_size: int,
-        search: SbpSysOrgMemberQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
+        self, page: PageRequest, search: SbpSysOrgMemberQueryParam | None = None
     ) -> PageResultSchema[SbpSysOrgMemberOutSchema]:
-        """分页查询组织成员。"""
+        """分页查询组织成员，未指定排序时先按组织、再按用户升序。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"org_id": "asc"}, {"user_id": "asc"}],
-            search=search_to_dict(search),
+            page.with_default_order(["org_id", "user_id"]),
+            query=Query.of(search),
             out_schema=SbpSysOrgMemberOutSchema,
         )
 
     async def page_with_org(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: SbpSysOrgMemberWithOrgQueryParam | None = None,
     ) -> PageResultSchema[SbpSysOrgMemberWithOrgOutSchema]:
         """组织成员页：成员 + 组织名称/编码/分类 + 用户有效性。
@@ -56,10 +49,8 @@ class SbpSysOrgMemberService:
         org_ids = None
         if params.org_id is not None and params.include_sub:
             org_ids = await SbpSysOrgService(self.crud.db).subtree_ids(params.org_id)
-        offset = (page_no - 1) * page_size
         rows, total = await self.crud.page_with_org(
-            offset=offset,
-            limit=page_size,
+            page,
             org_id=params.org_id,
             org_ids=org_ids,
             user_id=params.user_id,
@@ -70,12 +61,9 @@ class SbpSysOrgMemberService:
             user_status=params.user_status,
             valid_only=params.valid_only,
         )
-        return PageResultSchema(
-            page_no=page_no,
-            page_size=page_size,
-            total=total,
-            has_next=offset + page_size < total,
-            items=[SbpSysOrgMemberWithOrgOutSchema.model_validate(row) for row in rows],
+        return page.result(
+            total,
+            [SbpSysOrgMemberWithOrgOutSchema.model_validate(row) for row in rows],
         )
 
     #: 层级路径向上追溯的层数上限：脏数据可能互指成环，不能无限向上

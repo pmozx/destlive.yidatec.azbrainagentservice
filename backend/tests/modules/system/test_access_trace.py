@@ -21,11 +21,11 @@ from app import create_app
 from app.config.setting import settings
 from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
+from app.core.query import Condition, PageRequest, Query
 from app.modules.system.access_trace.schema import AccessTraceQueryParam, TraceSummarySchema, TraceTimelineSchema
 from app.modules.system.access_trace.service import AccessTraceService
 from app.modules.system.api_log.model import SystemApiLogModel
 from app.modules.system.models import SystemIdempotencyModel, SystemNonceModel, SystemRequestLogModel
-from app.utils.common_util import search_to_dict
 
 TRACE_PATHS: set[str] = {
     "/api/v1/system/access-trace/summary",
@@ -110,18 +110,24 @@ def test_seven_readonly_routes_are_registered() -> None:
 
 
 def test_query_param_jsonb_fields_stay_raw() -> None:
-    """普通列走 (操作符, 值)，JSONB 内部字段不带 q 需由 service 单独拼条件。"""
-    data = search_to_dict(AccessTraceQueryParam(request_id="abc", status=1, signature_result="failed"))
-    assert data["request_id"] == ("like", "abc")
-    assert data["status"] == ("eq", 1)
-    assert data["signature_result"] == "failed"
+    """普通列归一成条件，JSONB 子字段由 ``take`` 取走（不是列，交给 service 拼原始条件）。"""
+    query = Query.of(AccessTraceQueryParam(request_id="abc", status=1, signature_result="failed"))
+    assert query.conditions["request_id"] == Condition.like("abc")
+    assert query.conditions["status"] == Condition.eq(1)
+
+    query, signature_result = query.take("signature_result")
+    assert signature_result == "failed"
+    assert "signature_result" not in query.conditions
 
 
 def test_query_param_payload_keywords_stay_raw() -> None:
-    """报文关键字不是列（JSONB 要 cast 成 text 再 ILIKE），不能带 q 交给通用 CRUD。"""
-    data = search_to_dict(AccessTraceQueryParam(request_body="order-2026", response_body="NO_EVIDENCE"))
-    assert data["request_body"] == "order-2026"
-    assert data["response_body"] == "NO_EVIDENCE"
+    """报文关键字同样走 ``take``：JSONB 要 cast 成 text 再 ILIKE，不能进结构化条件。"""
+    query = Query.of(AccessTraceQueryParam(request_body="order-2026", response_body="NO_EVIDENCE"))
+
+    query, request_body = query.take("request_body")
+    query, response_body = query.take("response_body")
+    assert (request_body, response_body) == ("order-2026", "NO_EVIDENCE")
+    assert not query.conditions
 
 
 @requires_db
@@ -129,20 +135,14 @@ async def test_calls_filter_by_payload_keyword() -> None:
     """请求体 / 响应体关键字能命中 JSONB 报文；空串按「未筛选」处理，不当成命中全表。"""
     rid = _rid()
     await _seed(rid)
+    page = PageRequest(page_no=1, page_size=10)
     try:
         async with async_session_factory() as session:
-            by_request = await AccessTraceService(session).page_calls(
-                page_no=1, page_size=10, search=AccessTraceQueryParam(request_body=f"{rid}-payload")
-            )
-            by_response = await AccessTraceService(session).page_calls(
-                page_no=1, page_size=10, search=AccessTraceQueryParam(response_body=f"{rid}-answer")
-            )
-            absent = await AccessTraceService(session).page_calls(
-                page_no=1, page_size=10, search=AccessTraceQueryParam(request_body=f"{rid}-absent")
-            )
-            blank = await AccessTraceService(session).page_calls(
-                page_no=1, page_size=10, search=AccessTraceQueryParam(request_id=rid, request_body="   ")
-            )
+            service = AccessTraceService(session)
+            by_request = await service.page_calls(page, search=AccessTraceQueryParam(request_body=f"{rid}-payload"))
+            by_response = await service.page_calls(page, search=AccessTraceQueryParam(response_body=f"{rid}-answer"))
+            absent = await service.page_calls(page, search=AccessTraceQueryParam(request_body=f"{rid}-absent"))
+            blank = await service.page_calls(page, search=AccessTraceQueryParam(request_id=rid, request_body="   "))
         assert [row.request_id for row in by_request.items] == [rid]
         assert [row.request_id for row in by_response.items] == [rid]
         assert absent.total == 0
@@ -158,19 +158,17 @@ async def test_calls_page_filters_by_signature_result() -> None:
     await _seed(rid)
     try:
         async with async_session_factory() as session:
-            page = await AccessTraceService(session).page_calls(
-                page_no=1,
-                page_size=10,
+            failed = await AccessTraceService(session).page_calls(
+                PageRequest(page_no=1, page_size=10),
                 search=AccessTraceQueryParam(request_id=rid, signature_result="failed"),
             )
-        assert page.total == 1
-        assert page.items[0].request_id == rid
-        assert page.items[0].security_check["failure_code"] == "UNAUTHORIZED"
+        assert failed.total == 1
+        assert failed.items[0].request_id == rid
+        assert failed.items[0].security_check["failure_code"] == "UNAUTHORIZED"
 
         async with async_session_factory() as session:
             passed = await AccessTraceService(session).page_calls(
-                page_no=1,
-                page_size=10,
+                PageRequest(page_no=1, page_size=10),
                 search=AccessTraceQueryParam(request_id=rid, signature_result="passed"),
             )
         assert passed.total == 0
@@ -200,13 +198,15 @@ async def test_calls_defaults_to_contract_paths_only() -> None:
 
         async with async_session_factory() as session:
             default_scope = await AccessTraceService(session).page_calls(
-                page_no=1, page_size=10, search=AccessTraceQueryParam(request_id=rid)
+                PageRequest(page_no=1, page_size=10),
+                search=AccessTraceQueryParam(request_id=rid),
             )
         assert [row.request_id for row in default_scope.items] == [rid]
 
         async with async_session_factory() as session:
             explicit = await AccessTraceService(session).page_calls(
-                page_no=1, page_size=10, search=AccessTraceQueryParam(request_path="/api/v1/system/api-log/list")
+                PageRequest(page_no=1, page_size=10),
+                search=AccessTraceQueryParam(request_path="/api/v1/system/api-log/list"),
             )
         assert admin_rid in [row.request_id for row in explicit.items]
     finally:

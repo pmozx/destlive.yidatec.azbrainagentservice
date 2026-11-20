@@ -1,5 +1,4 @@
 import json
-from typing import Any
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
@@ -28,21 +27,25 @@ class PageResultSchema[T](BaseModel):
     items: list[T] = Field(default_factory=list, description="分页后的数据列表")
 
 class PaginationQueryParam(BaseModel):
-    """分页 —— order_by 以 JSON 字符串传递，避免 Depends() 模式下 list 字段被当 body 验证。"""
+    """分页 —— order_by 以 JSON 字符串传递，避免 Depends() 模式下 list 字段被当 body 验证。
+
+    调用方没传排序时 ``order_by`` 保持 ``None``，让业务层声明的默认排序生效；
+    接口层不再提供「恒非空」的默认值，否则那把兜底分支永远不会执行。
+    """
 
     page_no: int = Field(default=1, description="当前页码", ge=1)
     page_size: int = Field(default=10, description="每页数量", ge=1, le=100)
-    order_by: Any = Field(
+    order_by: list[dict[str, str]] | None = Field(
         default=None,
         description="排序字段 JSON 字符串, 格式:[{'field1': 'asc'}, {'field2': 'desc'}]",
     )
 
     @field_validator("order_by")
     @classmethod
-    def validate_order_by(cls, v: Any) -> Any:
-        """校验 order_by：None→默认升序，str→json.loads 转 list，list→直接返回，其他→抛异常。"""
+    def validate_order_by(cls, v: list[dict[str, str]] | str | None) -> list[dict[str, str]] | None:
+        """校验 order_by：None→保持 None，str→json.loads 转 list，list→直接返回，其他→抛异常。"""
         if v is None:
-            return [{"id": "asc"}]
+            return None
         if isinstance(v, str):
             try:
                 result = json.loads(v)
@@ -59,7 +62,7 @@ class PaginationQueryParam(BaseModel):
 class BaseQueryParam(BaseModel):
     """created_time + updated_time —— 子类自动继承
 
-    前端传数组格式 ``["start", "end"]``，``search_to_dict`` 自动转为 ``("between", [start, end])``。
+    前端传数组格式 ``["start", "end"]``，``Query.of`` 自动转为闭区间条件。
     """
 
     created_time: list[DateTimeStr] | None = Field(None, description="创建时间范围")

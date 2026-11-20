@@ -69,9 +69,9 @@ class SystemIdempotencyCRUD(CRUDBase[SystemIdempotencyModel, BaseModel, BaseMode
         ``request_id-job_id`` 形态，只按等值查询会漏掉。
         """
         return await self.get_list(
-            order_by=[{"id": "desc"}],
+            order_by=[("id", "desc")],
             limit=limit,
-            extra_conditions=[
+            raw_filters=[
                 or_(
                     self.model.biz_id == request_id,
                     self.model.biz_id.like(f"{request_id}-%"),

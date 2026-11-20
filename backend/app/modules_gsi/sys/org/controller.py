@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import PageResultSchema, PaginationQueryParam
 from app.core.dependencies import db_getter
+from app.core.query import PageRequest
 from app.core.router_class import ApiLogRoute
 
 from .schema import SbpSysOrgOutSchema, SbpSysOrgQueryParam, SbpSysOrgTreeNodeSchema
@@ -30,10 +31,8 @@ async def get_sbp_sys_org_list_controller(
     search: Annotated[SbpSysOrgQueryParam, Query()],
 ) -> JSONResponse:
     result_dict = await SbpSysOrgService(db).page(
-        page_no=page.page_no,
-        page_size=page.page_size,
+        PageRequest.from_page_param(page),
         search=search,
-        order_by=page.order_by,
     )
     return SuccessResponse(data=result_dict, msg="查询GSI组织架构成功")
 

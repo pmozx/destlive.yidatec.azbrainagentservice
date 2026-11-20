@@ -26,8 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
+from app.core.query import PageRequest, Query
 from app.core.rag.chunker import split_text
-from app.utils.common_util import search_to_dict
 
 from ..chunk.crud import KbChunkCRUD
 from ..parse_job.model import KbParseJobModel
@@ -101,18 +101,13 @@ class KbPublicationService:
 
     async def page(
         self,
-        *,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: KbPublicationQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[KbPublicationOutSchema]:
         """分页查询：单表操作，支持标题/分类/状态/类型过滤。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"created_time": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("created_time", "desc")]),
+            query=Query.of(search),
             out_schema=KbPublicationOutSchema,
         )
 
@@ -179,22 +174,16 @@ class KbPublicationService:
 
     async def list_revisions(
         self,
-        *,
         publication_id: str,
-        page_no: int,
-        page_size: int,
-        order_by: list[dict[str, str]] | None = None,
+        page: PageRequest,
     ) -> PageResultSchema[KbPublicationRevisionOutSchema]:
         """版本历史分页：校验发布单元存在后按版本号倒序。"""
         await self._ensure_publication(publication_id)
-        result = await KbRevisionCRUD(self.db).page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"revision": "desc"}],
-            search={"publication_id": publication_id},
+        return await KbRevisionCRUD(self.db).page(
+            page.with_default_order([("revision", "desc")]),
+            publication_id=publication_id,
             out_schema=KbPublicationRevisionOutSchema,
         )
-        return result
 
     async def detail_revision(self, revision_id: int) -> KbPublicationRevisionDetailOutSchema:
         """版本详情（含契约透传元数据）。"""
@@ -206,23 +195,17 @@ class KbPublicationService:
 
     async def list_chunks(
         self,
-        *,
         publication_id: str,
+        page: PageRequest,
+        *,
         record_id: str | None = None,
-        page_no: int,
-        page_size: int,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[KbPublicationChunkOutSchema]:
         """切片分页：可传 record_id 只看某版本快照。"""
         await self._ensure_publication(publication_id)
-        search: dict[str, Any] = {"publication_id": publication_id}
-        if record_id:
-            search["record_id"] = record_id
         return await KbChunkCRUD(self.db).page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"seq": "asc"}],
-            search=search,
+            page.with_default_order([("seq", "asc")]),
+            publication_id=publication_id,
+            record_id=record_id,
             out_schema=KbPublicationChunkOutSchema,
         )
 

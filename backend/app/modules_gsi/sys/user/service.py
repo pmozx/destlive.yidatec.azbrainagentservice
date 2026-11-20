@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
+from app.core.query import PageRequest, Query
 from app.modules_gsi.sys.org.service import SbpSysOrgService
-from app.utils.common_util import search_to_dict
 
 from .crud import SbpSysUserCRUD
 from .schema import SbpSysUserOutSchema, SbpSysUserQueryParam
@@ -20,45 +20,34 @@ class SbpSysUserService:
         self.crud = SbpSysUserCRUD(db)
 
     async def page(
-        self,
-        page_no: int,
-        page_size: int,
-        search: SbpSysUserQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
+        self, page: PageRequest, search: SbpSysUserQueryParam | None = None
     ) -> PageResultSchema[SbpSysUserOutSchema]:
         """分页查询用户档案（带职级名称、组织/团队归属数）。
 
         ``org_id`` / ``include_sub`` / ``team_id`` 不是 ``sbp_sys_user`` 的列，
-        不能让它们落到 ``_build_conditions`` 里（会被当成未知字段静默忽略、
-        变成「看着加了筛选条件却全量返回」），所以先 pop 出来再交给 crud。
+        用 ``Query.take`` 摘出来单独处理——留在条件里会被当成未知字段跳过，
+        变成「看着加了筛选条件却全量返回」。
         """
-        values = search_to_dict(search) or {}
-        org_id = values.pop("org_id", None)
-        include_sub = bool(values.pop("include_sub", False))
-        team_id = values.pop("team_id", None)
+        query, org_id = Query.of(search).take("org_id")
+        query, include_sub = query.take("include_sub")
+        query, team_id = query.take("team_id")
+
         org_ids = None
         if org_id is not None:
+            root_id = int(org_id)
             org_ids = (
-                await SbpSysOrgService(self.db).subtree_ids(org_id)
+                await SbpSysOrgService(self.db).subtree_ids(root_id)
                 if include_sub
-                else [org_id]
+                else [root_id]
             )
-        offset = (page_no - 1) * page_size
+
         rows, total = await self.crud.page_with_relations(
-            offset=offset,
-            limit=page_size,
-            search=values,
+            page,
+            query=query,
             org_ids=org_ids,
-            team_id=team_id,
-            order_by=order_by,
+            team_id=int(team_id) if team_id is not None else None,
         )
-        return PageResultSchema(
-            page_no=page_no,
-            page_size=page_size,
-            total=total,
-            has_next=offset + page_size < total,
-            items=[SbpSysUserOutSchema.model_validate(row) for row in rows],
-        )
+        return page.result(total, [SbpSysUserOutSchema.model_validate(row) for row in rows])
 
     async def detail(self, id: int) -> SbpSysUserOutSchema:
         """查询用户档案详情（带职级名称）。"""

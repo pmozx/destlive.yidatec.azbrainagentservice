@@ -3,8 +3,8 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
+from app.core.query import PageRequest, Query
 from app.modules_gsi.sys.user.crud import SbpSysUserCRUD
-from app.utils.common_util import search_to_dict
 
 from .crud import SbpSysAudienceTeamMemberCRUD
 from .schema import (
@@ -24,25 +24,18 @@ class SbpSysAudienceTeamMemberService:
         self.crud = SbpSysAudienceTeamMemberCRUD(db)
 
     async def page(
-        self,
-        page_no: int,
-        page_size: int,
-        search: SbpSysAudienceTeamMemberQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
+        self, page: PageRequest, search: SbpSysAudienceTeamMemberQueryParam | None = None
     ) -> PageResultSchema[SbpSysAudienceTeamMemberOutSchema]:
-        """分页查询受众团队成员。"""
+        """分页查询受众团队成员，未指定排序时先按团队、再按用户升序。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"team_id": "asc"}, {"user_id": "asc"}],
-            search=search_to_dict(search),
+            page.with_default_order(["team_id", "user_id"]),
+            query=Query.of(search),
             out_schema=SbpSysAudienceTeamMemberOutSchema,
         )
 
     async def page_with_team(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: SbpSysAudienceTeamMemberWithTeamQueryParam | None = None,
     ) -> PageResultSchema[SbpSysAudienceTeamMemberWithTeamOutSchema]:
         """成员标识页：成员 + 团队三标识 + 用户有效性。
@@ -51,10 +44,8 @@ class SbpSysAudienceTeamMemberService:
         所以这里把团队编码/名称/兼容标识与用户状态一次带出，页面上不做二次请求。
         """
         params = search or SbpSysAudienceTeamMemberWithTeamQueryParam()
-        offset = (page_no - 1) * page_size
         rows, total = await self.crud.page_with_team(
-            offset=offset,
-            limit=page_size,
+            page,
             team_id=params.team_id,
             user_id=params.user_id,
             username=params.username,
@@ -66,12 +57,9 @@ class SbpSysAudienceTeamMemberService:
             user_status=params.user_status,
             valid_only=params.valid_only,
         )
-        return PageResultSchema(
-            page_no=page_no,
-            page_size=page_size,
-            total=total,
-            has_next=offset + page_size < total,
-            items=[
+        return page.result(
+            total,
+            [
                 SbpSysAudienceTeamMemberWithTeamOutSchema.model_validate(row)
                 for row in rows
             ],

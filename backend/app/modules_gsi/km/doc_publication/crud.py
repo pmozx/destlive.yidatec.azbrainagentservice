@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, select
 
+from app.core.query import PageRequest
 from app.modules_gsi.base import SbpReadCRUD
 from app.modules_gsi.km.doc.model import SbpKmDocModel
 from app.modules_gsi.km.doc_record.model import SbpKmDocRecordModel
@@ -148,9 +149,8 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
 
     async def page_with_team(
         self,
+        page: PageRequest,
         *,
-        offset: int,
-        limit: int,
         doc_id: str | None = None,
         team: str | None = None,
         record_id: str | None = None,
@@ -200,6 +200,4 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
         data_sql = joins.where(*conditions).order_by(
             self.model.updated_at.desc(), self.model.id.asc()
         )
-        return await self.fetch_rows(
-            data_sql=data_sql, count_sql=count_sql, offset=offset, limit=limit
-        )
+        return await self.fetch_rows(data_sql=data_sql, count_sql=count_sql, page=page)

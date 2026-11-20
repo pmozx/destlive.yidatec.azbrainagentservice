@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.query import PageRequest
 from app.modules_gsi.base import SbpReadCRUD
 from app.modules_gsi.sys.audience_team.model import SbpSysAudienceTeamModel
 from app.modules_gsi.sys.rank.model import SbpSysRankModel
@@ -20,9 +21,8 @@ class SbpSysAudienceTeamMemberCRUD(SbpReadCRUD[SbpSysAudienceTeamMemberModel]):
 
     async def page_with_team(
         self,
+        page: PageRequest,
         *,
-        offset: int,
-        limit: int,
         team_id: int | None = None,
         user_id: int | None = None,
         username: str | None = None,
@@ -88,9 +88,7 @@ class SbpSysAudienceTeamMemberCRUD(SbpReadCRUD[SbpSysAudienceTeamMemberModel]):
         data_sql = joins.where(*conditions).order_by(
             team.id.asc(), self.model.user_id.asc()
         )
-        return await self.fetch_rows(
-            data_sql=data_sql, count_sql=count_sql, offset=offset, limit=limit
-        )
+        return await self.fetch_rows(data_sql=data_sql, count_sql=count_sql, page=page)
 
     async def list_teams_by_user(self, user_id: int) -> list[dict[str, Any]]:
         """用户 → 全部团队标识。

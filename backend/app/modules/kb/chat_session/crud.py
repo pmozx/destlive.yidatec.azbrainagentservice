@@ -18,6 +18,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_crud import CRUDBase
+from app.core.query import Query
 
 from .model import KbChatSessionModel
 from .schema import SESSION_CLEARED, SESSION_DELETED
@@ -37,7 +38,9 @@ class KbChatSessionCRUD(CRUDBase[KbChatSessionModel, BaseModel, BaseModel]):
 
     async def get_owned(self, *, session_id: str, user_id: int) -> KbChatSessionModel | None:
         """按 ``session_id + user_id`` 查自己的、未删除的会话；查不到一律由上层转 404。"""
-        return await self.get(uuid=session_id, user_id=user_id, status=("!=", SESSION_DELETED))
+        # ``!=`` 不在封闭操作符集合里（条件只表达「命中所选」），走原始条件
+        not_deleted = Query.empty().merge_raw([KbChatSessionModel.status != SESSION_DELETED])
+        return await self.get(uuid=session_id, user_id=user_id, query=not_deleted)
 
     async def lock_owned(self, *, session_id: str, user_id: int) -> KbChatSessionModel | None:
         """加行锁重读自己的会话（生成结果写回前用）。

@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.core.query import q_field
+
 
 class SbpSysAudienceTeamMemberOutSchema(BaseModel):
     """受众团队成员输出。"""
@@ -15,12 +17,8 @@ class SbpSysAudienceTeamMemberOutSchema(BaseModel):
 class SbpSysAudienceTeamMemberQueryParam(BaseModel):
     """受众团队成员查询参数。"""
 
-    team_id: int | None = Field(
-        default=None, description="受众团队ID", json_schema_extra={"q": "eq"}
-    )
-    user_id: int | None = Field(
-        default=None, description="用户ID", json_schema_extra={"q": "eq"}
-    )
+    team_id: int | None = q_field("eq", description="受众团队ID")
+    user_id: int | None = q_field("eq", description="用户ID")
 
 
 class SbpSysAudienceTeamMemberWithTeamOutSchema(BaseModel):

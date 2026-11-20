@@ -9,8 +9,6 @@
 页面上的关键字查询应尽量与时间范围 / 路径 / 状态等条件同用。
 """
 
-from typing import Any
-
 from sqlalchemy import Text, cast
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -18,18 +16,13 @@ from sqlalchemy.sql.elements import ColumnElement
 PAYLOAD_KEYWORD_MAX_LENGTH = 100
 
 
-def pop_like_keyword(data: dict[str, Any], key: str) -> str | None:
-    """从 ``search_to_dict`` 结果里取走报文关键字，空值统一按「不筛选」返回 ``None``。
+def payload_keyword(value: object) -> str:
+    """把报文关键字归一成可直接拼进 ILIKE 的串：空串与纯空格都按「未筛选」返回空串。
 
-    ``search_to_dict`` 会把空串也留在字典里（``("like", "")``），直接下传就变成
-    ``ILIKE '%%'``——命中全表却看起来"没加条件"，所以这里必须剔除并 strip。
+    调用方先用 ``Query.take`` 把关键字从查询里取走（JSONB 列不能交给通用 CRUD 的 ``like``），
+    再经这里判空：漏掉这一步就会拼出 ``ILIKE '%%'``，命中全表却看起来像"没加条件"。
     """
-    raw = data.pop(key, None)
-    value = raw[1] if isinstance(raw, tuple) else raw
-    if value is None:
-        return None
-    keyword = str(value).strip()
-    return keyword or None
+    return str(value).strip() if value is not None else ""
 
 
 def jsonb_text_like(column: ColumnElement, keyword: str) -> ColumnElement:

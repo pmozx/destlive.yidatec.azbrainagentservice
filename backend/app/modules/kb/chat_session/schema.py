@@ -16,6 +16,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.base_schema import BaseQueryParam, BaseSchema
+from app.core.query import q_field
 from app.core.validator import DateTimeStr, ensure_non_blank
 
 # ── 常量 ────────────────────────────────────────────────────────────────────
@@ -92,10 +93,10 @@ class KbChatSessionDetailOutSchema(KbChatSessionOutSchema):
 class KbChatSessionQueryParam(BaseQueryParam):
     """会话查询参数（``q`` 标记决定 CRUD 层的比较方式）。"""
 
-    session_id: str | None = Field(None, description="会话 ID", json_schema_extra={"q": "like"})
-    user_id: int | None = Field(None, description="归属用户主键", json_schema_extra={"q": "eq"})
-    title: str | None = Field(None, description="会话标题", json_schema_extra={"q": "like"})
-    status: str | None = Field(None, description="会话状态", json_schema_extra={"q": "eq"})
+    session_id: str | None = q_field("like", description="会话 ID")
+    user_id: int | None = q_field("eq", description="归属用户主键")
+    title: str | None = q_field("like", description="会话标题")
+    status: str | None = q_field("eq", description="会话状态")
 
 
 class KbChatSessionUpdateSchema(BaseModel):

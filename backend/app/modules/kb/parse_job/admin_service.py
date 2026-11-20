@@ -32,7 +32,7 @@ from app.core.base_schema import PageResultSchema
 from app.core.clients.s3 import get_s3_client
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.utils.common_util import search_to_dict
+from app.core.query import PageRequest, Query
 
 from ..parse_result.crud import KbParseResultCRUD
 from ..parse_result.preview import refresh_pages
@@ -158,18 +158,13 @@ class KbParseJobAdminService:
 
     async def page(
         self,
-        *,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: KbParseJobQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[KbParseJobOutSchema]:
         """分页查询解析任务：默认按创建时间倒序（最新任务在最前）。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"created_time": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("created_time", "desc")]),
+            query=Query.of(search),
             out_schema=KbParseJobOutSchema,
         )
 

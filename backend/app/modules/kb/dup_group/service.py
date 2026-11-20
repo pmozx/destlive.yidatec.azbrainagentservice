@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.utils.common_util import search_to_dict
+from app.core.query import PageRequest, Query
 
 from ..dup_result.errors import (
     DupInvalidRequestError,
@@ -93,26 +93,15 @@ class KbDupGroupService:
 
     async def page(
         self,
-        *,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: KbDupGroupQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[KbDupGroupOutSchema]:
         """分页查询：默认按创建时间倒序（最近检测结果在最前）。"""
         result = await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"created_time": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("created_time", "desc")]),
+            query=Query.of(search),
         )
-        return PageResultSchema(
-            page_no=result.page_no,
-            page_size=result.page_size,
-            total=result.total,
-            has_next=result.has_next,
-            items=[self._to_out(row) for row in result.items],
-        )
+        return page.result(result.total, [self._to_out(row) for row in result.items])
 
     async def detail(self, group_id: int) -> KbDupGroupDetailOutSchema:
         """分组详情（含成员与合并预览）。"""

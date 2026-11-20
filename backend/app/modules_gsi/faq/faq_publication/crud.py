@@ -4,6 +4,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from app.core.query import PageRequest, Query
 from app.modules_gsi.base import SbpReadCRUD
 from app.modules_gsi.faq.faq_record.model import SbpFaqRecordModel
 
@@ -17,13 +18,9 @@ class SbpFaqPublicationCRUD(SbpReadCRUD[SbpFaqPublicationModel]):
 
     async def page_with_rules(
         self,
+        page: PageRequest,
         *,
-        offset: int,
-        limit: int,
-        faq_id: str | None = None,
-        team: str | None = None,
-        record_id: str | None = None,
-        index_status: str | None = None,
+        query: Query | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """生效关系 + 生效快照规则联表分页。
 
@@ -31,15 +28,7 @@ class SbpFaqPublicationCRUD(SbpReadCRUD[SbpFaqPublicationModel]):
         用 LEFT JOIN：快照被清掉时仍要看到这条发布关系，并把规则判为无效。
         """
         record = SbpFaqRecordModel
-        conditions = []
-        if faq_id:
-            conditions.append(self.model.faq_id == faq_id)
-        if team:
-            conditions.append(self.model.team == team)
-        if record_id:
-            conditions.append(self.model.record_id == record_id)
-        if index_status:
-            conditions.append(self.model.index_status == index_status)
+        conditions = self._where(query or Query.empty())
         joins = (
             select(
                 self.model.id.label("id"),
@@ -60,9 +49,5 @@ class SbpFaqPublicationCRUD(SbpReadCRUD[SbpFaqPublicationModel]):
             .outerjoin(record, record.id == self.model.record_id)
             .where(*conditions)
         )
-        data_sql = joins.where(*conditions).order_by(
-            self.model.updated_at.desc(), self.model.id.asc()
-        )
-        return await self.fetch_rows(
-            data_sql=data_sql, count_sql=count_sql, offset=offset, limit=limit
-        )
+        data_sql = joins.where(*conditions).order_by(*self._parse_order(page.order_by))
+        return await self.fetch_rows(data_sql=data_sql, count_sql=count_sql, page=page)

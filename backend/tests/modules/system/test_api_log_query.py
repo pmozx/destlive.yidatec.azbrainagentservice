@@ -12,22 +12,24 @@ import uuid
 from sqlalchemy import delete
 
 from app.core.database import async_session_factory
+from app.core.query import PageRequest, Query
 from app.modules.system.api_log.model import SystemApiLogModel
 from app.modules.system.api_log.schema import SystemApiLogQueryParam
 from app.modules.system.api_log.service import SystemApiLogService
-from app.modules.system.payload_filter import pop_like_keyword
-from app.utils.common_util import search_to_dict
+from app.modules.system.payload_filter import payload_keyword
 from tests.modules.system.test_access_trace import requires_db
 
 
-def test_pop_like_keyword_treats_blank_as_unset() -> None:
-    """空串 / 纯空格 / 未传都当作「没填」，并从条件字典里取走（模型上没有这一列）。"""
-    data = search_to_dict(SystemApiLogQueryParam(request_body="  ", response_body="NO_EVIDENCE"))
-    assert pop_like_keyword(data, "request_body") is None
-    assert pop_like_keyword(data, "response_body") == "NO_EVIDENCE"
-    assert pop_like_keyword({}, "request_body") is None
-    assert "request_body" not in data
-    assert "response_body" not in data
+def test_payload_keyword_treats_blank_as_unset() -> None:
+    """空串 / 纯空格 / 未传都当作「没填」，并从查询里取走（模型上没有这一列）。"""
+    query = Query.of(SystemApiLogQueryParam(request_body="  ", response_body="NO_EVIDENCE"))
+
+    query, request_body = query.take("request_body")
+    query, response_body = query.take("response_body")
+    assert payload_keyword(request_body) == ""
+    assert payload_keyword(response_body) == "NO_EVIDENCE"
+    assert payload_keyword(None) == ""
+    assert not query.conditions
 
 
 async def _seed_payload_row(rid: str) -> str:
@@ -61,21 +63,20 @@ async def test_api_log_page_filters_by_payload_keyword() -> None:
     """请求体 / 响应体关键字能命中 JSONB 报文；不存在的关键字返回空，空格不改变结果集。"""
     rid = f"apilog-{uuid.uuid4().hex[:12]}"
     path = await _seed_payload_row(rid)
+    page = PageRequest(page_no=1, page_size=10)
     try:
         async with async_session_factory() as session:
             service = SystemApiLogService(session)
             by_request = await service.page(
-                page_no=1, page_size=10, search=SystemApiLogQueryParam(request_path=path, request_body=f"{rid}-payload")
+                page, search=SystemApiLogQueryParam(request_path=path, request_body=f"{rid}-payload")
             )
             by_response = await service.page(
-                page_no=1, page_size=10, search=SystemApiLogQueryParam(request_path=path, response_body=f"{rid}-answer")
+                page, search=SystemApiLogQueryParam(request_path=path, response_body=f"{rid}-answer")
             )
             absent = await service.page(
-                page_no=1, page_size=10, search=SystemApiLogQueryParam(request_path=path, request_body=f"{rid}-absent")
+                page, search=SystemApiLogQueryParam(request_path=path, request_body=f"{rid}-absent")
             )
-            blank = await service.page(
-                page_no=1, page_size=10, search=SystemApiLogQueryParam(request_path=path, response_body="  ")
-            )
+            blank = await service.page(page, search=SystemApiLogQueryParam(request_path=path, response_body="  "))
         assert by_request.total == 1
         assert by_response.total == 1
         assert absent.total == 0

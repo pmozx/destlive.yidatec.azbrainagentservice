@@ -7,15 +7,16 @@
 补列语句都是 ``ADD COLUMN IF NOT EXISTS``，并发重复执行也安全。
 """
 
-from typing import Any
+from typing import Any, Sequence
 
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.base_crud import CRUDBase
+from app.core.base_crud import CRUDBase, RelationSpec
 from app.core.database import async_engine
 from app.core.logger import logger
+from app.core.query import Query
 
 from .model import KbParseResultModel
 
@@ -52,10 +53,16 @@ class KbParseResultCRUD(CRUDBase[KbParseResultModel, BaseModel, BaseModel]):
     def __init__(self, db: AsyncSession) -> None:
         super().__init__(model=KbParseResultModel, db=db)
 
-    async def get(self, preload: list[str | Any] | None = None, **kwargs: Any) -> KbParseResultModel | None:
+    async def get(
+        self,
+        *,
+        query: Query | None = None,
+        with_relations: Sequence[RelationSpec] | None = None,
+        **kwargs: object,
+    ) -> KbParseResultModel | None:
         """读取前确保补列已完成（管理端与契约链路都走这里）。"""
         await ensure_parse_result_schema()
-        return await super().get(preload=preload, **kwargs)
+        return await super().get(query=query, with_relations=with_relations, **kwargs)
 
     async def create(self, data: BaseModel | dict[str, Any]) -> KbParseResultModel:
         """写入前确保补列已完成。"""

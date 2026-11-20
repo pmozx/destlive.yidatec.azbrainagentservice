@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.core.query import q_field
+
 
 class SbpSysOrgMemberOutSchema(BaseModel):
     """组织成员输出。"""
@@ -15,12 +17,8 @@ class SbpSysOrgMemberOutSchema(BaseModel):
 class SbpSysOrgMemberQueryParam(BaseModel):
     """组织成员查询参数。"""
 
-    org_id: int | None = Field(
-        default=None, description="组织ID", json_schema_extra={"q": "eq"}
-    )
-    user_id: int | None = Field(
-        default=None, description="用户ID", json_schema_extra={"q": "eq"}
-    )
+    org_id: int | None = q_field("eq", description="组织ID")
+    user_id: int | None = q_field("eq", description="用户ID")
 
 
 class SbpSysOrgMemberWithOrgOutSchema(BaseModel):

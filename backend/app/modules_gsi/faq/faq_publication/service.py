@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
+from app.core.query import PageRequest, Query
 from app.modules_gsi.base import format_gsi_datetime
 
 from .crud import SbpFaqPublicationCRUD
@@ -72,20 +73,13 @@ class SbpFaqPublicationService:
 
     async def page(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: SbpFaqPublicationQueryParam | None = None,
     ) -> PageResultSchema[SbpFaqPublicationOutSchema]:
         """分页查询 FAQ 生效关系，并逐行解析生效规则。"""
-        params = search or SbpFaqPublicationQueryParam()
-        offset = (page_no - 1) * page_size
         rows, total = await self.crud.page_with_rules(
-            offset=offset,
-            limit=page_size,
-            faq_id=params.faq_id,
-            team=params.team,
-            record_id=params.record_id,
-            index_status=params.index_status,
+            page.with_default_order([("updated_at", "desc"), "id"]),
+            query=Query.of(search),
         )
         items = []
         for row in rows:
@@ -107,10 +101,4 @@ class SbpFaqPublicationService:
                     }
                 )
             )
-        return PageResultSchema(
-            page_no=page_no,
-            page_size=page_size,
-            total=total,
-            has_next=offset + page_size < total,
-            items=items,
-        )
+        return page.result(total, items)

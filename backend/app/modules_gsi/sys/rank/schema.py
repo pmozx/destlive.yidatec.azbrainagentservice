@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.query import q_field
+
 
 class SbpSysRankOutSchema(BaseModel):
     """职级输出。"""
@@ -19,15 +21,7 @@ class SbpSysRankOutSchema(BaseModel):
 class SbpSysRankQueryParam(BaseModel):
     """职级查询参数。"""
 
-    rank_code: str | None = Field(
-        default=None, description="职级编码", json_schema_extra={"q": "eq"}
-    )
-    rank_name: str | None = Field(
-        default=None, description="职级名称", json_schema_extra={"q": "like"}
-    )
-    status: str | None = Field(
-        default=None, description="状态：1启用 0停用", json_schema_extra={"q": "eq"}
-    )
-    deleted: int | None = Field(
-        default=None, description="逻辑删除：0否 1是", json_schema_extra={"q": "eq"}
-    )
+    rank_code: str | None = q_field("eq", description="职级编码")
+    rank_name: str | None = q_field("like", description="职级名称")
+    status: str | None = q_field("eq", description="状态：1启用 0停用")
+    deleted: int | None = q_field("eq", description="逻辑删除：0否 1是")

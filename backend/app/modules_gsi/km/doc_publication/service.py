@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
 from app.core.logger import logger
+from app.core.query import PageRequest, Query
 from app.modules_gsi.base import format_gsi_datetime
-from app.utils.common_util import search_to_dict
 from app.utils.time_util import app_timezone
 
 from .crud import SbpKmDocPublicationCRUD
@@ -166,33 +166,24 @@ class SbpKmDocPublicationService:
         }
 
     async def page(
-        self,
-        page_no: int,
-        page_size: int,
-        search: SbpKmDocPublicationQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
+        self, page: PageRequest, search: SbpKmDocPublicationQueryParam | None = None
     ) -> PageResultSchema[SbpKmDocPublicationOutSchema]:
-        """分页查询文档按团队生效关系。"""
+        """分页查询文档按团队生效关系，未指定排序时按更新时间倒序。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"updated_at": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("updated_at", "desc")]),
+            query=Query.of(search),
             out_schema=SbpKmDocPublicationOutSchema,
         )
 
     async def page_with_team(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: SbpKmDocPublicationWithTeamQueryParam | None = None,
     ) -> PageResultSchema[SbpKmDocPublicationWithTeamOutSchema]:
         """生效关系页：把 ``team`` 解析成「编码 + 名称 + 兼容标识」。"""
         params = search or SbpKmDocPublicationWithTeamQueryParam()
-        offset = (page_no - 1) * page_size
         rows, total = await self.crud.page_with_team(
-            offset=offset,
-            limit=page_size,
+            page,
             doc_id=params.doc_id,
             team=params.team,
             record_id=params.record_id,
@@ -204,10 +195,4 @@ class SbpKmDocPublicationService:
             # GSI 时间列落库即业务本地时间，走原样格式化，不能再做时区换算
             row["updated_at"] = format_gsi_datetime(row.get("updated_at"))
             items.append(SbpKmDocPublicationWithTeamOutSchema.model_validate(row))
-        return PageResultSchema(
-            page_no=page_no,
-            page_size=page_size,
-            total=total,
-            has_next=offset + page_size < total,
-            items=items,
-        )
+        return page.result(total, items)

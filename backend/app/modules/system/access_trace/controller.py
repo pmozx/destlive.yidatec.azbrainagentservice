@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import PageResultSchema, PaginationQueryParam
 from app.core.dependencies import db_getter
+from app.core.query import PageRequest
 from app.core.router_class import ApiLogRoute
 
 from .schema import (
@@ -45,10 +46,8 @@ async def get_access_trace_calls_controller(
     search: Annotated[AccessTraceQueryParam, Query()],
 ) -> JSONResponse:
     result_dict = await AccessTraceService(db).page_calls(
-        page_no=page.page_no,
-        page_size=page.page_size,
+        PageRequest.from_page_param(page),
         search=search,
-        order_by=page.order_by,
     )
     return SuccessResponse(data=result_dict, msg="查询契约调用明细成功")
 
@@ -69,10 +68,8 @@ async def get_access_trace_nonces_controller(
     search: Annotated[NonceQueryParam, Query()],
 ) -> JSONResponse:
     result_dict = await AccessTraceService(db).page_nonces(
-        page_no=page.page_no,
-        page_size=page.page_size,
+        PageRequest.from_page_param(page),
         search=search,
-        order_by=page.order_by,
     )
     return SuccessResponse(data=result_dict, msg="查询防重放台账成功")
 
@@ -86,10 +83,8 @@ async def get_access_trace_idempotency_controller(
     search: Annotated[IdempotencyQueryParam, Query()],
 ) -> JSONResponse:
     result_dict = await AccessTraceService(db).page_idempotency(
-        page_no=page.page_no,
-        page_size=page.page_size,
+        PageRequest.from_page_param(page),
         search=search,
-        order_by=page.order_by,
     )
     return SuccessResponse(data=result_dict, msg="查询幂等台账成功")
 
@@ -103,10 +98,8 @@ async def get_access_trace_request_logs_controller(
     search: Annotated[RequestLogQueryParam, Query()],
 ) -> JSONResponse:
     result_dict = await AccessTraceService(db).page_request_logs(
-        page_no=page.page_no,
-        page_size=page.page_size,
+        PageRequest.from_page_param(page),
         search=search,
-        order_by=page.order_by,
     )
     return SuccessResponse(data=result_dict, msg="查询结果台账成功")
 

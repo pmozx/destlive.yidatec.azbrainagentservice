@@ -359,9 +359,9 @@ def test_collect_subtree_ids_walks_children_and_survives_cycles() -> None:
 def test_user_query_param_keeps_relation_filters_out_of_column_conditions() -> None:
     """组织/团队过滤是关系条件，不能带 ``q`` 标记。
 
-    带上 ``q`` 会被 ``search_to_dict`` 包成 ``(op, val)`` 元组，service 里
-    pop 出来的就不是 ID 而是元组；不带标记则必须由 service 主动 pop，
-    否则会被 ``_build_conditions`` 当未知字段静默忽略，变成「加了条件却全量返回」。
+    这三个字段不是 ``sbp_sys_user`` 的列：service 先用 ``Query.take`` 取走再拼子查询。
+    带上 ``q`` 会让它按声明的方式归一成列条件；没被取走的部分会被 ``_where`` 当未知
+    列忽略——两种都会变成「加了条件却全量返回」。
     """
     fields = SbpSysUserQueryParam.model_fields
     assert fields["include_sub"].default is False

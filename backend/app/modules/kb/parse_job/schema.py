@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.core.base_schema import BaseQueryParam, BaseSchema
+from app.core.query import q_field
 from app.core.validator import DateTimeStr
 
 
@@ -167,8 +168,8 @@ class KbParseJobDetailOutSchema(KbParseJobOutSchema):
 class KbParseJobQueryParam(BaseQueryParam):
     """解析任务查询参数。"""
 
-    uuid: str | None = Field(None, description="任务 ID", json_schema_extra={"q": "like"})
-    resource_type: str | None = Field(None, description="资源类型", json_schema_extra={"q": "eq"})
-    status: str | None = Field(None, description="任务状态", json_schema_extra={"q": "eq"})
-    error_code: str | None = Field(None, description="失败码", json_schema_extra={"q": "eq"})
+    uuid: str | None = q_field("like", description="任务 ID")
+    resource_type: str | None = q_field("eq", description="资源类型")
+    status: str | None = q_field("eq", description="任务状态")
+    error_code: str | None = q_field("eq", description="失败码")
 

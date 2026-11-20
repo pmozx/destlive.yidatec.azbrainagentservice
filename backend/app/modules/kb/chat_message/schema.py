@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import Field
 
 from app.core.base_schema import BaseQueryParam, BaseSchema
+from app.core.query import q_field
 
 # ── 常量 ────────────────────────────────────────────────────────────────────
 MESSAGE_USER = "user"
@@ -92,7 +93,7 @@ class KbChatMessageOutSchema(BaseSchema):
 class KbChatMessageQueryParam(BaseQueryParam):
     """消息查询参数（``session_id`` 必填，按会话看历史）。"""
 
-    session_id: str | None = Field(None, description="归属会话 ID", json_schema_extra={"q": "eq"})
-    role: str | None = Field(None, description="消息角色", json_schema_extra={"q": "eq"})
-    status: str | None = Field(None, description="消息状态", json_schema_extra={"q": "eq"})
-    content: str | None = Field(None, description="正文关键字", json_schema_extra={"q": "like"})
+    session_id: str | None = q_field("eq", description="归属会话 ID")
+    role: str | None = q_field("eq", description="消息角色")
+    status: str | None = q_field("eq", description="消息状态")
+    content: str | None = q_field("like", description="正文关键字")

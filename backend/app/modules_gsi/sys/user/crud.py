@@ -4,6 +4,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from app.core.query import PageRequest, Query
 from app.modules_gsi.base import SbpReadCRUD
 from app.modules_gsi.sys.audience_team_member.model import SbpSysAudienceTeamMemberModel
 from app.modules_gsi.sys.org_member.model import SbpSysOrgMemberModel
@@ -19,13 +20,11 @@ class SbpSysUserCRUD(SbpReadCRUD[SbpSysUserModel]):
 
     async def page_with_relations(
         self,
+        page: PageRequest,
         *,
-        offset: int,
-        limit: int,
-        search: dict[str, Any] | None = None,
+        query: Query | None = None,
         org_ids: list[int] | None = None,
         team_id: int | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """用户档案 + 职级名称 + 组织/团队归属数，可按组织范围或团队过滤。
 
@@ -41,7 +40,7 @@ class SbpSysUserCRUD(SbpReadCRUD[SbpSysUserModel]):
         rank = SbpSysRankModel
         org_member = SbpSysOrgMemberModel
         team_member = SbpSysAudienceTeamMemberModel
-        conditions = self._build_conditions(search or {})
+        conditions = self._where(query or Query.empty())
         if org_ids is not None:
             conditions.append(
                 select(org_member.user_id)
@@ -69,7 +68,7 @@ class SbpSysUserCRUD(SbpReadCRUD[SbpSysUserModel]):
             .scalar_subquery()
         )
         # rank_name 不在模型列上，按它排序会被 _parse_order 跳过，此时回退主键排序
-        order_columns = self._parse_order(order_by or []) or [user.id.asc()]
+        order_columns = self._parse_order(page.order_by)
         data_sql = (
             select(
                 user.id.label("id"),
@@ -91,9 +90,7 @@ class SbpSysUserCRUD(SbpReadCRUD[SbpSysUserModel]):
             .order_by(*order_columns)
         )
         count_sql = select(func.count()).select_from(user).where(*conditions)
-        return await self.fetch_rows(
-            data_sql=data_sql, count_sql=count_sql, offset=offset, limit=limit
-        )
+        return await self.fetch_rows(data_sql=data_sql, count_sql=count_sql, page=page)
 
     async def get_with_rank(self, user_id: int) -> dict[str, Any] | None:
         """单个用户档案 + 职级名称；用户不存在返回 ``None``。"""

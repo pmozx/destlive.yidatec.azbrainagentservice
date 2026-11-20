@@ -2,14 +2,13 @@
 
 from collections import defaultdict, deque
 from collections.abc import Iterable, Sequence
-from typing import cast
 
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
-from app.utils.common_util import search_to_dict
+from app.core.query import PageRequest, Query
 
 from .crud import SbpSysOrgCRUD
 from .model import SbpSysOrgModel
@@ -23,28 +22,19 @@ class SbpSysOrgService:
         self.crud = SbpSysOrgCRUD(db)
 
     async def page(
-        self,
-        page_no: int,
-        page_size: int,
-        search: SbpSysOrgQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
+        self, page: PageRequest, search: SbpSysOrgQueryParam | None = None
     ) -> PageResultSchema[SbpSysOrgOutSchema]:
-        """分页查询组织架构。"""
+        """分页查询组织架构，未指定排序时按主键升序。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"id": "asc"}],
-            search=search_to_dict(search),
+            page.with_default_order(["id"]),
+            query=Query.of(search),
             out_schema=SbpSysOrgOutSchema,
         )
 
     async def detail(self, id: int) -> SbpSysOrgOutSchema:
         """查询组织详情。"""
-        return cast(
-            SbpSysOrgOutSchema,
-            await self.crud.get_or_404(
-                id=id, msg="GSI 组织不存在", out_schema=SbpSysOrgOutSchema
-            ),
+        return await self.crud.get_or_404(
+            id=id, msg="GSI 组织不存在", out_schema=SbpSysOrgOutSchema
         )
 
     #: 树视图单次节点上限：组织表全量也只有千级，超过说明筛选条件没生效

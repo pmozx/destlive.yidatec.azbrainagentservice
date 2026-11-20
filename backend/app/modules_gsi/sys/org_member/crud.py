@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.query import PageRequest
 from app.modules_gsi.base import SbpReadCRUD
 from app.modules_gsi.sys.org.model import SbpSysOrgModel
 from app.modules_gsi.sys.rank.model import SbpSysRankModel
@@ -20,9 +21,8 @@ class SbpSysOrgMemberCRUD(SbpReadCRUD[SbpSysOrgMemberModel]):
 
     async def page_with_org(
         self,
+        page: PageRequest,
         *,
-        offset: int,
-        limit: int,
         org_id: int | None = None,
         org_ids: list[int] | None = None,
         user_id: int | None = None,
@@ -91,9 +91,7 @@ class SbpSysOrgMemberCRUD(SbpReadCRUD[SbpSysOrgMemberModel]):
         data_sql = joins.where(*conditions).order_by(
             org.id.asc(), self.model.user_id.asc()
         )
-        return await self.fetch_rows(
-            data_sql=data_sql, count_sql=count_sql, offset=offset, limit=limit
-        )
+        return await self.fetch_rows(data_sql=data_sql, count_sql=count_sql, page=page)
 
     async def list_orgs_by_user(self, user_id: int) -> list[dict[str, Any]]:
         """用户 → 全部组织归属。

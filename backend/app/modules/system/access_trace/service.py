@@ -1,9 +1,9 @@
 """接入调用追踪服务：四张台账的只读分页 + request_id 时间线 + 近 N 小时概览。
 
-数据访问统一走 ``crud.py`` 的 CRUD 封装（复用 ``CRUDBase`` 的条件 / 排序 / 分页语义）：
-- 普通列条件由 ``search_to_dict`` 生成后直接下传；
-- JSONB 子字段与幂等业务键前缀匹配通过 ``extra_conditions`` 追加；
-- 本层不再手写 COUNT / 分页 / 排序 SQL，避免与 ``CRUDBase`` 两套口径漂移。
+数据访问统一走 ``crud.py`` 的 CRUD 封装（复用 ``ReadOnlyCRUD`` 的条件 / 排序 / 分页语义）：
+- 普通列条件由 ``Query.of`` 从查询模型归一后下传；
+- JSONB 子字段与幂等业务键前缀匹配通过 ``raw_filters`` 追加；
+- 本层不再手写 COUNT / 分页 / 排序 SQL，避免与 ``ReadOnlyCRUD`` 两套口径漂移。
 
 只读原则：不提供删除/清空。nonce 与幂等台账按 TTL 由应用启动自检清理，人工删行会让"防重放"
 和"重试回放首次结果"失真（删过的 nonce 立刻可被重放，删过的幂等键会重复执行）。
@@ -13,11 +13,12 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
-from app.modules.system.payload_filter import jsonb_text_like, pop_like_keyword
-from app.utils.common_util import search_to_dict
+from app.core.query import PageRequest, Query
+from app.modules.system.payload_filter import jsonb_text_like, payload_keyword
 
 from .crud import (
     SystemApiLogCRUD,
@@ -65,25 +66,18 @@ class AccessTraceService:
 
     async def page_calls(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: AccessTraceQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[AccessTraceOutSchema]:
-        """分页查询契约调用；签名结果、nonce 状态与报文关键字走额外条件。"""
-        data = search_to_dict(search) or {}
-        signature_result = data.pop("signature_result", None)
-        nonce_state = data.pop("nonce_state", None)
+        """分页查询契约调用；签名结果、nonce 状态与报文关键字走原始条件。"""
+        query = Query.of(search)
+        query, signature_result = query.take("signature_result")
+        query, nonce_state = query.take("nonce_state")
 
-        # 空串会被解析成 like ''（命中全表），先剔除再决定是否走默认口径
-        request_path = data.get("request_path")
-        if isinstance(request_path, tuple) and not request_path[1]:
-            data.pop("request_path", None)
-            request_path = None
-
-        extra = []
-        # 页面口径是「GSI 契约调用」：不传路径时默认只看 /v1；显式传 request_path 则按用户条件查（可回溯管理台路径）
-        if not request_path:
+        extra: list[ColumnElement] = []
+        # 页面口径是「GSI 契约调用」：不传路径时默认只看 /v1；
+        # 显式传 request_path 则按用户条件查（可回溯管理台路径）——空串在 Query.of 里已丢弃
+        if "request_path" not in query.conditions:
             extra.append(SystemApiLogModel.request_path.like(CONTRACT_PATH_PREFIX))
         if signature_result:
             extra.append(SystemApiLogModel.security_check["signature_result"].astext == signature_result)
@@ -95,17 +89,16 @@ class AccessTraceService:
             ("request_body", SystemApiLogModel.request_payload),
             ("response_body", SystemApiLogModel.response_json),
         ):
-            keyword = pop_like_keyword(data, key)
+            query, raw_keyword = query.take(key)
+            keyword = payload_keyword(raw_keyword)
             if keyword:
                 extra.append(jsonb_text_like(column, keyword))
 
         return await self.calls.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"id": "desc"}],
-            search=data,
+            page.with_default_order([("id", "desc")]),
+            query=query,
             out_schema=AccessTraceOutSchema,
-            extra_conditions=extra,
+            raw_filters=extra,
         )
 
     async def call_detail(self, id: int) -> AccessTraceDetailOutSchema:
@@ -121,17 +114,13 @@ class AccessTraceService:
 
     async def page_nonces(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: NonceQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[NonceOutSchema]:
         """分页查询 nonce 登记（一条 = 一次首用；重放不会新增行）。"""
         return await self.nonces.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"id": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("id", "desc")]),
+            query=Query.of(search),
             out_schema=NonceOutSchema,
         )
 
@@ -141,17 +130,13 @@ class AccessTraceService:
 
     async def page_idempotency(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: IdempotencyQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[IdempotencyOutSchema]:
         """分页查询幂等台账。"""
         return await self.idempotency.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"id": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("id", "desc")]),
+            query=Query.of(search),
             out_schema=IdempotencyOutSchema,
         )
 
@@ -159,17 +144,13 @@ class AccessTraceService:
 
     async def page_request_logs(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: RequestLogQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[RequestLogOutSchema]:
         """分页查询超时结果台账。"""
         return await self.request_logs.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"id": "desc"}],
-            search=search_to_dict(search),
+            page.with_default_order([("id", "desc")]),
+            query=Query.of(search),
             out_schema=RequestLogOutSchema,
         )
 
@@ -182,19 +163,19 @@ class AccessTraceService:
             raise CustomException(msg="请填写要追踪的 request_id")
 
         calls = await self.calls.get_list(
-            search={"request_id": ("eq", rid)},
-            order_by=[{"id": "desc"}],
+            request_id=rid,
+            order_by=[("id", "desc")],
             limit=TIMELINE_LIMIT,
         )
         nonces = await self.nonces.get_list(
-            search={"request_id": ("eq", rid)},
-            order_by=[{"id": "desc"}],
+            request_id=rid,
+            order_by=[("id", "desc")],
             limit=TIMELINE_LIMIT,
         )
         idempotency = await self.idempotency.get_by_request_id(rid, TIMELINE_LIMIT)
         request_logs = await self.request_logs.get_list(
-            search={"request_id": ("eq", rid)},
-            order_by=[{"id": "desc"}],
+            request_id=rid,
+            order_by=[("id", "desc")],
             limit=TIMELINE_LIMIT,
         )
 
@@ -214,29 +195,29 @@ class AccessTraceService:
 
         return TraceSummarySchema(
             window_hours=hours,
-            call_total=await self.calls.count(extra_conditions=window),
+            call_total=await self.calls.count(raw_filters=window),
             call_failed=await self.calls.count(
-                extra_conditions=[*window, SystemApiLogModel.status == 1]
+                raw_filters=[*window, SystemApiLogModel.status == 1]
             ),
             signature_failed=await self.calls.count(
-                extra_conditions=[*window, SystemApiLogModel.security_check["signature_result"].astext == "failed"]
+                raw_filters=[*window, SystemApiLogModel.security_check["signature_result"].astext == "failed"]
             ),
             nonce_reused=await self.calls.count(
-                extra_conditions=[*window, SystemApiLogModel.security_check["nonce_state"].astext == "reused"]
+                raw_filters=[*window, SystemApiLogModel.security_check["nonce_state"].astext == "reused"]
             ),
             idempotency_conflict=await self.calls.count(
-                extra_conditions=[*window, SystemApiLogModel.response_code == 409]
+                raw_filters=[*window, SystemApiLogModel.response_code == 409]
             ),
             nonce_registered=await self.nonces.count(
-                extra_conditions=[SystemNonceModel.created_time >= cutoff]
+                raw_filters=[SystemNonceModel.created_time >= cutoff]
             ),
             request_running=await self.request_logs.count(
-                extra_conditions=[SystemRequestLogModel.status == "running"]
+                raw_filters=[SystemRequestLogModel.status == "running"]
             ),
             idempotency_processing=await self.idempotency.count(
-                extra_conditions=[SystemIdempotencyModel.status == "processing"]
+                raw_filters=[SystemIdempotencyModel.status == "processing"]
             ),
             idempotency_tombstone=await self.idempotency.count(
-                extra_conditions=[SystemIdempotencyModel.status == "tombstone"]
+                raw_filters=[SystemIdempotencyModel.status == "tombstone"]
             ),
         )

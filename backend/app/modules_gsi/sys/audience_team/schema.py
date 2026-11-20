@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.query import q_field
+
 
 class SbpSysAudienceTeamOutSchema(BaseModel):
     """受众团队输出。"""
@@ -21,21 +23,9 @@ class SbpSysAudienceTeamOutSchema(BaseModel):
 class SbpSysAudienceTeamQueryParam(BaseModel):
     """受众团队查询参数。"""
 
-    group_code: str | None = Field(
-        default=None, description="团队编码", json_schema_extra={"q": "eq"}
-    )
-    group_name: str | None = Field(
-        default=None, description="团队名称", json_schema_extra={"q": "like"}
-    )
-    audience_team: str | None = Field(
-        default=None, description="受众团队标识", json_schema_extra={"q": "eq"}
-    )
-    leader_name: str | None = Field(
-        default=None, description="负责人姓名", json_schema_extra={"q": "like"}
-    )
-    status: str | None = Field(
-        default=None, description="状态：1启用 0停用", json_schema_extra={"q": "eq"}
-    )
-    deleted: int | None = Field(
-        default=None, description="逻辑删除：0否 1是", json_schema_extra={"q": "eq"}
-    )
+    group_code: str | None = q_field("eq", description="团队编码")
+    group_name: str | None = q_field("like", description="团队名称")
+    audience_team: str | None = q_field("eq", description="受众团队标识")
+    leader_name: str | None = q_field("like", description="负责人姓名")
+    status: str | None = q_field("eq", description="状态：1启用 0停用")
+    deleted: int | None = q_field("eq", description="逻辑删除：0否 1是")

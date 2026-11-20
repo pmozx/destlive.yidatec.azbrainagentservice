@@ -7,7 +7,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
-from app.utils.common_util import search_to_dict
+from app.core.query import PageRequest, Query
 
 from .crud import KbChatMessageCRUD
 from .schema import KbChatMessageOutSchema, KbChatMessageQueryParam
@@ -22,18 +22,13 @@ class KbChatMessageService:
 
     async def page(
         self,
-        *,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: KbChatMessageQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[KbChatMessageOutSchema]:
         """分页查询：默认按主键升序，保持与对话发生顺序一致。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"id": "asc"}],
-            search=search_to_dict(search),
+            page.with_default_order(["id"]),
+            query=Query.of(search),
             out_schema=KbChatMessageOutSchema,
         )
 

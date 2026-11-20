@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.core.base_schema import BaseQueryParam, BaseSchema
+from app.core.query import q_field
 from app.core.validator import DateTimeStr
 
 from ..dup_result.schema import DUP_KINDS, SCORE_PROFILE
@@ -42,10 +43,10 @@ class KbDupGroupDetailOutSchema(KbDupGroupOutSchema):
 class KbDupGroupQueryParam(BaseQueryParam):
     """重复分组查询参数。"""
 
-    tenant_id: str | None = Field(None, description="租户 ID", json_schema_extra={"q": "eq"})
-    kind: str | None = Field(None, description="治理分组类型", json_schema_extra={"q": "eq"})
-    resource_type: str | None = Field(None, description="资源类型", json_schema_extra={"q": "eq"})
-    status: str | None = Field(None, description="治理状态", json_schema_extra={"q": "eq"})
+    tenant_id: str | None = q_field("eq", description="租户 ID")
+    kind: str | None = q_field("eq", description="治理分组类型")
+    resource_type: str | None = q_field("eq", description="资源类型")
+    status: str | None = q_field("eq", description="治理状态")
 
 
 class KbDupGroupStatusSchema(BaseModel):

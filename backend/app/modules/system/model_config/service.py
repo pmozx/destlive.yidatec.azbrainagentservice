@@ -30,7 +30,7 @@ from app.core.clients import EmbeddingClient, RerankClient, get_llm_client, rese
 from app.core.clients.embedding import embedding_provider
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.utils.common_util import search_to_dict
+from app.core.query import Condition, PageRequest, Query
 
 from .crud import SystemModelConfigCRUD
 from .model import MODEL_TYPE_EMBEDDING, MODEL_TYPE_LABELS, MODEL_TYPE_RERANK, SystemModelConfigModel
@@ -66,17 +66,13 @@ class SystemModelConfigService:
 
     async def page(
         self,
-        page_no: int,
-        page_size: int,
+        page: PageRequest,
         search: SystemModelConfigQueryParam | None = None,
-        order_by: list[dict[str, str]] | None = None,
     ) -> PageResultSchema[SystemModelConfigOutSchema]:
         """分页查询：默认按排序号升序（页面拖排序后立即体现）。"""
         return await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=order_by or [{"sort": "asc"}, {"id": "asc"}],
-            search=search_to_dict(search) or {},
+            page.with_default_order([("sort", "asc"), ("id", "asc")]),
+            query=Query.of(search),
             out_schema=SystemModelConfigOutSchema,
         )
 
@@ -158,7 +154,8 @@ class SystemModelConfigService:
         """批量物理删除：默认模型要先切走（删了它，该类型就只剩 env 兜底）。"""
         if not ids:
             raise CustomException(msg="删除失败，删除对象不能为空")
-        defaults = [row for row in await self.crud.get_list(search={"id": ("in", ids)}) if row.is_default]
+        candidates = Query.empty().with_condition("id", Condition.in_(ids))
+        defaults = [row for row in await self.crud.get_list(candidates) if row.is_default]
         if defaults:
             labels = "、".join(
                 f"{MODEL_TYPE_LABELS.get(row.model_type, row.model_type)} {row.model_config_key}" for row in defaults

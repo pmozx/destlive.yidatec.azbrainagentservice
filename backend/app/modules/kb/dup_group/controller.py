@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import PageResultSchema, PaginationQueryParam
 from app.core.dependencies import db_getter
+from app.core.query import PageRequest
 from app.core.router_class import ApiLogRoute
 
 from .schema import (
@@ -43,10 +44,7 @@ async def get_dup_group_list_controller(
     search: Annotated[KbDupGroupQueryParam, Query()],
 ) -> JSONResponse:
     result = await KbDupGroupService(db).page(
-        page_no=page.page_no,
-        page_size=page.page_size,
-        search=search,
-        order_by=page.order_by,
+        PageRequest.from_page_param(page), search=search
     )
     return SuccessResponse(data=result, msg="查询重复分组成功")
 

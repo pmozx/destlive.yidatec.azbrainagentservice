@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.agents.profiles import ALLOWED_CONFIG_KEYS
 from app.core.base_schema import BaseQueryParam, BaseSchema
+from app.core.query import q_field
 
 from .model import MODEL_TYPE_CHAT, MODEL_TYPE_LABELS, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK, MODEL_TYPES
 
@@ -152,16 +153,12 @@ class SystemModelConfigOutSchema(BaseSchema):
 class SystemModelConfigQueryParam(BaseQueryParam):
     """列表筛选参数（``q`` 决定 CRUD 层的比较方式）。"""
 
-    model_type: str | None = Field(default=None, max_length=16, description="模型类型", json_schema_extra={"q": "eq"})
-    model_config_name: str | None = Field(
-        default=None, max_length=128, description="展示名称", json_schema_extra={"q": "like"}
-    )
-    model_config_key: str | None = Field(
-        default=None, max_length=128, description="模型标识", json_schema_extra={"q": "like"}
-    )
-    model_name: str | None = Field(default=None, max_length=256, description="模型名称", json_schema_extra={"q": "like"})
-    model_provider: str | None = Field(default=None, max_length=32, description="供应商/协议", json_schema_extra={"q": "eq"})
-    enabled: bool | None = Field(default=None, description="是否启用", json_schema_extra={"q": "eq"})
+    model_type: str | None = q_field("eq", max_length=16, description="模型类型")
+    model_config_name: str | None = q_field("like", max_length=128, description="展示名称")
+    model_config_key: str | None = q_field("like", max_length=128, description="模型标识")
+    model_name: str | None = q_field("like", max_length=256, description="模型名称")
+    model_provider: str | None = q_field("eq", max_length=32, description="供应商/协议")
+    enabled: bool | None = q_field("eq", description="是否启用")
 
 
 class SystemModelConfigTestOutSchema(BaseModel):

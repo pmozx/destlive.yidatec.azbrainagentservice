@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from app import create_app
 from app.core.exceptions import CustomException
+from app.core.query import Query
 from app.modules.system.model_config import service as service_module
 from app.modules.system.model_config.model import SystemModelConfigModel
 from app.modules.system.model_config.schema import (
@@ -100,7 +101,12 @@ class _FakeCRUD:
     async def delete(self, ids: list[int]) -> None:
         self.deleted.append(list(ids))
 
-    async def get_list(self, **kwargs: Any) -> list[SystemModelConfigModel]:
+    async def get_list(self, query: Query | None = None, **kwargs: Any) -> list[SystemModelConfigModel]:
+        """按 ``query`` 的 ``id`` 条件筛行；替身不支持其它条件（本用例用不到）。"""
+        if query is not None and "id" in query.conditions:
+            wanted = set(query.conditions["id"].value or ())
+            # 替身的行主键用字典键兜底：``_model()`` 不落库，``row.id`` 还是 None
+            return [row for key, row in self.rows.items() if (row.id or key) in wanted]
         return list(self.rows.values())
 
     async def get_by_config_key(self, model_config_key: str, *, exclude_id: int | None = None) -> Any:
@@ -324,6 +330,16 @@ async def test_delete_invalidates_snapshot(fake_crud: _FakeCRUD) -> None:
 
     assert fake_crud.deleted == [[1]]
     assert fake_crud.invalidations == [1]
+
+
+async def test_delete_only_inspects_the_rows_being_deleted(fake_crud: _FakeCRUD) -> None:
+    """只校验被删的那几行：库里有别的默认行，不该把这次删除整批拒掉。"""
+    fake_crud.rows[1] = _model(is_default=True)
+    fake_crud.rows[2] = _model(model_config_key="kb-embed")
+
+    await SystemModelConfigService(db=object()).delete(ids=[2])
+
+    assert fake_crud.deleted == [[2]]
 
 
 async def test_connection_success_reports_latency_and_reply(fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch) -> None:

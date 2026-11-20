@@ -24,6 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.base_crud import CRUDBase
 from app.core.base_model import MappedBase
 from app.core.database import async_session_factory
+from app.core.query import Condition, Query
 
 # 步骤状态：running 只出现在最后一行；非致命步骤失败也记 failed，靠 fatal 区分是否中断任务
 STEP_RUNNING = "running"
@@ -126,16 +127,16 @@ class KbParseStepCRUD(CRUDBase[KbParseStepModel, BaseModel, BaseModel]):
         """按执行顺序（attempt, id）列出全部步骤记录（含历史尝试）。"""
         return list(
             await self.get_list(
-                extra_conditions=[KbParseStepModel.job_id == job_id],
-                order_by=[{"attempt": "asc"}, {"id": "asc"}],
+                job_id=job_id,
+                order_by=[("attempt", "asc"), ("id", "asc")],
             )
         )
 
     async def latest_attempt(self, job_id: str) -> int:
         """该任务已用到的最大执行轮次（无记录返回 0）。"""
         rows = await self.get_list(
-            extra_conditions=[KbParseStepModel.job_id == job_id],
-            order_by=[{"attempt": "desc"}],
+            job_id=job_id,
+            order_by=[("attempt", "desc")],
             limit=1,
         )
         return int(rows[0].attempt) if rows else 0
@@ -212,8 +213,9 @@ class KbParseStepService:
         """返回该任务最早一条「running 且已超时」的步骤；没有则 None（看门狗用）。"""
         async with async_session_factory() as session:
             rows = await KbParseStepCRUD(session).get_list(
-                search={"job_id": job_id, "status": STEP_RUNNING},
-                order_by=[{"id": "asc"}],
+                job_id=job_id,
+                status=STEP_RUNNING,
+                order_by=[("id", "asc")],
                 limit=1,
             )
         if not rows:
@@ -239,12 +241,11 @@ class KbParseStepService:
             return True, {}
         async with async_session_factory() as session:
             rows = await KbParseStepCRUD(session).get_list(
-                extra_conditions=[
-                    KbParseStepModel.job_id == job_id,
-                    KbParseStepModel.step.in_(tuple(steps)),
-                    KbParseStepModel.attempt < attempt,
-                ],
-                order_by=[{"attempt": "asc"}, {"id": "asc"}],
+                # ``attempt < N`` 没有对应的封闭操作符，走原始条件开口
+                job_id=job_id,
+                query=Query.empty().with_condition("step", Condition.in_(tuple(steps))),
+                order_by=[("attempt", "asc"), ("id", "asc")],
+                raw_filters=[KbParseStepModel.attempt < attempt],
             )
         if not rows:
             return False, {}
@@ -270,12 +271,12 @@ class KbParseStepService:
         """
         async with async_session_factory() as session:
             rows = await KbParseStepCRUD(session).get_list(
-                extra_conditions=[
-                    KbParseStepModel.job_id == job_id,
-                    KbParseStepModel.attempt == attempt,
-                    KbParseStepModel.status.in_((STEP_FAILED, STEP_RUNNING)),
-                ],
-                order_by=[{"id": "asc"}],
+                job_id=job_id,
+                attempt=attempt,
+                query=Query.empty().with_condition(
+                    "status", Condition.in_((STEP_FAILED, STEP_RUNNING))
+                ),
+                order_by=[("id", "asc")],
                 limit=1,
             )
         return rows[0].step if rows else None

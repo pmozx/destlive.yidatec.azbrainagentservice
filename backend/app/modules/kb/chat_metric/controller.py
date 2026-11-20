@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import PageResultSchema, PaginationQueryParam
 from app.core.dependencies import db_getter
+from app.core.query import PageRequest
 from app.core.router_class import ApiLogRoute
 
 from .admin_service import KbChatTurnMetricAdminService
@@ -38,9 +39,7 @@ async def get_turn_metric_list_controller(
     search: Annotated[KbChatTurnMetricQueryParam, Query()],
 ) -> JSONResponse:
     result = await KbChatTurnMetricAdminService(db).page(
-        page_no=page.page_no,
-        page_size=page.page_size,
-        session_id=search.session_id,
+        PageRequest.from_page_param(page), session_id=search.session_id
     )
     return SuccessResponse(data=result, msg="查询单轮指标成功")
 

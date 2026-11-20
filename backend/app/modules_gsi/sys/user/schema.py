@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.query import q_field
+
 
 class SbpSysUserOutSchema(BaseModel):
     """用户档案输出（不含密码哈希、邮箱、手机号）。
@@ -28,33 +30,15 @@ class SbpSysUserOutSchema(BaseModel):
 class SbpSysUserQueryParam(BaseModel):
     """用户档案查询参数。"""
 
-    id: int | None = Field(
-        default=None, description="用户ID", json_schema_extra={"q": "eq"}
-    )
-    username: str | None = Field(
-        default=None, description="登录账号（模糊）", json_schema_extra={"q": "like"}
-    )
-    cn_name: str | None = Field(
-        default=None, description="中文名（模糊）", json_schema_extra={"q": "like"}
-    )
-    en_name: str | None = Field(
-        default=None, description="英文名（模糊）", json_schema_extra={"q": "like"}
-    )
-    rank_id: int | None = Field(
-        default=None, description="职级ID", json_schema_extra={"q": "eq"}
-    )
-    position_name: str | None = Field(
-        default=None, description="职位名称（模糊）", json_schema_extra={"q": "like"}
-    )
-    status: str | None = Field(
-        default=None, description="在职状态：1在职 0离职", json_schema_extra={"q": "eq"}
-    )
-    allow_login: str | None = Field(
-        default=None, description="是否允许登录", json_schema_extra={"q": "eq"}
-    )
-    deleted: int | None = Field(
-        default=None, description="逻辑删除：0否 1是", json_schema_extra={"q": "eq"}
-    )
+    id: int | None = q_field("eq", description="用户ID")
+    username: str | None = q_field("like", description="登录账号（模糊）")
+    cn_name: str | None = q_field("like", description="中文名（模糊）")
+    en_name: str | None = q_field("like", description="英文名（模糊）")
+    rank_id: int | None = q_field("eq", description="职级ID")
+    position_name: str | None = q_field("like", description="职位名称（模糊）")
+    status: str | None = q_field("eq", description="在职状态：1在职 0离职")
+    allow_login: str | None = q_field("eq", description="是否允许登录")
+    deleted: int | None = q_field("eq", description="逻辑删除：0否 1是")
     org_id: int | None = Field(
         default=None,
         description="按组织过滤：只返回在该组织（或其子树）有归属的用户",

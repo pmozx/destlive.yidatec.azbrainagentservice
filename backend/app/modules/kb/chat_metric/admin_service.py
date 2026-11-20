@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.base_schema import PageResultSchema
+from app.core.query import PageRequest
 
 from ..chat_session.model import KbChatSessionModel
 from .crud import KbChatTurnMetricCRUD
@@ -34,9 +35,8 @@ class KbChatTurnMetricAdminService:
 
     async def page(
         self,
+        page: PageRequest,
         *,
-        page_no: int,
-        page_size: int,
         session_id: str,
     ) -> PageResultSchema[KbChatTurnMetricOutSchema]:
         """按会话取单轮明细：``created_time`` 升序，与对话流的阅读顺序一致。
@@ -45,13 +45,10 @@ class KbChatTurnMetricAdminService:
         （会话列表曾经整列空白），这里统一走 :meth:`to_out` 显式映射。
         """
         result = await self.crud.page(
-            offset=(page_no - 1) * page_size,
-            limit=page_size,
-            order_by=[{"created_time": "asc"}, {"id": "asc"}],
-            search={"session_id": ("eq", session_id)},
+            page.with_default_order([("created_time", "asc"), ("id", "asc")]),
+            session_id=session_id,
         )
-        result.items = [self.to_out(row) for row in result.items]
-        return result
+        return page.result(result.total, [self.to_out(row) for row in result.items])
 
     async def summary(
         self,

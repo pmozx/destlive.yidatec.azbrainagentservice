@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.base_schema import BaseQueryParam, BaseSchema
+from app.core.query import q_field
 from app.core.validator import DateTimeStr, ensure_non_blank
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -328,13 +329,13 @@ class KbPublicationSourceOutSchema(BaseModel):
 class KbPublicationQueryParam(BaseQueryParam):
     """发布单元查询参数（``q`` 标记决定 CRUD 层的比较方式）。"""
 
-    publication_id: str | None = Field(None, description="发布单元 ID", json_schema_extra={"q": "like"})
-    title: str | None = Field(None, description="标题", json_schema_extra={"q": "like"})
-    category: str | None = Field(None, description="知识分类", json_schema_extra={"q": "eq"})
-    owner: str | None = Field(None, description="维护人", json_schema_extra={"q": "like"})
-    resource_type: str | None = Field(None, description="知识类型", json_schema_extra={"q": "eq"})
-    resource_id: str | None = Field(None, description="GSI 原始资源 ID（按解析任务 doc_id 反查时用）", json_schema_extra={"q": "eq"})
-    status: str | None = Field(None, description="发布单元状态", json_schema_extra={"q": "eq"})
+    publication_id: str | None = q_field("like", description="发布单元 ID")
+    title: str | None = q_field("like", description="标题")
+    category: str | None = q_field("eq", description="知识分类")
+    owner: str | None = q_field("like", description="维护人")
+    resource_type: str | None = q_field("eq", description="知识类型")
+    resource_id: str | None = q_field("eq", description="GSI 原始资源 ID（按解析任务 doc_id 反查时用）")
+    status: str | None = q_field("eq", description="发布单元状态")
 
 
 class KbPublicationRevisionOutSchema(BaseSchema):

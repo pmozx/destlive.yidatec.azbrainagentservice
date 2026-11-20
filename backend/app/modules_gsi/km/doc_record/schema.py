@@ -4,6 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.query import q_field
 from app.modules_gsi.base import format_gsi_datetime
 
 
@@ -45,12 +46,6 @@ class SbpKmDocRecordDetailOutSchema(SbpKmDocRecordOutSchema):
 class SbpKmDocRecordQueryParam(BaseModel):
     """知识生效快照查询参数。"""
 
-    doc_id: str | None = Field(
-        default=None, description="知识主键", json_schema_extra={"q": "eq"}
-    )
-    stage: str | None = Field(
-        default=None, description="记录阶段", json_schema_extra={"q": "eq"}
-    )
-    status: str | None = Field(
-        default=None, description="状态", json_schema_extra={"q": "eq"}
-    )
+    doc_id: str | None = q_field("eq", description="知识主键")
+    stage: str | None = q_field("eq", description="记录阶段")
+    status: str | None = q_field("eq", description="状态")
