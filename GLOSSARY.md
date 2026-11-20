@@ -20,6 +20,16 @@
 
 **ReadOnlyCRUD** —— 只提供查询能力的基类。GSI 只读表的 CRUD 从它派生，**写方法在类型上不存在**。
 
+## 契约层
+
+**响应模型（response model）** —— `/v1` 接口对外形状的唯一声明，落在 `app/modules_api/<域>/schema.py`。路由用 `response_model` 引用，service 直接构造并返回实例，结果台账存的是它的 JSON 投影。它不承载业务规则，只当闸门：契约外的键被丢弃、缺必填键当场报错。
+
+领域层的投影函数（如 `dup_result.to_payload`）仍是字段口径的出处，响应模型不另写一套取值逻辑——两处各写一遍就是两份会漂移的形状。
+
+**条件字段** —— 只在某些场景出现的出参字段。两种序列化口径不是一回事：`response_model_exclude_unset` 让「投影里没给的键」整键消失（用于条件字段），`response_model_exclude_none` 让「值为 null 的键」消失（用于「本场景不适用」）。显式给 `null` 的字段（如 `next_cursor`）只能用前者——契约靠 null 告知分页结束，**缺键与 null 不是一回事**。
+
+**结果结构（result structure）** —— 契约 #15 超时查询里 `result` 的四种形态：生成回执、会话回执、删除回执、清空回执。`operation` 单独定不了类型（#13 清空也记 `mutation`），类型由必填字段区分，再由 `model_validator` 钉住 `operation` ↔ 类型，以及它与 `status` / `result_visible` 的合法组合。
+
 ## 应用装配
 
 **步骤表（step table）** —— 应用生命周期的唯一载体：一组有序的 `Step`，每个 `Step` 只由「名字 + 无参协程 + 失败语义」三部分组成。启动与关停各一张，`lifespan` 只负责按表执行，不再持有任何顺序逻辑。

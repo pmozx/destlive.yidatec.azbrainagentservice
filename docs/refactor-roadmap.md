@@ -26,7 +26,7 @@
 | C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | ✅ **已完成** | `backend/app/startup.py` |
 | C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | ✅ **已完成** | `backend/app/modules_gsi/resources.py` |
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | ✅ **已完成** | `backend/app/modules/kb/parse_job/step.py` |
-| C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | 待办（边界先谈清） | `backend/app/modules_api/**` |
+| C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | 待裁决（前提未核实） | `backend/app/core/rag/vector_store.py` |
 
 ---
@@ -183,12 +183,46 @@
 - `test_parse_job_accepts_then_reaches_succeeded` —— `core.autocrlf=true` 让 `mock_gsi.py` 的三引号字面量以 CRLF 落盘，`preprocess` 归一到 LF 后字节不等，多出一条「文本编码已归一为 UTF-8」告警
 - `test_admin_publish_writes_approved_chunks_verbatim` —— 本机没有 embedding 后端，`entry_service` 把向量化异常包成 `EntryEmbeddingError`，`publication/service.py` 翻成 500
 
+### C6：契约投影——把确定的出参形状写进类型
+
+**解决了什么**：`backend/app/modules_api/**` 的出参此前是 `dict[str, Any]` 拼装：21 条 `/v1` 端点在 OpenAPI 里只露出一部分模型，`#15` 的 `result` 更是自由对象，调用方拿不到静态保证；service 里的「拼字典」与 schema 里的模型声明是两份可能漂移的形状。
+
+**判据（哪些形状定死）**：契约手册里有字段表的就定死——那是与 GSI 商定的对外口径；手册标「可选 / 条件」的保留开口，但用序列化口径表达（`exclude_unset` / `exclude_none`），而不是放宽成 `dict`；真正开放的只有 `metadata`，收成 `dict[str, JsonValue]`。
+
+**落地物（6 个批次，各自独立可绿）**：
+
+- 批次 1 `9278249` —— `/v1` 响应形状快照（`tests/stages/m1_contract/v1_response_shape.{py,json}`），改造前先落
+- 批次 2 `fcc501b` —— `error_body()` 返回 `ContractErrorResponse`，错误体只声明一次
+- 批次 3 `ad701cc` —— parse：#01 / #02，含 `ParseJobResult` 定型
+- 批次 4 `579c3a6` —— knowledge：03.1–03.4 / #07 / #20
+- 批次 5 `a55663a` —— duplicate：#16–#19 / D06，条件字段首用 `response_model_exclude_unset`
+- 批次 6 `b2d465f` —— chat：#08–#15，`#15` 的 `result` 收成四结构联合；`record_receipt` 收模型
+
+**十个决策（Q1–Q10，全部按推荐落地，无改口）**：
+
+1. 四类缺口一起收口（自由 `dict`、裸 `Any`、错位字段、错误体重复），不挑着做
+2. service 直接构造并返回响应模型实例，不写「先 validate 再 dump」
+3. 严格等价：先落快照，再逐条比对形状，不顺手改语义
+4. 分批顺序：基座（快照 + 错误体）→ parse → knowledge → duplicate → chat
+5. `#02` 按契约定型，动手前先列出「将被丢弃的键」（`edited` / `edited_time`）
+6. `#15` 四结构联合 + `model_validator` 钉住 `operation` ↔ 类型
+7. duplicate 的投影所有权留在领域层（`to_payload` 是字段口径的出处），契约层只声明模型当闸门
+8. `record_receipt` 收模型，序列化在依赖里做；`replay_response` 原样回
+9. `error_body()` 返回模型，仍走 `json.dumps(model_dump(), ensure_ascii=False)`
+10. `EntryQueryResponse.metadata` / `ParseJobRequest.metadata` 收成 `dict[str, JsonValue]`
+
+**两条实测过的机制**（不是照文档推断）：
+
+1. `exclude_unset` 让「投影里没给的键」整键消失，而显式给的 `None` 保留为 `null`；模型实例与 `dict` 两种返回形态行为一致（最小 FastAPI 探针验过）。所以条件字段用前者，`next_cursor` 这类「靠 null 表示结束」的字段不会被吞掉
+2. `response_model` 是唯一的运行时执行点：返回 `dict` 时它只做「过滤 + 补默认」，返回模型实例时才真正校验。两处都不报错的漂移，只有快照比对能显形
+
+**行为变化**：无。21 条端点的成功响应形状由快照逐字守住；`#02` 少了两个契约外的键，是 Q5 明确要的收窄。
+
+**已知红（既有，非本条引入）**：`tests/modules/kb/test_keyword_search.py` 6 条与 `test_natural_language_search.py` 同类空召回——`7b653321` 给检索授权加了 `sbp_km_doc` / `sbp_km_doc_record` 两个 JOIN，而 `search_support.gsi_publication()` 只插 `sbp_km_doc_publication` 一行。已用 HEAD 对照定性（stash 后同版本代码同样 6 红），夹具补齐另开一笔。
+
 ---
 
 ## 四、待办候选的证据摘要
-
-**C6 — 契约投影**
-`backend/app/modules_api/**` 的出参形状目前靠 `dict` 拼装，调用方拿不到静态保证。方向对，但「哪些形状该定死、哪些该留开口」需要先谈。
 
 **C10 — `vector_store` 去留**
 评审报告称 635 行里约 570 行没有调用方，唯一确证的外部消费者是 `validate_embedding`（`backend/app/modules/kb/publication/entry_service.py:26`）。**前提未核实**：`app/core/rag/pipeline.py` 与 `app/core/rag/__init__.py` 里还有引用，需要先确认哪些是活路径。这条不是工作项，是一个**需要你拍板的问题**：留着当备用向量层，还是删掉只保 `validate_embedding`。
@@ -197,8 +231,7 @@
 
 ## 五、建议顺序
 
-1. **C6** —— 单独一条，先谈清「哪些形状定死、哪些留开口」
-2. **C10** —— 等你裁决，不是排期项
+只剩 **C10** —— 等你裁决，不是排期项。
 
 C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
 
@@ -229,5 +262,7 @@ C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就�
 | 查询语义单点实现 | [`docs/adr/0002`](adr/0002-query-layer-single-implementation.md) |
 | docstring 规格与 `Any` 政策（正文） | [`docs/coding-standards.md`](coding-standards.md) |
 | docstring 规格的取舍 | [`docs/adr/0003`](adr/0003-docstring-standard-and-args-header.md) |
+| 契约出参由响应模型承载 | [`docs/adr/0004`](adr/0004-contract-response-models-as-single-shape-declaration.md) |
 | 查询层那条线的 spec 与 8 张票 | `.scratch/query-layer-typing/`（**未入库**，仅本机；已完成的决策摘要见第三节，不要依赖此目录） |
+| `/v1` 响应形状快照（21 条端点 + 可达模型） | `backend/tests/stages/m1_contract/v1_response_shape.json` |
 | 原始评审报告（10 个候选的完整论证） | `%TEMP%\architecture-review-20261120.html`（**临时文件**，随时可能被清理） |
