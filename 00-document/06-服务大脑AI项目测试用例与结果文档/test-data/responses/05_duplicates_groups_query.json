@@ -10,8 +10,8 @@
     "limit": 20,
     "scope": {
       "scope_id": "scope-dup-groups-001",
-      "issued_at": 1794294519725,
-      "expires_at": 1794294639725,
+      "issued_at": 1795138841201,
+      "expires_at": 1795138961201,
       "resources": [
         {
           "resource_type": "document",
@@ -40,8 +40,8 @@
   "response_status": 200,
   "response_body": {
     "request_id": "req-dup-groups-001",
-    "result_id": "dup-result-0b4f9c01-7d24-4b60-990f-dfb7a40dbab3",
-    "expires_at": "2026-11-10T07:38:46.532852+00:00",
+    "result_id": "dup-result-276fa186-93e8-47ed-958b-af0a7ea48da5",
+    "expires_at": "2026-11-20T02:10:47.215216+00:00",
     "score_profile": "gsi-duplicate-v1",
     "groups": [
       {

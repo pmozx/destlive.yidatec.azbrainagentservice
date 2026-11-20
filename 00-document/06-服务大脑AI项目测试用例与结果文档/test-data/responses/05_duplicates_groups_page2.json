@@ -7,13 +7,13 @@
     "user_id": "1",
     "score_profile": "gsi-duplicate-v1",
     "kinds": [],
-    "result_id": "dup-result-0b4f9c01-7d24-4b60-990f-dfb7a40dbab3",
+    "result_id": "dup-result-276fa186-93e8-47ed-958b-af0a7ea48da5",
     "cursor": "1",
     "limit": 1,
     "scope": {
       "scope_id": "scope-dup-groups-page2-001",
-      "issued_at": 1794294521592,
-      "expires_at": 1794294641592,
+      "issued_at": 1795138842279,
+      "expires_at": 1795138962279,
       "resources": [
         {
           "resource_type": "document",
@@ -42,8 +42,8 @@
   "response_status": 200,
   "response_body": {
     "request_id": "req-dup-groups-page2-001",
-    "result_id": "dup-result-0b4f9c01-7d24-4b60-990f-dfb7a40dbab3",
-    "expires_at": "2026-11-10T07:38:46.532852+00:00",
+    "result_id": "dup-result-276fa186-93e8-47ed-958b-af0a7ea48da5",
+    "expires_at": "2026-11-20T02:10:47.215216+00:00",
     "score_profile": "gsi-duplicate-v1",
     "groups": [
       {

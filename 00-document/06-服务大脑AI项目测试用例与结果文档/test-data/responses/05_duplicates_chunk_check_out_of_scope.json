@@ -17,8 +17,8 @@
     },
     "scope": {
       "scope_id": "scope-dup-chunk-check-out-of-scope-001",
-      "issued_at": 1794294529778,
-      "expires_at": 1794294649778,
+      "issued_at": 1795138848714,
+      "expires_at": 1795138968714,
       "resources": [
         {
           "resource_type": "document",

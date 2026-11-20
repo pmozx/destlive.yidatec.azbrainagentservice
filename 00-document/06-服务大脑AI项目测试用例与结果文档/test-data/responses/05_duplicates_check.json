@@ -38,8 +38,8 @@
     },
     "scope": {
       "scope_id": "scope-dup-check-001",
-      "issued_at": 1794294518124,
-      "expires_at": 1794294638124,
+      "issued_at": 1795138840125,
+      "expires_at": 1795138960125,
       "resources": [
         {
           "resource_type": "document",

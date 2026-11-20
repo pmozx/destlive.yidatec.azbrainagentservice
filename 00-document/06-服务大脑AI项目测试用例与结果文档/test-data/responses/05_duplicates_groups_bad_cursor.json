@@ -11,8 +11,8 @@
     "limit": 20,
     "scope": {
       "scope_id": "scope-dup-groups-bad-cursor-001",
-      "issued_at": 1794294523313,
-      "expires_at": 1794294643313,
+      "issued_at": 1795138843278,
+      "expires_at": 1795138963278,
       "resources": [
         {
           "resource_type": "document",
