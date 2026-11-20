@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
 from app import create_app
@@ -119,18 +120,29 @@ class _FakeCRUD:
 
 
 class _FakeLLM:
-    """替身聊天客户端：成功返回固定文本，失败抛指定异常。"""
+    """替身调用面：按档案给一个固定回答（或抛指定异常）的模型。"""
 
     def __init__(self, *, reply: str = "ok", error: Exception | None = None) -> None:
         self.reply = reply
         self.error = error
         self.calls: list[Any] = []
 
-    async def chat(self, messages: Any, *, profile: Any, overrides: Any = None) -> str:
-        self.calls.append(SimpleNamespace(messages=messages, profile=profile, overrides=overrides))
+    def chat_model(self, profile: Any, *, overrides: Any = None) -> "_FakeChatModel":
+        self.calls.append(SimpleNamespace(profile=profile, overrides=overrides))
+        return _FakeChatModel(reply=self.reply, error=self.error)
+
+
+class _FakeChatModel:
+    """替身模型：一次性调用返回固定文本，失败则抛出构造时给的异常。"""
+
+    def __init__(self, *, reply: str, error: Exception | None) -> None:
+        self.reply = reply
+        self.error = error
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessage:
         if self.error is not None:
             raise self.error
-        return self.reply
+        return AIMessage(content=self.reply)
 
 
 class _FakeEmbeddingClient:

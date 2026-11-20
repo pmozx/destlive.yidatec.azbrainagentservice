@@ -82,14 +82,17 @@ def _stub_search(monkeypatch: pytest.MonkeyPatch, hits: list[SearchHit]) -> None
 
 
 def _stub_llm(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
-    """模型打桩：只验编排与落库，不把用例绑在真实 LLM 上。"""
+    """生成接缝打桩：只验编排与落库，不把用例绑在真实 LLM 上。"""
 
-    class _FakeLlm:
+    class _FakeGenerator:
         # 只模拟调用面：指标里的模型名来自 ModelProfile（规范 14.1.2），不再读桩对象的属性
-        async def chat(self, messages, **kwargs):  # noqa: ANN001, ANN003, ANN202 - 同上
+        async def answer(self, request):  # noqa: ANN001, ANN202 - 打桩不需要精确签名
             return answer
 
-    monkeypatch.setattr(chat_service, "get_llm_client", lambda: _FakeLlm())
+        def stream(self, request):  # noqa: ANN001, ANN202
+            raise AssertionError("一次性接口不应走流式生成 stream()")
+
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _FakeGenerator())
 
 
 async def _drop_sessions(session_ids: list[str]) -> None:

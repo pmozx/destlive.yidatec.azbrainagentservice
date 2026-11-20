@@ -4,7 +4,7 @@
 两种出口**，装置必须完全一致——否则「流式答对了但非流式答错了」这种回归没人能看出来。
 
 约定：
-- 只打桩两个外部依赖（自然语言召回、模型），授权、取证回查、落库、迟到判定全走真实实现；
+- 只打桩两个外部依赖（自然语言召回、生成接缝），授权、取证回查、落库、迟到判定全走真实实现；
 - 打桩后的数据装置复用 `search_support`（与 #07 契约用例同一套授权链摆法）。
 """
 
@@ -16,9 +16,9 @@ import pytest
 from sqlalchemy import delete
 
 from app.config.setting import settings
-from app.core.clients.llm import ChatStreamChunk
 from app.core.database import async_session_factory
 from app.modules.kb.chat import service as chat_service
+from app.modules.kb.chat.generation import AnswerChunk
 from app.modules.kb.chat_message.model import KbChatMessageModel
 from app.modules.kb.chat_session.model import KbChatSessionModel
 from app.modules.kb.retrieval.schema import SearchHit, SearchResult
@@ -74,11 +74,14 @@ def stub_llm(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
     """一次性生成打桩：只验编排与落库，不把用例绑在真实 LLM 上。"""
     monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", STUB_MODEL)
 
-    class _FakeLlm:
-        async def chat(self, messages, **kwargs):  # noqa: ANN001, ANN003, ANN202 - 同上
+    class _FakeGenerator:
+        async def answer(self, request):  # noqa: ANN001, ANN202 - 打桩不需要精确签名
             return answer
 
-    monkeypatch.setattr(chat_service, "get_llm_client", lambda: _FakeLlm())
+        def stream(self, request):  # noqa: ANN001, ANN202
+            raise AssertionError("流式路径不应调用一次性生成 answer()")
+
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _FakeGenerator())
 
 
 def stub_stream(
@@ -90,25 +93,25 @@ def stub_stream(
 ) -> None:
     """流式生成打桩：``delay`` 制造首字超时，``error`` 制造上游中断。
 
-    ``chat()`` 直接断言失败：流式路径一旦回落到一次性生成，用例必须立刻红。
+    ``answer()`` 直接断言失败：流式路径一旦回落到一次性生成，用例必须立刻红。
     """
     monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", STUB_MODEL)
 
-    class _FakeLlm:
-        async def chat(self, messages, **kwargs):  # noqa: ANN001, ANN003, ANN202 - 同上
-            raise AssertionError("流式路径不应调用一次性生成 chat()")
+    class _FakeGenerator:
+        async def answer(self, request):  # noqa: ANN001, ANN202 - 同上
+            raise AssertionError("流式路径不应调用一次性生成 answer()")
 
-        async def stream_chat_events(self, messages, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        async def stream(self, request):  # noqa: ANN001, ANN202
             if delay:
                 await asyncio.sleep(delay)
             if error is not None:
                 raise error
             for text in deltas:
-                yield ChatStreamChunk(delta=text)
+                yield AnswerChunk(delta=text)
             # 末片带用量：验证「有值就覆盖、无值就沿用」不会把正文搞乱
-            yield ChatStreamChunk(delta="", tokens_in=11, tokens_out=22)
+            yield AnswerChunk(delta="", tokens_in=11, tokens_out=22)
 
-    monkeypatch.setattr(chat_service, "get_llm_client", lambda: _FakeLlm())
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _FakeGenerator())
 
 
 async def drop_sessions(session_ids: list[str]) -> None:

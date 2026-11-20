@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
 
 from app.config.setting import settings
 from app.core.rag import embedding_text, split_text
@@ -433,15 +434,23 @@ def test_faq_chunks_drops_unfinished_answers() -> None:
     assert skipped == 2
 
 
+def _stub_chat_model(monkeypatch: pytest.MonkeyPatch, *, answer: str = "[]", delay: float = 0.0) -> None:
+    """把「按档案取模型」换成固定回答的桩：FAQ 提取只验编排，不连真模型。"""
+
+    class _StubModel:
+        async def ainvoke(self, messages, **kwargs):  # noqa: ANN001, ANN003, ANN202 - 打桩
+            if delay:
+                await asyncio.sleep(delay)
+            return AIMessage(content=answer)
+
+    monkeypatch.setattr("app.core.clients.llm.LlmClient.chat_model", lambda self, profile, **kw: _StubModel())
+
+
 async def test_faq_extraction_times_out(monkeypatch) -> None:
     """FAQ 提取必须有整体预算：模型迟迟不返回时落成超时异常，不能永远停在 35%。"""
     from app.core.exceptions import CustomException
 
-    async def slow_chat(self, messages, **kwargs) -> str:
-        await asyncio.sleep(5)
-        return "[]"
-
-    monkeypatch.setattr("app.core.clients.llm.LlmClient.chat", slow_chat)
+    _stub_chat_model(monkeypatch, delay=5)
     monkeypatch.setattr(pipeline.settings, "PARSE_FAQ_TIMEOUT", 0.05)
 
     with pytest.raises(CustomException) as exc_info:
@@ -454,10 +463,10 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
 @requires_db
 async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch) -> None:
     """FAQ 分支：按 prompt_text 调模型，question 落 heading、answer 落 content。"""
-    async def fake_chat(self, messages, **kwargs) -> str:
-        return '[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。"}]'
-
-    monkeypatch.setattr("app.core.clients.llm.LlmClient.chat", fake_chat)
+    _stub_chat_model(
+        monkeypatch,
+        answer='[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。"}]',
+    )
 
     job_id = f"parse-{uuid.uuid4().hex[:12]}"
     try:

@@ -41,9 +41,11 @@ from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_FAQ, load_profile
 from app.core.clients import get_llm_client
 from app.core.clients.download import DOWNLOAD_TIMEOUT_SECONDS, DownloadError, download_bytes
+from app.core.clients.llm import empty_answer, model_failure
 from app.core.document import DocumentPreprocessor
 from app.core.exceptions import CustomException
 from app.core.logger import logger
+from app.core.messages import content_text
 from app.core.rag import TextChunk, supported_suffixes
 from app.core.rag import parse_and_chunk  # noqa: F401  runner 与测试经本模块属性取用，测试会替换它
 from app.core.rag.page_render import render_pdf_pages
@@ -215,6 +217,16 @@ async def build_faq_chunks(
     模型未配置、调用失败或超过 ``PARSE_FAQ_TIMEOUT`` 都会抛出可读异常，由任务统一落成
     ``failed``（这是 FAQ 的硬依赖，不做「悄悄退化成普通文档切片」的降级，
     否则调用方会拿到与提示词无关的结果）。
+
+    Args:
+        document_text: 已归一化的文档正文，超长时按 ``PARSE_FAQ_MAX_CHARS`` 截断。
+        prompt_text: GSI 下发的 FAQ 提取提示词原文。
+        model_key: 指定的模型标识；``default`` 或空串走用途槽位。
+        language: 文档语言，随正文一起交给模型。
+        page_map: ``(片段原文, 页码)`` 列表，用于回填 FAQ 切片的页码。
+
+    Returns:
+        ``(chunks, warnings)``：切好的 FAQ 切片与被截断等提示语。
     """
     text = document_text.strip()
     warnings: list[str] = []
@@ -237,9 +249,9 @@ async def build_faq_chunks(
     )
     try:
         # 必须有整体预算：模型走流式，httpx 的读超时会被每片数据重置，
-        # 半开连接或服务端极慢输出下 ``chat()`` 可以无限期不返回（任务永远停在 35%）。
-        answer = await asyncio.wait_for(
-            client.chat(messages, profile=profile),
+        # 半开连接或服务端极慢输出下可以无限期不返回（任务永远停在 35%）。
+        message = await asyncio.wait_for(
+            client.chat_model(profile).ainvoke(messages),
             timeout=profile.timeout,
         )
     except TimeoutError as exc:
@@ -247,6 +259,13 @@ async def build_faq_chunks(
             msg=f"FAQ 提取超时（超过 {settings.PARSE_FAQ_TIMEOUT:.0f} 秒未返回），请缩小文档或分段后重新提交。",
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
         ) from exc
+    except CustomException:
+        raise
+    except Exception as exc:  # noqa: BLE001 上游异常统一成可读的 502
+        raise model_failure(exc) from exc
+    answer = content_text(message.content)
+    if not answer:
+        raise empty_answer()
     chunks, skipped = _faq_chunks(_json_array(answer), page_map=page_map)
     if skipped:
         warnings.append(f"FAQ 提取结果中有 {skipped} 条缺少问题或答案、或答案未写完，已跳过。")

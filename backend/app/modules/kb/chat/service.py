@@ -13,7 +13,8 @@
 
 两种出口共用同一套编排：``completion`` 一次性返回（契约 #14 / 管理端 /ask），
 ``completion_stream`` 逐帧返回（管理端 /ask/stream）。差别只有「怎么把答案交给调用方」——
-检索、拒答、引用、落库、迟到丢弃全部是同一份代码，不存两套口径。
+检索、拒答、引用、落库、迟到丢弃全部是同一份代码，不存两套口径；
+「模型生成」这一个动作本身在 :mod:`.generation` 的接缝背后，编排只问它要答案。
 """
 
 import asyncio
@@ -37,11 +38,10 @@ from app.core.chat.streaming import (
     iter_stream,
     iter_with_heartbeat,
 )
-from app.core.clients import get_llm_client
 from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.core.observability import RUN_GENERATE, RUN_RETRIEVE, RUN_TURN, llm_config, trace_metadata, traced
+from app.core.observability import RUN_RETRIEVE, RUN_TURN, trace_metadata, traced
 from app.utils.cursor import decode_cursor, encode_cursor
 
 from ..chat_metric.meter import ERR_CLIENT_DISCONNECTED, MODE_STREAM, MODE_SYNC, TurnMeter
@@ -56,7 +56,8 @@ from ..retrieval.schema import SearchQuery
 from ..retrieval.service import KbRetrievalService, RetrievalAuthorizationUnavailable, RetrievalEmbeddingUnavailable
 from . import sse
 from .crud import ChunkKey, KbChatEvidenceCRUD
-from .prompt import build_messages, history_turns, recall_block
+from .generation import GenerationRequest, get_answer_generator
+from .prompt import recall_block
 from .schema import (
     FINISH_NO_EVIDENCE,
     FINISH_STOP,
@@ -557,23 +558,20 @@ class KbChatService:
         """生成阶段的帧：逐片转发 ``delta``，正文按序累积到 ``parts`` 里供落库。
 
         与 ``_generate`` 的差别只有「拿到答案的方式」：一个收齐再清洗，一个边收边发；
-        引用编号清洗、空回答兜底、模型档案完全一致。
+        引用编号清洗、空回答兜底、模型档案完全一致。接缝只负责产出原始增量，
+        超时、断连、关闭与用量累加都是这里的事。
         """
-        messages = build_messages(
+        request = GenerationRequest(
+            question=question,
             prompt_text=prompt_text,
             language=language,
             evidences=evidences,
-            history=history_turns(history),
-            question=question,
+            history=history,
+            profile=profile,
+            max_tokens=max_tokens,
         )
         started = perf_counter()
-        stream = get_llm_client().stream_chat_events(
-            messages,
-            profile=profile,
-            # 请求级 max_tokens 是三级覆盖的最后一层（配置表默认 < 用途场景 < 本次调用）
-            overrides={"max_tokens": max_tokens} if max_tokens else None,
-            config=llm_config(RUN_GENERATE, mode=MODE_STREAM, evidence_count=len(evidences)),
-        )
+        stream = get_answer_generator().stream(request)
         seq = 0
         tokens_in = tokens_out = 0
         try:
@@ -615,20 +613,18 @@ class KbChatService:
         meter: TurnMeter,
         profile: ModelProfile,
     ) -> str:
-        """调用模型并清理越界引用编号（编号与证据一一对应，只摘除不重排）。"""
+        """调用生成接缝并清理越界引用编号（编号与证据一一对应，只摘除不重排）。"""
         started = perf_counter()
-        messages = build_messages(
-            prompt_text=prompt_text,
-            language=language,
-            evidences=evidences,
-            history=history_turns(history),
-            question=question,
-        )
-        answer = await get_llm_client().chat(
-            messages,
-            profile=profile,
-            overrides={"max_tokens": max_tokens} if max_tokens else None,
-            config=llm_config(RUN_GENERATE, mode=MODE_SYNC, evidence_count=len(evidences)),
+        answer = await get_answer_generator().answer(
+            GenerationRequest(
+                question=question,
+                prompt_text=prompt_text,
+                language=language,
+                evidences=evidences,
+                history=history,
+                profile=profile,
+                max_tokens=max_tokens,
+            )
         )
         meter.generate_ms = _elapsed_ms(started)
         cleaned, invalid = sanitize_citations(answer, len(evidences))

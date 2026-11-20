@@ -52,13 +52,16 @@ def _spy_judge(monkeypatch: pytest.MonkeyPatch, verdict: tuple[bool, str]) -> li
 
 
 def _forbid_generation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """生成模型一旦被调用就让用例立刻红。"""
+    """生成接缝一旦被调用就让用例立刻红。"""
 
-    class _ForbiddenLlm:
-        async def chat(self, messages: Any, **kwargs: Any) -> str:  # noqa: ANN401 - 打桩
+    class _ForbiddenGenerator:
+        async def answer(self, request: Any) -> str:  # noqa: ANN401 - 打桩
             raise AssertionError("判为资料不足时不应调用生成模型")
 
-    monkeypatch.setattr(chat_service, "get_llm_client", lambda: _ForbiddenLlm())
+        def stream(self, request: Any) -> Any:  # noqa: ANN401 - 打桩
+            raise AssertionError("判为资料不足时不应调用生成模型")
+
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _ForbiddenGenerator())
 
 
 @requires_db

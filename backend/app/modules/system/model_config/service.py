@@ -28,8 +28,10 @@ from app.core.agents.registry import invalidate_model_config_cache
 from app.core.base_schema import PageResultSchema
 from app.core.clients import EmbeddingClient, RerankClient, get_llm_client, reset_model_clients
 from app.core.clients.embedding import embedding_provider
+from app.core.clients.llm import empty_answer
 from app.core.exceptions import CustomException
 from app.core.logger import logger
+from app.core.messages import content_text
 from app.core.query import Condition, PageRequest, Query
 
 from .crud import SystemModelConfigCRUD
@@ -194,14 +196,15 @@ class SystemModelConfigService:
         )
         started = perf_counter()
         try:
-            reply = await asyncio.wait_for(
-                get_llm_client().chat(
-                    [HumanMessage(content=_TEST_PROMPT)],
-                    profile=profile,
-                    overrides=_TEST_OVERRIDES,
+            message = await asyncio.wait_for(
+                get_llm_client().chat_model(profile, overrides=_TEST_OVERRIDES).ainvoke(
+                    [HumanMessage(content=_TEST_PROMPT)]
                 ),
                 timeout=TEST_TIMEOUT_SECONDS,
             )
+            reply = content_text(message.content)
+            if not reply:
+                raise empty_answer()
         except Exception as exc:  # noqa: BLE001 测试失败是结果，不是服务故障
             elapsed = int((perf_counter() - started) * 1000)
             logger.warning("模型连通性测试失败：key={} 耗时={}ms {}", row.model_config_key, elapsed, exc)
@@ -217,7 +220,7 @@ class SystemModelConfigService:
             ok=True,
             model=profile.label,
             latency_ms=elapsed,
-            reply=reply.strip()[:_REPLY_LIMIT],
+            reply=reply[:_REPLY_LIMIT],
         )
 
     async def _test_embedding(self, row: SystemModelConfigModel) -> SystemModelConfigTestOutSchema:
