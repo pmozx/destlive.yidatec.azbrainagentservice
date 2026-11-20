@@ -22,8 +22,7 @@
 |---|---|---|---|---|
 | C2 + C3 + C9 | 查询层类型化：`Query` / `Condition` / `PageRequest` 收口 | Strong | ✅ **已完成** | `backend/app/core/query.py` |
 | C7 | `rich_print` 477 行，实际只用了 1 个函数 | Strong | ✅ **已完成** | `backend/app/core/rich_print.py` |
-| C8 | docstring 变成可校验的规格 | Strong | 待办（等 retro 产出） | 全仓 926 个函数 |
-| C9 剩余 | 裸 `-> Any` 分级清扫 | Strong | 待办（与 C8 合并） | 全仓 20 处裸 `-> Any` |
+| C8 + C9 剩余 | docstring 变成可校验的规格 + 裸 `-> Any` 分级清扫 | Strong | ✅ **已完成** | `backend/scripts/check_docstrings.py` |
 | C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | 待办（需先 grilling） | `backend/app/__init__.py` |
 | C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | 待办（需先 grilling，最大一块） | `backend/app/modules_gsi/**` |
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | 待办（需先 grilling） | `backend/app/modules/kb/parse_job/step.py` |
@@ -65,15 +64,31 @@
 
 这一条不需要 spec 和 tickets —— 纯删除，调用面已经用 grep 加导入冒烟锁死。
 
+### C8 + C9 剩余：docstring 规格与闸门
+
+**解决了什么**：「函数注释要规范（参数、返回值说明）」此前没有任何机制承载——全仓 1317 个函数里 940 个有 docstring，但有参数的 1121 个函数中 752 个只有摘要、没有参数段，且两种段头写法并存（`Args:` 52 处、`参数:` 27 处）。现在规格写进了文档、由脚本守住。
+
+**落地物**：
+
+- `docs/coding-standards.md` —— 只规定 docstring 与 `Any` 两件事，明确不覆盖命名与分层
+- `docs/adr/0003` —— 段头为什么用英文、存量为什么不批量补、为什么只有返回值标注全量把关
+- `backend/scripts/check_docstrings.py`（约 330 行，纯标准库）—— 五条规则，默认只查本次改动碰到的函数
+- commit `49774d0`（文档）、`b8d9e6b`（脚本）、`b56f32a`（类型收紧，11 文件 +151 / −79）
+
+**C9 的结果**：返回值标注 26 处全部补齐（全仓零违规）；`_sql_errors` 用 `ParamSpec` + `Concatenate` 修好被擦掉的签名；6 处裸 `Any` 收紧（`request_body` 三个函数与 `idempotency_payload` 收成 `JsonValue`，`jsonable_response_content` 同步，`import_module` 收成 `type[Any]`）。
+
+**grilling 定下 13 个决策，落地时有 4 处按实测改了口径**（都写进了 ADR 或标准）：
+
+1. 原定「ruff 窄子集 + 自建脚本」两条腿走。实测 ruff 的 `D` 规则无法既只对改动函数生效、又不污染全局 `ruff check`（进 pyproject 就让每次 ruff 变 200+ 红字），于是把「有没有 docstring」也收进同一个脚本，一条命令一个输出。
+2. 原定修 2 处装饰器。实测只有 `_sql_errors` 是真泄漏；`observability/tracing.py` 的 `traced` 用 `TypeVar F` 已经把调用方看到的签名保住了，内部那个 `Any` 不传染，不动。
+3. 闸门增量口径从「文件级」改成「**函数级**」：`git diff` 行区间与函数行区间求交集。文件级会让「动一下这个文件就得补完它的存量债」（`common_util.py` 一次就要补 20 处）。
+4. R3 跳过**路由处理函数**：否则 16 个契约端点要给 `request` / `payload` / `reservation` 写约 48 行参数说明，正是标准禁止的复述签名。同理豁免嵌套 `wrapper` 与 `@overload` 桩。
+
+**写标准时抓到的自相矛盾**：初稿 1.4 写「参数只在语义非显然时写」，与闸门 R3「有参数就必须有 Args 段」互斥——照初稿执行，每碰一个函数要么违规、要么写废话。最终把 1.4 改成「写行为、不写类型」：段必须列全（机器校验），描述里出现类型名就是错的。
+
 ---
 
 ## 四、待办候选的证据摘要
-
-**C8 — docstring 规格**
-926 个函数签名里 850 个没有参数说明，且注释密度极不均匀（有的是长篇，有的是零）。目标不是「多写注释」，而是让 docstring 变成一条**可校验的规格**：函数必须有参数与返回值说明，由 ruff 的 pydocstyle 规则守住。**不要现在凭空定标准** —— 等 retro 从这次 87 个已按新写法落地的文件里归纳。
-
-**C9 剩余 — 裸 `-> Any` 清扫**
-20 处裸 `-> Any` 里约一半是该留的（真正的鸭子类型边界），另一半是没标。查询层这条线已处理掉其中最承重的一处（装饰器擦签名导致 `page()` / `get()` 对调用方是 `Any`）。剩下的是机械清扫，与 C8 一起做成一份标准 + 一个闸门，不要拆成 ticket。
 
 **C1 — `lifespan` 步骤表**
 `backend/app/__init__.py` 的 `lifespan` 是约 153 行顺序执行的函数（文件共 230 行），12 个启动步骤平铺。目标是变成声明式的步骤表，让「启动了什么」可枚举、可单独测试。**需要一个设计决策：步骤之间有哪些隐式依赖顺序**，所以先 grilling。
@@ -94,11 +109,10 @@
 
 ## 五、建议顺序
 
-1. **C8 + C9 剩余** —— 等 retro 的产出，做成标准 + ruff 闸门
-2. **C1** —— 一轮 grilling 后落地
-3. **C4** —— 单独一轮，最大一块
-4. **C5 / C6** —— 各自一轮
-5. **C10** —— 等你裁决，不是排期项
+1. **C1** —— 一轮 grilling 后落地
+2. **C4** —— 单独一轮，最大一块
+3. **C5 / C6** —— 各自一轮
+4. **C10** —— 等你裁决，不是排期项
 
 C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
 
@@ -127,5 +141,7 @@ C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就�
 | 领域术语 | [`GLOSSARY.md`](../GLOSSARY.md) |
 | AI 数据归属与 chunk 事实源 | [`docs/adr/0001`](adr/0001-ai-data-ownership-and-chunk-source-of-truth.md) |
 | 查询语义单点实现 | [`docs/adr/0002`](adr/0002-query-layer-single-implementation.md) |
+| docstring 规格与 `Any` 政策（正文） | [`docs/coding-standards.md`](coding-standards.md) |
+| docstring 规格的取舍 | [`docs/adr/0003`](adr/0003-docstring-standard-and-args-header.md) |
 | 查询层那条线的 spec 与 8 张票 | `.scratch/query-layer-typing/`（**未入库**，仅本机；已完成的决策摘要见第三节，不要依赖此目录） |
 | 原始评审报告（10 个候选的完整论证） | `%TEMP%\architecture-review-20261120.html`（**临时文件**，随时可能被清理） |
