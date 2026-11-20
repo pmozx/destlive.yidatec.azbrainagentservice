@@ -6,7 +6,15 @@ cd backend && .venv\\Scripts\\python.exe -m tests.contract.run_chat_tests
 
 # 只跑指定用例：位置参数按「用例标签 / 请求文件名」子串匹配，未命中的用例只打印跳过
 cd backend && .venv\\Scripts\\python.exe -m tests.contract.run_chat_tests detail
+
+# 加 --fresh：幂等键带时间戳、结果另存，验证「新代码真的跑了」而不是回放旧回执
+cd backend && .venv\\Scripts\\python.exe -m tests.contract.run_chat_tests --fresh
 ```
+
+为什么需要 `--fresh`：`request_id` 同时是幂等键，台账里已有同名记录时服务端只回放
+旧回执（``X-Idempotent-Replay: true``），脚本照样全绿，新代码一行没跑。`--fresh` 给本轮
+所有 `request_id`（含 #15 的路径参数）追加 `-<时间戳>`，并把握手结果写到
+``.scratch/contract-runs/<时间戳>/``，不覆盖 ``test-data/responses/`` 的基线。
 
 入参一律来自 `00-document/06-.../test-data/requests/`：
 
@@ -27,6 +35,8 @@ cd backend && .venv\\Scripts\\python.exe -m tests.contract.run_chat_tests detail
 import json
 import re
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
 from tests.contract import case_data
@@ -36,14 +46,32 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 RESULTS: dict[str, dict] = {}
 
+_FLAGS: set[str] = {item for item in sys.argv[1:] if item.startswith("--")}
+_POSITIONAL: list[str] = [item for item in sys.argv[1:] if not item.startswith("--")]
+_UNKNOWN = sorted(_FLAGS - {"--fresh"})
+if _UNKNOWN:
+    raise SystemExit(f"未知参数 {_UNKNOWN}；可用：--fresh")
+
+#: ``--fresh``：幂等键加时间戳后缀 + 结果另存，用来验证新代码而非回放旧回执
+FRESH: bool = "--fresh" in _FLAGS
+STAMP: str = time.strftime("%Y%m%d-%H%M%S")
+FRESH_SUFFIX: str = f"-{STAMP}" if FRESH else ""
+FRESH_RESULT_DIR: Path | None = case_data.FRESH_RUN_ROOT / STAMP if FRESH else None
+
 # 用例过滤器：省略时全量执行；给了就只跑命中的用例（未跑到的 responses 文件保持原样）
-ONLY: str = sys.argv[1].strip() if len(sys.argv) > 1 else ""
+ONLY: str = _POSITIONAL[0].strip() if _POSITIONAL else ""
 
 CHAT_PATH = "/v1/chat"
 SESSIONS_PATH = f"{CHAT_PATH}/sessions"
 
 #: #14 的 request_id 固定：既是幂等键，也是 #15 要查询的「原操作」ID
 COMPLETION_REQUEST_ID = "req-chat-completion-001"
+
+#: #15 要查的那个键；fresh 模式下与 #14 实际发出的键必须是同一个
+COMPLETION_KEY = f"{COMPLETION_REQUEST_ID}{FRESH_SUFFIX}"
+
+#: 设计上就该回放的用例：同一个 request_id 的第二次调用，回放才是通过
+EXPECTED_REPLAY_FILES: set[str] = {"06_chat_completion_replay_again.json"}
 
 #: #08 响应里取出的会话 ID，供后续用例的路径与正文复用
 RUNTIME: dict[str, str] = {}
@@ -105,6 +133,9 @@ def run_case(
         return {}
     values = dict(RUNTIME)
     payload = _resolve(case_data.resolve_authorization(case_data.load_request(file_name)), values)
+    if FRESH and isinstance(payload.get("request_id"), str):
+        # 幂等键带本轮时间戳：换一个键才会真正执行，而不是回放台账里的旧回执
+        payload = {**payload, "request_id": f"{payload['request_id']}{FRESH_SUFFIX}"}
     resolved_path = _resolve(path, values)
     missing = sorted(set(_unresolved(payload, values) + _unresolved(resolved_path, values)))
     if missing:
@@ -248,11 +279,11 @@ run_case(
     purpose="历史逐条按当前知识授权判定可见性：助手消息必须带齐 citations 与 source_snapshots",
 )
 
-section(f"用例 #8：#15 查询原操作结果（path = {COMPLETION_REQUEST_ID}，预期 200）")
+section(f"用例 #8：#15 查询原操作结果（path = {COMPLETION_KEY}，预期 200）")
 run_case(
     "08_request_result",
     "POST",
-    f"{CHAT_PATH}/requests/{COMPLETION_REQUEST_ID}/query",
+    f"{CHAT_PATH}/requests/{COMPLETION_KEY}/query",
     "06_chat_request_result.json",
     purpose="台账只存回执（不含正文），answer 由 assistant_message_id 回查消息表；清空/删权后 result_visible=false",
 )
@@ -337,8 +368,8 @@ run_case(
 
 section("测试执行完成！回写结果（responses/ 与 requests/ 同名一一对应）...")
 for response_file, payload in RESULTS.items():
-    case_data.save_result(response_file, payload)
-    print(f"  {response_file}")
+    path = case_data.save_result(response_file, payload, result_dir=FRESH_RESULT_DIR)
+    print(f"  {path}")
 
 
 def consistency(file_name: str, data: dict) -> str:
@@ -390,7 +421,20 @@ for file_name, data in RESULTS.items():
         detail = f"{error_code}: {body['error'].get('message', '')}"
     else:
         detail = f"session_id={body.get('session_id', '-')}"
+    replayed = "yes" if data.get("idempotent_replay") else "no"
     print(
         f"  {file_name:46} HTTP {data.get('response_status')} | "
-        f"consistency={consistency(file_name, data):4} | {detail}"
+        f"consistency={consistency(file_name, data):4} | replay={replayed:3} | {detail}"
     )
+
+if FRESH:
+    replayed = [name for name, data in RESULTS.items() if data.get("idempotent_replay")]
+    unexpected = [name for name in replayed if name not in EXPECTED_REPLAY_FILES]
+    absent = sorted(name for name in EXPECTED_REPLAY_FILES if name in RESULTS and name not in replayed)
+    if unexpected or absent:
+        print(f"\n[fresh 结论] 异常：意外回放={unexpected} | 应回放未回放={absent}")
+        print("  意外回放说明这个键服务端已处理过（同一秒内跑两次会撞键）；等一秒重跑。")
+    else:
+        expected = len(replayed)
+        print(f"\n[fresh 结论] 通过：{len(RESULTS)} 个用例中意外回放 0 条，预期回放 {expected} 条（replay_again）")
+    print(f"[fresh 结果目录] {FRESH_RESULT_DIR}")

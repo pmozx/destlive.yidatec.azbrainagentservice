@@ -34,7 +34,7 @@ docstring 规格与 `Any` 政策见 `docs/coding-standards.md`。改完代码跑
 - `ruff check app tests` —— 静态检查
 - 动了启动 / 关停步骤：`pytest tests/core/test_startup.py`，真表顺序快照会拦住挪位
 - 动了 checkpointer 或生成接缝：`pytest tests/core/test_checkpointer.py tests/modules/kb/test_chat_generation.py`
-- 契约 #08–#15 的入参出参与错误文案不许变：`tests/contract/run_chat_tests.py` 打真实服务与库，**由人决定执行时机**，不进自动化范围
+- 契约 #08–#15 的入参出参与错误文案不许变：`tests/contract/run_chat_tests.py` 打真实服务与库，**由人决定执行时机**，不进自动化范围。验证**新代码**时必须加 `--fresh`：不带它时 `request_id` 是写死的幂等键，台账里有记录就只回放旧回执（`X-Idempotent-Replay: true`），脚本全绿但一行新代码都没跑；`--fresh` 给本轮键加时间戳，结果另存 `.scratch/contract-runs/<时间戳>/`，不覆盖基线 `responses/`。
 
 ### 重构主线
 

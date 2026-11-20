@@ -23,6 +23,9 @@ CASE_DATA_ROOT = _REPO_ROOT / "00-document" / "06-服务大脑AI项目测试用�
 REQUEST_DIR = CASE_DATA_ROOT / "requests"
 RESULT_DIR = CASE_DATA_ROOT / "responses"
 
+#: `--fresh` 的运行结果不在基线目录里存（会盖掉人工核对过的实测记录），改存工作区临时目录
+FRESH_RUN_ROOT = _REPO_ROOT / ".scratch" / "contract-runs"
+
 # #07 的 authorization 时效块不能用静态值：一落地就过期。JSON 里写占位符，
 # 发送前换算成相对当前时刻的毫秒值（键 → 相对 now 的偏移）。
 AUTHORIZATION_OFFSETS_MS = {
@@ -47,10 +50,20 @@ def load_request(name: str) -> dict[str, Any]:
     return json.loads(request_bytes(name).decode("utf-8"))
 
 
-def save_result(name: str, payload: Any) -> Path:
-    """把本次执行的实测结果回写到数据目录，供测试文档直接引用。"""
-    RESULT_DIR.mkdir(parents=True, exist_ok=True)
-    path = RESULT_DIR / name
+def save_result(name: str, payload: Any, result_dir: Path | None = None) -> Path:
+    """把本次执行的实测结果回写到数据目录（默认基线 `responses/`），供测试文档直接引用。
+
+    Args:
+        name: 回写文件名（与 requests/ 同名）。
+        payload: 要序列化的实测记录。
+        result_dir: 改写到指定目录；`--fresh` 用它避开基线。
+
+    Returns:
+        Path: 实际写入的文件路径。
+    """
+    target = result_dir or RESULT_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / name
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return path
 
