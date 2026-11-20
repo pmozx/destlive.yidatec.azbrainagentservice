@@ -24,7 +24,7 @@
 | C7 | `rich_print` 477 行，实际只用了 1 个函数 | Strong | ✅ **已完成** | `backend/app/core/rich_print.py` |
 | C8 + C9 剩余 | docstring 变成可校验的规格 + 裸 `-> Any` 分级清扫 | Strong | ✅ **已完成** | `backend/scripts/check_docstrings.py` |
 | C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | ✅ **已完成** | `backend/app/startup.py` |
-| C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | 待办（需先 grilling，最大一块） | `backend/app/modules_gsi/**` |
+| C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | ✅ **已完成** | `backend/app/modules_gsi/resources.py` |
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | 待办（需先 grilling） | `backend/app/modules/kb/parse_job/step.py` |
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | 待办（边界先谈清） | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | 待裁决（前提未核实） | `backend/app/core/rag/vector_store.py` |
@@ -110,12 +110,37 @@
 
 **一处行为变化**（比原来更稳）：关停阶段的 `flush_pending_api_logs` 与 `engine.dispose` 原本是裸调用，现在失败只记日志。原实现里前一步抛异常会带走后面的连接池释放。
 
+### C4：GSI 只读资源声明化
+
+**解决了什么**：12 个 GSI 只读资源各由 `model / schema / crud / service / controller / __init__` 六个文件组成，靠隐式模板复制——6 个「原表直出」资源的 `crud.py` 是逐字同构的 11 行，`service.py` 与 `controller.py` 之间只差四处字符串（summary 前缀、成功 msg、默认排序、detail 用哪个出参）。新增一个资源要抄六个文件，改一条 summary 要开三个文件。现在这类资源只登记一行。
+
+**判据**（决定一个资源落在表里还是留在目录里）：**这张表的查询语义是否仍只是 `ReadOnlyCRUD` 的直调**。与端点数量无关——`faq/faq_publication` 只有 1 个端点，但逐行解析生效规则，属加工资源。
+
+**落地物**：
+
+- `backend/app/modules_gsi/resources.py` —— `SbpResource` 声明 + `READ_ONLY_RESOURCES` 六条 + `SbpReadService` + `build_router()` + `DECLARED_ROUTERS`
+- 删掉 18 个文件（6 个资源的 `crud.py` / `service.py` / `controller.py`），资源目录只剩 `model.py`、`schema.py` 与一句话的 `__init__.py`
+- `backend/app/api/v1/routers.py` —— `/gsi` 域改成「加工资源逐个列 + `*DECLARED_ROUTERS`」
+- `backend/tests/modules/gsi/test_gsi_openapi_snapshot.py` + `gsi_openapi.json` —— 26 条端点的契约快照，**改造前先生成**（commit `bee5048`）
+
+**五个决策**（全部按推荐落地）：
+
+1. 只把 6 个纯声明资源搬进表，6 个加工资源原样保留——把 `doc_publication` 那 270 行联表塞进 hook 等于自造 DSL
+2. 声明表独立成 `app/modules_gsi/resources.py`，与 C1 的 `app/startup.py` 同构：一个管表、一个管装配
+3. 差异点全部做成字段（`path` / `label` / `tag` / `pk` / `detail_schema` / `order`），`pk` 直接存 `Annotated[int, Path(...)]` 这种现成对象；不留钩子
+4. 先落 OpenAPI 快照测试、再动代码，改后逐字比对
+5. 两形状并存的边界规则写成词条进 `GLOSSARY.md`
+
+**快照测试当场抓到的两个陷阱**（都属于「类型上看着对、FastAPI 静默降级」，接口不报错）：
+
+1. `from app.core.query import Query` 会静默覆盖 FastAPI 的 `Query`——注解里的 `Query()` 变成项目的查询对象，FastAPI 认不出就把参数退化成请求体，6 个 `/list` 的筛选参数全部消失而 `/detail` 一切正常。改用 `QuerySpec` 别名，并把这条写进模块 docstring。
+2. 本模块不能加 `from __future__ import annotations`——注解里写的是 `resource.query_param` 这样的运行时表达式，延迟求值就解析不到闭包里的 `resource`。
+
+**一处行为变化**：无。26 条端点的路径、方法、summary、tag、参数名与约束、参数 description、响应模型名与改造前逐字相同。`operationId` 会变（由端点函数名派生），无人依赖，故刻意不纳入快照。
+
 ---
 
 ## 四、待办候选的证据摘要
-
-**C4 — GSI 只读资源声明化（最大一块）**
-12 个只读资源各由 6 个文件组成，靠隐式模板复制，新增一个资源要抄 6 个文件。目标是声明 1 条、生成其余。**注意：现在并发安全了**（查询层那条线已合入，GSI 12 个资源的文件不再被别的线占着），但它是本清单里改动面最大的一条，值得单独一轮。
 
 **C5 — 解析流水线状态对象**
 `backend/app/modules/kb/parse_job/step.py` 的跨步可变状态散在函数参数与实例字段里，一个步骤改了状态，下游靠约定知道。目标是收进一个显式对象。
@@ -130,9 +155,8 @@
 
 ## 五、建议顺序
 
-1. **C4** —— 单独一轮，最大一块
-2. **C5 / C6** —— 各自一轮
-3. **C10** —— 等你裁决，不是排期项
+1. **C5 / C6** —— 各自一轮
+2. **C10** —— 等你裁决，不是排期项
 
 C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
 

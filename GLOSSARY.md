@@ -29,3 +29,7 @@
 ## 数据边界
 
 **GSI 只读表** —— 归 GSI 侧所有、本服务只引用不写入的表（`sbp_` 前缀，见 ADR-0001）。「不写入」这件事由类型系统承载：继承 `ReadOnlyCRUD` 的 CRUD 上没有 `create` / `update` / `delete`，而不是靠代码评审时的自觉。
+
+**原表直出资源（table-direct resource）** —— 查询语义只是 `ReadOnlyCRUD` 直调的 GSI 只读资源：没有联表、没有逐行加工、没有自己的查询方法。登记在 `app/modules_gsi/resources.py` 的 `READ_ONLY_RESOURCES` 里，服务与路由由 `build_router()` 生成，资源目录只剩模型与出参。
+
+判据是**「这张表的查询语义是否仍只是 `ReadOnlyCRUD` 的直调」**，与端点数量无关——`faq/faq_publication` 只有一个端点，但逐行解析生效规则，属于**加工资源**，四件套留在目录里手写。资源一旦需要自己的查询方法（联表、按用户反查、建树、规则解析）就搬出表；退化回直调就搬回来。
