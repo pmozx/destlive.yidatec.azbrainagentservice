@@ -17,7 +17,6 @@
 
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 from fastapi import Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -129,7 +128,7 @@ class ContractErrorDetail(BaseModel):
 
 
 class ContractErrorResponse(BaseModel):
-    """`/v1` 错误体（**仅用于 OpenAPI/Swagger 展示**；实际响应由 `_response()` 直接序列化）。"""
+    """`/v1` 错误体：既是对外声明，也是 `_response()` 实际序列化的对象。"""
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -176,12 +175,22 @@ def error_body(
     *,
     retryable: bool = False,
     request_id: str | None = None,
-) -> dict[str, Any]:
-    """契约错误体；`request_id` 能识别请求时原样带回，否则省略（手册「认证失败可省略」）。"""
-    body: dict[str, Any] = {"error": {"code": code, "message": message, "retryable": retryable}}
-    if request_id:
-        body["request_id"] = request_id
-    return body
+) -> ContractErrorResponse:
+    """构造契约错误体；`request_id` 能识别请求时原样带回，否则整字段省略（手册「认证失败可省略」）。
+
+    Args:
+        code: 契约错误码，大写下划线。
+        message: 回给调用方的说明；调用方保证不泄漏密钥与受限内容。
+        retryable: 同 ID 同正文重试是否有机会成功。
+        request_id: 能识别请求时回带的幂等键或请求 ID；为空则该字段不出现。
+
+    Returns:
+        ContractErrorResponse: 可直接序列化，与 OpenAPI 声明是同一个模型。
+    """
+    return ContractErrorResponse(
+        error=ContractErrorDetail(code=code, message=message, retryable=retryable),
+        request_id=request_id or None,
+    )
 
 
 def _response(exc: ContractApiError) -> Response:
@@ -191,11 +200,10 @@ def _response(exc: ContractApiError) -> Response:
         headers["WWW-Authenticate"] = 'HMAC realm="ai-service"'
     elif exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
         headers["Retry-After"] = "1"
+    body = error_body(exc.code, exc.message, retryable=exc.retryable, request_id=exc.request_id)
     return Response(
-        content=json.dumps(
-            error_body(exc.code, exc.message, retryable=exc.retryable, request_id=exc.request_id),
-            ensure_ascii=False,
-        ),
+        # exclude_none：未识别的请求不带 request_id 这一个键，而不是带一个 null
+        content=json.dumps(body.model_dump(mode="json", exclude_none=True), ensure_ascii=False),
         status_code=exc.status_code,
         media_type="application/json",
         headers=headers or None,
