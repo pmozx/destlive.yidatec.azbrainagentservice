@@ -1,6 +1,6 @@
 """system 域启动引导：表结构与元数据（一表一目录，DDL 统一收敛在此）。
 
-导入模型即把 7 张表注册进 ``MappedBase.metadata``（``models.py`` 覆盖 6 张，审计表
+导入模型即把 7 张表注册进 ``MappedBase.metadata``（``models.py`` 覆盖 7 张，审计表
 单独导入），启动期建表与测试都依赖这一点。建表口径见 ``app.core.table_bootstrap``。
 
 除建表外，本文件还负责一处**列类型就地转换**：审计表的 ``request_payload`` / ``response_json``
@@ -16,6 +16,7 @@ from app.core.database import async_engine
 from app.core.logger import logger
 from app.core.table_bootstrap import create_missing_tables
 
+from .agent_config.model import SystemAgentConfigModel
 from .api_log.model import SystemApiLogModel
 from .models import (
     SystemAuthCacheModel,
@@ -26,9 +27,10 @@ from .models import (
     SystemRequestLogModel,
 )
 
-# 审计表受 API_LOG_AUTO_CREATE 开关控制（关闭表示由运维手工建表）；其余 6 张无条件建
+# 审计表受 API_LOG_AUTO_CREATE 开关控制（关闭表示由运维手工建表）；其余 7 张无条件建
 TABLES: tuple[Table, ...] = (
     *((SystemApiLogModel.__table__,) if settings.API_LOG_AUTO_CREATE else ()),
+    SystemAgentConfigModel.__table__,
     SystemAuthCacheModel.__table__,
     SystemIdempotencyModel.__table__,
     SystemModelConfigModel.__table__,
@@ -90,7 +92,7 @@ async def _ensure_json_payload_columns() -> None:
 
 
 async def ensure_tables() -> list[str]:
-    """幂等创建系统域表（审计日志 / 鉴权缓存 / 幂等 / 模型配置 / nonce / 提示词 / 请求日志）并校正载荷列类型。"""
+    """幂等创建系统域表（审计日志 / 鉴权缓存 / 幂等 / 模型配置 / nonce / 提示词 / 智能体 / 请求日志）并校正载荷列类型。"""
     created = await create_missing_tables(TABLES, "system")
     await _ensure_json_payload_columns()
     return created

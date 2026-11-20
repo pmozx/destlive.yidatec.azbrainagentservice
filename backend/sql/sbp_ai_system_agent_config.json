@@ -1,0 +1,15 @@
+[
+  {
+    "agent_key": "kb-answer",
+    "agent_name": "知识问答",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "kb_answer_system",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "问答生成默认智能体：对话模型 deepseek-v4-flash + 模板 kb_answer_system 的发布版；工具清单为空（检索仍在图外预先完成）。改模型或换话术只改这一行并重载，不发版。",
+    "enabled": true,
+    "is_default": true,
+    "sort": 0
+  }
+]

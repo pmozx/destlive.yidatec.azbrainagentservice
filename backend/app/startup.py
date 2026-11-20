@@ -7,7 +7,7 @@
 「一张有序元组 + 一个执行器」：步骤是可枚举的数据，失败之后怎么办由 ``Step.on_error``
 决定，``lifespan`` 只剩三行。
 
-## 六条真实的顺序硬约束
+## 七条真实的顺序硬约束
 
 其余步骤之间没有依赖，按类别先后排只是为了便于阅读。
 
@@ -15,12 +15,15 @@
 2. ``_pgvector`` 必须早于 ``_tables``——kb 分片表的 ``vector`` 列与 HNSW 索引依赖扩展；
 3. ``_pg_trgm`` 必须早于 ``_keyword_index``——中文 GIN 索引用 ``gin_trgm_ops``；
 4. ``_tables`` 必须早于关键词索引、审计清理、解析恢复、契约台账、种子数据——都要表先存在；
-5. ``_checkpointer`` 必须晚于 ``_tables``（要建会话四表），并排在任何将来可能取用它的
-   步骤之前（智能体装配一旦落地，多轮状态后端就取自这里）；关停期 ``_release_checkpointer``
-   必须早于 ``_close_clients`` 与 ``_dispose_engine``——两个连接池互不接管，先收会话侧能让
-   在途问答先结束；
+5. ``_checkpointer`` 必须晚于 ``_tables``（要建会话四表），并早于 ``_agent_assembly``
+   （装配时把 checkpointer 交给图）；关停期 ``_release_agents`` 必须早于
+   ``_release_checkpointer``（先放掉图引用，再关它持有的池），且两者都早于 ``_close_clients``
+   与 ``_dispose_engine``——两个连接池互不接管，先收会话侧能让在途问答先结束；
 6. ``_flush_api_logs`` 必须早于 ``_close_clients`` 与 ``_dispose_engine``——连接池一关，
-   在途的审计写入就丢了。
+   在途的审计写入就丢了；
+7. ``_agent_assembly`` 必须晚于 ``_model_config`` 与 ``_seed_data``——它要读模型装配快照，
+   而配置行、模板与智能体行本身是种子导入的；放在种子之前只会装配出「零条目」，
+   新库的前几轮问答就全变成「没有可用智能体」。
 
 顺序靠元组位置表达，没有依赖图。挪动位置会让 ``tests/core/test_startup.py`` 的顺序快照
 失败，强制改的人回来读这一节。
@@ -250,6 +253,26 @@ async def _seed_data() -> None:
     await InitializeData().init_db()
 
 
+async def _agent_assembly() -> None:
+    """按配置行装配智能体（须在模型装配快照与种子数据之后，步骤自己兜住失败）。
+
+    单条失败只进失败清单并记 error；整批为空时问答链会报「没有可用智能体」——这里不抛错，
+    否则一次配置写错会让整个进程起不来。
+    """
+    if not settings.KB_ANSWER_AGENT_ENABLE:
+        return
+
+    from app.core.agents.assembly import get_agent_runtime
+
+    report = await get_agent_runtime().ensure_loaded()
+    logger.info(
+        "==== 智能体装配就绪（可用 {} 个；默认 {}；失败 {} 个）====",
+        len(report.agent_keys),
+        report.default_key or "无",
+        len(report.failures),
+    )
+
+
 async def _flush_api_logs() -> None:
     """等在途的接口审计写入结束，避免关停瞬间丢日志。"""
     from app.core.router_class import flush_pending_api_logs
@@ -257,6 +280,13 @@ async def _flush_api_logs() -> None:
     flushed = await flush_pending_api_logs()
     if flushed:
         logger.info("==== 关停前等待 {} 条接口审计日志写入完成 ====", flushed)
+
+
+async def _release_agents() -> None:
+    """清空智能体引用（先于 checkpointer 连接池关闭：在途请求不撞上已关闭的池）。"""
+    from app.core.agents.assembly import get_agent_runtime
+
+    await get_agent_runtime().aclose()
 
 
 async def _release_checkpointer() -> None:
@@ -284,7 +314,7 @@ async def _dispose_engine() -> None:
     await async_engine.dispose()
 
 
-# 启动步骤：位置即执行顺序，六条硬约束见模块 docstring
+# 启动步骤：位置即执行顺序，七条硬约束见模块 docstring
 STARTUP_STEPS: tuple[Step, ...] = (
     Step("AI 链路追踪配置", _tracing, "fatal"),
     Step("pgvector 扩展", _pgvector, "self"),
@@ -300,11 +330,13 @@ STARTUP_STEPS: tuple[Step, ...] = (
     Step("对象存储桶", _object_storage),
     Step("契约 /v1 台账清理", _contract_store),
     Step("种子数据", _seed_data),
+    Step("智能体装配", _agent_assembly),
 )
 
 # 关停步骤：同样按位置执行，`fatal` 在此无意义（执行器不接受中止）
 SHUTDOWN_STEPS: tuple[Step, ...] = (
     Step("在途审计日志落库", _flush_api_logs),
+    Step("智能体引用释放", _release_agents),
     Step("会话持久化释放", _release_checkpointer),
     Step("出站客户端关闭", _close_clients, "self"),
     Step("数据库连接池释放", _dispose_engine),

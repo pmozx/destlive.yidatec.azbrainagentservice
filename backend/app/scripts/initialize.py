@@ -15,11 +15,14 @@
 不覆盖，也不补齐——页面上的改名、改密级、改排序不会被启动流程抹掉，被删除的种子行
 同样不会在重启时「复活」。后续新增种子行只对全新空库生效，存量库需手工补数据。
 
-**当前种子表**：``sbp_ai_system_model_config``（对话 / 嵌入 / 重排序三行）与
-``sbp_ai_system_prompt_template``（KB 答题骨架一条）。模型配置 JSON 只固化与环境无关的
+**当前种子表**：``sbp_ai_system_model_config``（对话 / 嵌入 / 重排序三行）、
+``sbp_ai_system_prompt_template``（KB 答题骨架一条）与 ``sbp_ai_system_agent_config``
+（默认智能体一条，引用上面那张表的模型键与模板名）。模型配置 JSON 只固化与环境无关的
 稳定项——模型名、默认参数、默认标记；``base_url`` / ``api_key`` / ``model_provider`` 留空，
 运行时按「行值 or env」回落，既满足「配置集中到表」，又不会把某个环境的内网地址与密钥带进仓库。
 提示词模板只放格式与安全边界（引用标注、无证据怎么办、语言），业务约束由调用方随请求传入。
+智能体行只写引用关系：模型键与模板名必须能在种子后解析成功，否则装配步骤只会得到一条
+可读失败（同批其它智能体照常可用）。
 原空间/分类两张种子表随 ``integration_kb`` 模块删除，对应 JSON 已一并清理。
 
 新增种子表的做法不变：
@@ -41,6 +44,7 @@ from app.config.path_conf import SCRIPT_DIR
 from app.core.agents.registry import invalidate_model_config_cache
 from app.core.database import async_session_factory
 from app.core.logger import logger
+from app.modules.system.agent_config.model import SystemAgentConfigModel
 from app.modules.system.model_config.model import SystemModelConfigModel
 from app.modules.system.prompt_template.model import SystemPromptTemplateModel
 
@@ -49,7 +53,11 @@ class InitializeData:
     """初始化数据库基础数据"""
 
     # 按依赖关系排序（被引用表在前）；新增种子表把 Model 追加到这里即可
-    prepare_init_models: list[type] = [SystemModelConfigModel, SystemPromptTemplateModel]
+    prepare_init_models: list[type] = [
+        SystemModelConfigModel,
+        SystemPromptTemplateModel,
+        SystemAgentConfigModel,
+    ]
 
     async def init_db(self) -> None:
         """建表并导入种子数据（异常上抛，由调用方决定是否阻断启动）"""

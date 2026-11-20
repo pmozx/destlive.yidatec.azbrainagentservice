@@ -110,6 +110,47 @@ def render_template(
     return text
 
 
+async def load_version(name: str, *, version: int = 0) -> RenderedPrompt:
+    """按版本取模板并渲染；``version=0`` 表示跟随发布版。
+
+    钉选版本（大于 0）必须存在且仍为 ``active``：拿一条已下线的版本回来装配，等于把
+    已经被退役的话术重新放上线，报错比“能用”更接近运维的本意（把版本改回 0 或先重新发布）。
+
+    Args:
+        name: 模板名（同 name 下版本单调递增）。
+        version: 钉选的版本号；0 表示发布版（``active`` 中最大版本）。
+
+    Returns:
+        RenderedPrompt: 名称、版本与渲染后的正文。
+
+    Raises:
+        PromptTemplateError: 没有这个版本、版本不是 active、没有发布版，或必填变量缺默认值。
+    """
+    async with async_session_factory() as session:
+        rows = await SystemPromptTemplateCRUD(session).get_list(name=name)
+    if version and version > 0:
+        row = next((item for item in rows if (item.version or 0) == version), None)
+        if row is None:
+            raise PromptTemplateError(f"提示词模板 {name} 的 v{version} 不存在（配置里钉选的版本号写错了？）")
+        if row.status != STATUS_ACTIVE:
+            raise PromptTemplateError(
+                f"提示词模板 {name} 的 v{version} 当前是 {row.status}，不能用于装配："
+                "先把该版本发布为 active，或把智能体配置的模板版本改回 0（跟随发布版）"
+            )
+    else:
+        row = select_published(rows)
+        if row is None:
+            raise PromptTemplateError(
+                f"提示词模板 {name} 未发布：需要一条 status={STATUS_ACTIVE} 的版本，"
+                "draft / retired 不参与装配"
+            )
+    return RenderedPrompt(
+        name=row.name,
+        version=row.version,
+        text=render_template(row.template, row.variables, source=f"{row.name}@v{row.version}"),
+    )
+
+
 async def load_published(name: str) -> RenderedPrompt:
     """取出 ``name`` 的发布版并渲染成最终提示词正文。
 
@@ -122,25 +163,14 @@ async def load_published(name: str) -> RenderedPrompt:
     Raises:
         PromptTemplateError: 没有 active 版本（未发布），或必填变量缺默认值。
     """
-    async with async_session_factory() as session:
-        rows = await SystemPromptTemplateCRUD(session).get_list(name=name)
-    row = select_published(rows)
-    if row is None:
-        raise PromptTemplateError(
-            f"提示词模板 {name} 未发布：需要一条 status={STATUS_ACTIVE} 的版本，"
-            "draft / retired 不参与装配"
-        )
-    return RenderedPrompt(
-        name=row.name,
-        version=row.version,
-        text=render_template(row.template, row.variables, source=f"{row.name}@v{row.version}"),
-    )
+    return await load_version(name)
 
 
 __all__ = [
     "PromptTemplateError",
     "RenderedPrompt",
     "load_published",
+    "load_version",
     "render_template",
     "select_published",
 ]

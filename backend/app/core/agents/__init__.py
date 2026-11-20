@@ -9,18 +9,18 @@
 2. ``model_builder``：档案 → 厂商客户端（provider 归一、参数装配、实例与连接池缓存），
    构造工厂可注入，单测不必触网；
 3. ``model_runtime``：把当前对话行摊成装配报告（可用 / 失败 / 默认），按档案给实例，
-   并在关停时收池。单行配置写错只跳过该行，不影响同批其它模型。
+   并在关停时收池。单行配置写错只跳过该行，不影响同批其它模型；
+4. ``assembly``：配置行 + 已装配模型 + 发布版模板 → ``create_agent`` 编出的图（含工具接入点、
+   动态业务约束中间件、指纹复用与单条失败隔离）。
 
 ``ModelProfile`` 承载「用途 → 模型 + 连接方式 + 默认参数 + 超时」，让灰度、成本归集与故障
 切换能按用途单独执行。本包**只回答「用哪个模型、怎么连、参数与预算是多少」**，不决定调用方式：
 
-- 单轮直出（本项目当前唯一形态）：``load_profile(PURPOSE_*)`` → ``get_llm_client()`` 的
-  ``chat`` / ``stream_chat_events``（没有分支决策，不套 agent 循环）；
-- 若将来出现工具决策场景（工具调用、检索改写、二次追问），按团队规范 L24「决策档」引入
-  ``create_agent`` 并新增本包的装配模块承载；业务侧**不得**直接
-  ``from langchain.agents import create_agent``，也**不得**使用已被取代的入口——
-  ``langgraph.prebuilt.create_react_agent``、``AgentExecutor``、``LLMChain``（及旧 chain），
-  更不得自己维护 ``messages.append(...)`` 的 ReAct 循环。
+- 问答生成（当前形态）：启动期按配置行装配智能体（``get_agent_runtime``），生成阶段取图执行；
+  一次性直出路径仍保留为回退实现（见 ``app.modules.kb.chat.generation``）；
+- 业务侧**不得**直接 ``from langchain.agents import create_agent``（装配集中在 ``assembly``），
+  也**不得**使用已被取代的入口——``langgraph.prebuilt.create_react_agent``、``AgentExecutor``、
+  ``LLMChain``（及旧 chain），更不得自己维护 ``messages.append(...)`` 的 ReAct 循环。
 
 与 py03 的一处刻意差异：档案没写地址 / 密钥时**仍回落环境变量**（空串不等于「不下发」），
 因为既有部署把连接方式放在 env 里；该差异写在 ``model_builder`` 的模块 docstring。
@@ -29,6 +29,15 @@
 回落 env（:func:`profile_for`）；因此业务侧只调 ``load_profile``，不要再自己读 ``LLM_MODEL_*``。
 """
 
+from .assembly import (
+    AgentAssemblyReport,
+    AgentConfigRow,
+    AgentGraph,
+    AgentRuntime,
+    AnswerAgentState,
+    get_agent_runtime,
+    reset_agent_runtime,
+)
 from .model_builder import ChatModelBuilder, ModelDefaults, chat_provider
 from .model_runtime import (
     ModelAssemblyReport,
@@ -61,6 +70,11 @@ __all__ = [
     "PURPOSE_GRADE_JUDGE",
     "PURPOSE_KB_ANSWER",
     "PURPOSE_PARSE_FAQ",
+    "AgentAssemblyReport",
+    "AgentConfigRow",
+    "AgentGraph",
+    "AgentRuntime",
+    "AnswerAgentState",
     "ChatModelBuilder",
     "ModelAssemblyReport",
     "ModelConfigRegistry",
@@ -70,11 +84,13 @@ __all__ = [
     "ModelRuntime",
     "build_profile",
     "chat_provider",
+    "get_agent_runtime",
     "get_model_config_registry",
     "get_model_runtime",
     "invalidate_model_config_cache",
     "load_profile",
     "profile_for",
+    "reset_agent_runtime",
     "reset_model_config_registry",
     "reset_model_runtime",
 ]

@@ -1,7 +1,7 @@
 """启动 / 关停步骤表（``app.startup``）回归测试。
 
 两层：假表验执行器四种语义（guard / self / fatal / 关停不可中止），真表验顺序快照——
-顺序是 C1 唯一的隐式契约，挪动一行就该有人回来读模块 docstring 里的五条硬约束。
+顺序是 C1 唯一的隐式契约，挪动一行就该有人回来读模块 docstring 里的七条硬约束。
 """
 
 import pytest
@@ -64,7 +64,7 @@ async def test_shutdown_never_aborts_even_if_marked_fatal() -> None:
 
 
 def test_startup_step_order_is_pinned() -> None:
-    """启动步骤的名字与顺序即契约；改动它请先读 ``app/startup.py`` 的六条硬约束。"""
+    """启动步骤的名字与顺序即契约；改动它请先读 ``app/startup.py`` 的七条硬约束。"""
     assert [step.name for step in STARTUP_STEPS] == [
         "AI 链路追踪配置",
         "pgvector 扩展",
@@ -80,6 +80,7 @@ def test_startup_step_order_is_pinned() -> None:
         "对象存储桶",
         "契约 /v1 台账清理",
         "种子数据",
+        "智能体装配",
     ]
 
 
@@ -87,6 +88,7 @@ def test_shutdown_step_order_is_pinned() -> None:
     """关停顺序即契约：审计落库必须在连接池释放之前。"""
     assert [step.name for step in SHUTDOWN_STEPS] == [
         "在途审计日志落库",
+        "智能体引用释放",
         "会话持久化释放",
         "出站客户端关闭",
         "数据库连接池释放",
