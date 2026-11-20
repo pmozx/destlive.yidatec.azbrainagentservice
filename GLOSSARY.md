@@ -33,3 +33,13 @@
 **原表直出资源（table-direct resource）** —— 查询语义只是 `ReadOnlyCRUD` 直调的 GSI 只读资源：没有联表、没有逐行加工、没有自己的查询方法。登记在 `app/modules_gsi/resources.py` 的 `READ_ONLY_RESOURCES` 里，服务与路由由 `build_router()` 生成，资源目录只剩模型与出参。
 
 判据是**「这张表的查询语义是否仍只是 `ReadOnlyCRUD` 的直调」**，与端点数量无关——`faq/faq_publication` 只有一个端点，但逐行解析生效规则，属于**加工资源**，四件套留在目录里手写。资源一旦需要自己的查询方法（联表、按用户反查、建树、规则解析）就搬出表；退化回直调就搬回来。
+
+## 解析流水线
+
+**执行编排（run orchestration）** —— 一次解析任务「按什么顺序跑、每步落什么台账、重跑从哪一步接」。落在 `app/modules/kb/parse_job/runner.py`，与**解析能力**（`pipeline.py`：一份文档怎么变成正文、切片、页图、建议）分成两个文件。两侧只共享 `pipeline` 的公开函数，且 `parse_and_chunk` 必须经模块属性取用——测试会替换它，值导入会让那次替换静默失效。
+
+**解析请求（parse request）** —— 一次执行的全部输入，不可变值对象。三类字段：任务身份（`job_id` / `attempt` / `from_step`）、原件来源（`data` / `object_key` / `file_url`；`data` 为空表示流水线自己按后两者取）、产物口径（`resource_type` / `chunk_enabled` / `prompt_text` / `model_key` / `metadata` / `language`）。`failure_code` / `failure_message` 没有默认值：它们要落库并按契约 `#02` 原样回传，属于调用方的词汇，领域层不预设。
+
+**跨步状态（parse state）** —— 步骤之间流转的东西，**只装产物**：正文、页码映射、告警、切片、页图、归档产物、建议，以及三个不进快照的中间对象（原件字节、预处理结果、解析器对象）。步骤序号与剩余步骤不计入——顺序属于执行器。
+
+**续跑快照（resume snapshot）** —— 步骤台账 `output` 列里可 JSON 化的那部分，是续跑的唯一依据。`source` / `preprocessed` / `document` / `chunked` 不进快照，所以 `preprocess` / `extract` / `artifacts` 必须同轮执行（`_resume_point` 强制把起点回退到 0）；`chunk` 不受此限，它只需要正文。

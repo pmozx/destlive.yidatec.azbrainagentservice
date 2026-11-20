@@ -25,7 +25,7 @@
 | C8 + C9 剩余 | docstring 变成可校验的规格 + 裸 `-> Any` 分级清扫 | Strong | ✅ **已完成** | `backend/scripts/check_docstrings.py` |
 | C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | ✅ **已完成** | `backend/app/startup.py` |
 | C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | ✅ **已完成** | `backend/app/modules_gsi/resources.py` |
-| C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | 待办（需先 grilling） | `backend/app/modules/kb/parse_job/step.py` |
+| C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | ✅ **已完成** | `backend/app/modules/kb/parse_job/step.py` |
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | 待办（边界先谈清） | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | 待裁决（前提未核实） | `backend/app/core/rag/vector_store.py` |
 
@@ -138,12 +138,54 @@
 
 **一处行为变化**：无。26 条端点的路径、方法、summary、tag、参数名与约束、参数 description、响应模型名与改造前逐字相同。`operationId` 会变（由端点函数名派生），无人依赖，故刻意不纳入快照。
 
+### C5：解析流水线的执行编排
+
+**解决了什么**：`run_parse_job` 曾是单个 258 行函数：15 个入参平铺在签名上，跨步流转的值是 13 个局部变量，再由 8 个 `if STEP_X in todo:` 块按**书写顺序**推进——而 `todo` 是 `set`，执行顺序只存在于读者眼里。现在「一次执行怎么跑」是可枚举的数据：一个不可变请求 + 一个跨步状态 + 一张步骤表。
+
+**判据（接缝在哪）**：由「谁拥有顺序」决定。`pipeline.py` 拥有「一份文档怎么变成正文、切片、页图、建议」，`runner.py` 拥有「一次任务按步骤跑、每步落什么台账、重跑从哪一步接」。两侧只共享 `pipeline` 的公开函数。
+
+**落地物**：
+
+- `backend/app/modules/kb/parse_job/runner.py`（649 行）—— `ParseRequest`（frozen，15 字段）、`ParseState`（可变，13 字段 + `from_snapshots`）、`_StepTracker`、8 个 `_step_*(state)`、`_STEP_HANDLERS` 步骤表、`run_parse_job`
+- `backend/app/modules/kb/parse_job/pipeline.py` —— 743 行降到 338 行，只剩解析能力；`_build_pages` 公开成 `build_pages`
+- `backend/app/modules/kb/parse_job/admin_service.py` —— 删掉 `ParseSubmitTask` 与 `run_submitted_parse`（管理端与契约入口共用 `run_parse_job`，`submit_upload` / `retry` 直接产出 `ParseRequest`）
+- `backend/tests/modules/kb/test_parse_runner.py`（232 行，8 个用例，不挂 `@requires_db`）—— 4 个快照恢复口径、2 个派发顺序（含非零起点）、2 个失败落成任务结果
+
+**等价性四约束**（写在 `runner.py` 模块 docstring 里）：
+
+1. **顺序**：派发用 `steps[index:]` 这个有序切片，不用 `set`。`PARSE_STEPS` 里 `faq` / `chunk` 相邻且互斥，所以任一资源类型下有序切片的先后恰好等于原 `if` 块的先后。
+2. **warnings 是累加器**：preprocess → extract → chunk → pages 依次追加，告警顺序是产物的一部分，不能改成并行或重排。
+3. **skip 只作用于本步**：后续步骤照跑，所以「预处理没跑」必须让 pages 步自己看见 `state.preprocessed is None` 再 skip 一次。
+4. **进度只由 `_track_step` 推进**：失败路径不推进——那一步并没有完成。
+
+**十个决策**（全部按推荐落地，无改口）：
+
+1. 行为边界是**严格等价**，不是顺手改语义——「告警顺序依赖步骤顺序」这类隐式契约用等价约束钉死，语义改进单开
+2. 拆分粒度止于「状态对象 + 步骤函数 + 执行器」，不再上元数据表
+3. 15 个入参收进 `ParseRequest`（frozen）；`failure_code` / `failure_message` **无默认值必填**——取值属于调用方词汇，领域层不预设
+4. 单一 `ParseState` 装 13 项，不拆转瞬对象（「预处理后」与「解析后」不各自成对象）
+5. `steps` / `index` / `todo` **不进** state：派发留在执行器里，状态只装产物
+6. 新建 `runner.py` 而不是继续塞在 `pipeline.py`
+7. 删掉 `run_submitted_parse`，两个入口共用 `run_parse_job`
+8. `_step_artifacts` 里 `document is None` 的分支保留并加注释——`_resume_point` 那条硬规则变更时它是保护，不是死代码
+9. 新接缝只补纯函数单测，不复制既有流水线测试
+10. 测试独立成 `test_parse_runner.py`，全部靠替身驱动（`_resume_point` / `_STEP_HANDLERS` / `PARSE_JOB_SERVICE` 三处 monkeypatch）
+
+**必须遵守的陷阱**：`runner` 里 `parse_and_chunk` 要写成 `pipeline.parse_and_chunk(...)`，不能值导入——`test_parse_job.py` 用 `monkeypatch.setattr(pipeline, "parse_and_chunk", boom)` 替换它，值导入会让替换**静默失效**，测试仍绿而实际路径已经变了。
+
+**两处与设计原文的偏差**（都写在代码注释里）：
+
+1. `_build_pages` 改名 `build_pages`：跨模块调用私有名不干净，连带改了 `test_parse_job.py` 的一行调用。
+2. `split_text` 直接从 `app.core.rag` 导入而未经 `pipeline` 门面：它是 `core.rag` 的切片策略，绕经 `pipeline` 只多一层依赖——这是上面那条陷阱的反向例外。
+
+**行为变化**：无。`test_parse_job.py` + `test_parse_job_admin.py` + `test_parse_runner.py` 共 45 个用例，`43 passed / 2 failed`，两条失败都是**环境性**、且重构前即存在：
+
+- `test_parse_job_accepts_then_reaches_succeeded` —— `core.autocrlf=true` 让 `mock_gsi.py` 的三引号字面量以 CRLF 落盘，`preprocess` 归一到 LF 后字节不等，多出一条「文本编码已归一为 UTF-8」告警
+- `test_admin_publish_writes_approved_chunks_verbatim` —— 本机没有 embedding 后端，`entry_service` 把向量化异常包成 `EntryEmbeddingError`，`publication/service.py` 翻成 500
+
 ---
 
 ## 四、待办候选的证据摘要
-
-**C5 — 解析流水线状态对象**
-`backend/app/modules/kb/parse_job/step.py` 的跨步可变状态散在函数参数与实例字段里，一个步骤改了状态，下游靠约定知道。目标是收进一个显式对象。
 
 **C6 — 契约投影**
 `backend/app/modules_api/**` 的出参形状目前靠 `dict` 拼装，调用方拿不到静态保证。方向对，但「哪些形状该定死、哪些该留开口」需要先谈。
@@ -155,7 +197,7 @@
 
 ## 五、建议顺序
 
-1. **C5 / C6** —— 各自一轮
+1. **C6** —— 单独一条，先谈清「哪些形状定死、哪些留开口」
 2. **C10** —— 等你裁决，不是排期项
 
 C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
