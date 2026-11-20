@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_schema import PageResultSchema
-from app.core.checkpointer import forget_threads, thread_id_for_session
+from app.core.checkpointer import forget_session_threads
 from app.core.query import PageRequest, Query
 from app.utils.cursor import decode_cursor, encode_cursor
 
@@ -204,14 +204,15 @@ class KbChatSessionService:
         await self.message_crud.mark_session_deleted(session.uuid)
         await self.crud.mark_cleared(session_id=session.uuid, active_at=datetime.now(UTC))
         await self.db.refresh(session)
-        # 业务已清空、模型还记得就是泄漏；清理失败只记日志，不影响已完成的业务清空
-        await forget_threads([thread_id_for_session(session.uuid)])
+        # 业务已清空、模型还记得就是泄漏；清理失败只记日志，不影响已完成的业务清空。
+        # 清整个会话（含预算重开出的 :2 / :3…）而不是只清首条 thread，否则重开后仍读得到旧上下文
+        await forget_session_threads(session.uuid)
 
     async def _delete(self, session: KbChatSessionModel) -> None:
         """删除会话：消息先软删（避免残留可查的孤儿消息），再软删会话并丢掉模型上下文。"""
         await self.message_crud.mark_session_deleted(session.uuid)
         await self.crud.mark_deleted(session_id=session.uuid)
-        await forget_threads([thread_id_for_session(session.uuid)])
+        await forget_session_threads(session.uuid)
 
     # ── 转换 ──────────────────────────────────────────────────────────
 

@@ -114,8 +114,11 @@ async def test_assembly_passes_model_template_and_checkpointer() -> None:
     assert passed["checkpointer"] is harness.checkpointer
     assert passed["state_schema"] is AnswerAgentState
     assert passed["name"] == "kb-answer"
-    # 业务约束中间件固定挂载（配置里没有附加项时也只有它一个）
-    assert len(passed["middleware"]) == 1
+    # 两个内置中间件固定挂在最后：业务约束进 system，本轮参数进模型调用（配置里没有附加项）
+    assert [type(item).__name__ for item in passed["middleware"]] == [
+        "inject_business_prompt",
+        "apply_model_settings",
+    ]
 
 
 async def test_template_version_is_passed_to_loader() -> None:

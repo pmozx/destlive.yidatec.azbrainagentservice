@@ -108,7 +108,18 @@ class KbChatService:
         language: str = "zh-CN",
         max_tokens: int | None = None,
     ) -> ChatTurn:
-        """一轮问答：检索 → 生成（或拒答）→ 双消息落库 → 刷新会话活跃度。"""
+        """一轮问答：检索 → 生成（或拒答）→ 双消息落库 → 刷新会话活跃度。
+
+        Args:
+            session_id: 会话 ID（同时也用来派生模型上下文的 thread）。
+            question: 本轮问题。
+            prompt_text: GSI 本轮下发的业务约束。
+            language: 回答语言。
+            max_tokens: 本轮输出上限；空则用档案里的值。
+
+        Returns:
+            ChatTurn: 答案、引用、来源快照与拒答标记。
+        """
         # 本轮问答的模型档案：指标里的模型标识与生成调用取同一份，不两处各自读配置
         profile = await load_profile(PURPOSE_KB_ANSWER)
         meter = TurnMeter(
@@ -135,6 +146,7 @@ class KbChatService:
             evidences = []
         else:
             answer = await self._generate(
+                session_id=session_id,
                 question=question,
                 prompt_text=prompt_text,
                 language=language,
@@ -194,6 +206,19 @@ class KbChatService:
         超时不是「等得久」而是三种：首字超时、两片间的空闲超时、整轮总预算（`KB_LLM_TIMEOUT`）。
         预算以绝对 deadline 传给每个等待点，**不用 ``asyncio.timeout`` 包住 ``yield``**——
         生成器在 yield 处挂起，墙钟会把慢客户端写数据的时间也算进去。
+
+        Args:
+            session_id: 会话 ID（同时也用来派生模型上下文的 thread）。
+            question: 本轮问题。
+            prompt_text: GSI 本轮下发的业务约束。
+            request_id: 调用方请求 ID，回显在 ``meta`` 帧里。
+            language: 回答语言。
+            max_tokens: 本轮输出上限；空则用档案里的值。
+            is_disconnected: 客户端断连探测；断连则本轮不落库。
+
+        Yields:
+            dict[str, Any]: SSE 帧（``meta`` / ``stage`` / ``ping`` / ``delta`` / ``citations`` /
+                ``done``，失败以 ``error`` 收尾）。
         """
         loop = asyncio.get_running_loop()
         started = perf_counter()
@@ -232,6 +257,7 @@ class KbChatService:
                 yield sse.stage_event(phase=sse.PHASE_GENERATING, elapsed_ms=_elapsed_ms(started))
                 parts: list[str] = []
                 async for frame in self._delta_frames(
+                    session_id=session_id,
                     question=question,
                     prompt_text=prompt_text,
                     language=language,
@@ -543,6 +569,7 @@ class KbChatService:
     async def _delta_frames(
         self,
         *,
+        session_id: str,
         question: str,
         prompt_text: str,
         language: str,
@@ -562,6 +589,7 @@ class KbChatService:
         超时、断连、关闭与用量累加都是这里的事。
         """
         request = GenerationRequest(
+            session_id=session_id,
             question=question,
             prompt_text=prompt_text,
             language=language,
@@ -604,6 +632,7 @@ class KbChatService:
     async def _generate(
         self,
         *,
+        session_id: str,
         question: str,
         prompt_text: str,
         language: str,
@@ -617,6 +646,7 @@ class KbChatService:
         started = perf_counter()
         answer = await get_answer_generator().answer(
             GenerationRequest(
+                session_id=session_id,
                 question=question,
                 prompt_text=prompt_text,
                 language=language,

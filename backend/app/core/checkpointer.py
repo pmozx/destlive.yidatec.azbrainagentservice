@@ -80,6 +80,26 @@ class CheckpointerHandle:
             return False
         return True
 
+    async def has_state(self, thread_id: str) -> bool:
+        """该 thread 是否已经有累积状态（用来逐个探测预算重开出的 thread）。
+
+        Args:
+            thread_id: 待探测的 thread 标识。
+
+        Returns:
+            bool: 后端读不到状态或读取报错都当作「没有」，让调用方按空 thread 处理——
+                宁可多清一次，也不要漏掉一份还能被读到的模型上下文。
+        """
+        getter = getattr(self.checkpointer, "aget_state", None)
+        if getter is None:
+            return False
+        try:
+            state = await getter({"configurable": {"thread_id": thread_id}})
+        except Exception as e:  # noqa: BLE001 探测失败只影响清理条数，不该打断业务删除
+            logger.warning("探测 checkpointer thread {} 失败: {}", thread_id, e)
+            return False
+        return bool(getattr(state, "values", None))
+
 
 class CheckpointerFactory:
     """按部署条件创建会话后端：能持久化就持久化，否则降级内存版。
@@ -248,13 +268,47 @@ def checkpointer_backend() -> CheckpointerBackend:
     return _handle.backend if _handle is not None else "uninitialized"
 
 
-def thread_id_for_session(session_id: str) -> str:
+#: 预算重开 thread 的代号上限：超过它就继续复用最后一个 thread（见 ADR-0007）
+MAX_THREAD_EPOCHS = 32
+
+
+def thread_id_for_session(session_id: str, epoch: int = 1) -> str:
     """会话 ID → 模型上下文的 thread 标识（命名空间留空，一个会话一个 thread）。
 
+    ``epoch`` 是「超历史字符预算后重开」的代号：1 是首条 thread，之后依次是
+    ``<session>:2`` / ``<session>:3``…… 写上下文与清上下文必须走这一个函数，
+    否则清理会漏掉重开出来的那一批。
+
     Args:
-        session_id: 业务会话 ID，两端（写上下文 / 清上下文）必须走这一个函数。
+        session_id: 业务会话 ID。
+        epoch: thread 代号，从 1 起。
     """
-    return session_id.strip()
+    base = session_id.strip()
+    return base if epoch <= 1 else f"{base}:{epoch}"
+
+
+async def forget_session_threads(session_id: str) -> int:
+    """清掉一个会话的全部 thread：第一条必定清，之后逐个探测到空为止。
+
+    重开的 thread 是连续的（``:2`` / ``:3``……），所以遇到空 thread 就可以停：
+    后面的代号一定还没被用过。探测报错按「空」处理，宁可少清也不再纠缠。
+
+    Args:
+        session_id: 业务会话 ID。
+
+    Returns:
+        int: 真正清理成功的条数。
+    """
+    if _handle is None:
+        return 0
+    cleaned = 0
+    for epoch in range(1, MAX_THREAD_EPOCHS + 1):
+        thread_id = thread_id_for_session(session_id, epoch)
+        if epoch > 1 and not await _handle.has_state(thread_id):
+            break
+        if await _handle.delete_thread(thread_id):
+            cleaned += 1
+    return cleaned
 
 
 async def forget_threads(thread_ids: Sequence[str]) -> int:
@@ -282,8 +336,10 @@ __all__ = [
     "CheckpointerBackend",
     "CheckpointerFactory",
     "CheckpointerHandle",
+    "MAX_THREAD_EPOCHS",
     "checkpoint_dsn",
     "checkpointer_backend",
+    "forget_session_threads",
     "forget_threads",
     "get_checkpointer",
     "get_checkpointer_handle",

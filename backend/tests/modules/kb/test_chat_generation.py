@@ -58,6 +58,7 @@ def _evidence() -> ChatEvidence:
 def _request(*, evidences: tuple[ChatEvidence, ...] = ()) -> GenerationRequest:
     """一轮生成的标准输入（用例只覆盖自己关心的字段）。"""
     return GenerationRequest(
+        session_id="s-1",
         question="如何申请 VPN？",
         prompt_text="只依据参考资料回答。",
         language="zh-CN",
@@ -219,6 +220,7 @@ async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch
     service = KbChatService(user_id=USER_ID, tenant_id=TENANT)
 
     answer = await service._generate(
+        session_id="s-1",
         question="如何申请 VPN？",
         prompt_text="只依据参考资料回答。",
         language="zh-CN",
@@ -234,6 +236,7 @@ async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch
     frames = [
         frame
         async for frame in service._delta_frames(
+            session_id="s-1",
             question="如何申请 VPN？",
             prompt_text="只依据参考资料回答。",
             language="zh-CN",

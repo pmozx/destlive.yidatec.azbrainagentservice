@@ -37,7 +37,7 @@ _TURN_TEMPLATE = ChatPromptTemplate.from_messages(
     [
         ("system", "{business}\n\n" + _OUTPUT_RULES),
         MessagesPlaceholder("history"),
-        ("human", "{recall}问题：{question}"),
+        ("human", "{turn}"),
     ]
 )
 
@@ -64,6 +64,36 @@ def recall_block(evidences: Sequence[ChatEvidence]) -> str:
     return "参考资料：\n" + "\n\n".join(parts) + "\n\n"
 
 
+def turn_text(evidences: Sequence[ChatEvidence], question: str) -> str:
+    """本轮 user 正文：资料块 + ``问题：xxx``。
+
+    直出路径把它塞进单轮模板，智能体路径把它作为本轮的 human 消息——两处必须同一份，
+    否则「模型看到的证据」会因走哪条路径而变。
+
+    Args:
+        evidences: 本轮证据（编号已定死）。
+        question: 本轮问题。
+
+    Returns:
+        str: 拼好的 user 正文。
+    """
+    return f"{recall_block(evidences)}问题：{question.strip()}"
+
+
+def history_messages(records: Sequence[tuple[str, str]]) -> list[BaseMessage]:
+    """``(role, text)`` → 标准消息对象；角色→类的映射只这一处。
+
+    按库里的常量判定，避免裸字面量 ``"assistant"`` 写错就静默降级成用户发言。
+
+    Args:
+        records: 已裁剪的 ``(role, content)`` 序列（正序）。
+
+    Returns:
+        list[BaseMessage]: 可直接放进消息体的历史。
+    """
+    return [AIMessage(content=text) if role == MESSAGE_ASSISTANT else HumanMessage(content=text) for role, text in records]
+
+
 def build_messages(
     *,
     prompt_text: str,
@@ -76,16 +106,22 @@ def build_messages(
 
     证据与问题放在**同一条** user 消息里且位于历史之后：模型对最近的输入最敏感，
     把证据甩在早期历史之前，长会话里会被当成背景知识而不是本轮依据。
+
+    Args:
+        prompt_text: GSI 本轮下发的业务约束。
+        language: 回答语言。
+        evidences: 本轮证据。
+        history: 已裁剪的历史 ``(role, content)``。
+        question: 本轮问题。
+
+    Returns:
+        list[BaseMessage]: 系统 / 历史 / user 三段拼好的消息体。
     """
     return _TURN_TEMPLATE.format_messages(
         business=prompt_text.strip(),
         language=language or "中文",
-        # 角色→类映射只这一处：按库里的常量判定，避免裸字面量 "assistant" 写错就静默降级成用户发言
-        history=[
-            AIMessage(content=text) if role == MESSAGE_ASSISTANT else HumanMessage(content=text) for role, text in history
-        ],
-        recall=recall_block(evidences),
-        question=question.strip(),
+        history=history_messages(history),
+        turn=turn_text(evidences, question),
     )
 
 
@@ -95,6 +131,12 @@ def history_turns(records: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     先按条数取最近 N 条，再从最新往旧累计字符，超出 ``KB_HISTORY_MAX_CHARS`` 即停：
     只按条数裁时，一条超长回答就能把本轮证据挤出上下文，「先砍证据后砍历史」的口径就反了。
     用字符而非真 token：本地没有分词器，中文 1 字≈1 token，按字数算是更保守的估算。
+
+    Args:
+        records: ``(role, content)`` 序列（正序）。
+
+    Returns:
+        list[tuple[str, str]]: 仍在预算内的最近若干条（正序）。
     """
     limit = max(0, settings.KB_HISTORY_TURNS)
     if limit == 0:

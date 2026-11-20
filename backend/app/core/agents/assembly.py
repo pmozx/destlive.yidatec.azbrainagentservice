@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, Protocol
 
 from fastapi import status
 from langchain.agents import AgentState
-from langchain.agents.middleware import ModelRequest, dynamic_prompt
+from langchain.agents.middleware import ModelRequest, dynamic_prompt, wrap_model_call
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -46,9 +46,14 @@ if TYPE_CHECKING:  # 只有取模板时才需要，装配层其余部分不依�
 
 
 class AnswerAgentState(AgentState):
-    """问答智能体状态：框架自带 ``messages`` 之外，多一个「本轮业务约束」。"""
+    """问答智能体状态：框架自带 ``messages`` 之外，多两点「只在本轮生效」的输入。
+
+    ``business_prompt`` 是本轮业务约束（进 system），``max_tokens`` 是本轮输出上限
+    （进模型调用参数）——两者都由编排层每轮写入，不靠改配置或重建图。
+    """
 
     business_prompt: NotRequired[str]
+    max_tokens: NotRequired[int]
 
 
 class AgentGraph(Protocol):
@@ -255,8 +260,10 @@ class AgentRuntime:
         if cached is not None and self._fingerprints.get(row.key) == fingerprint:
             return cached, fingerprint
         middleware = [resolve_middleware(name) for name in row.middleware]
-        # 业务约束中间件总是挂在最后：先让配置里的中间件就位，再让本轮约束覆盖 system 文案
+        # 业务约束中间件总是挂在最后：先让配置里的中间件就位，再让本轮约束覆盖 system 文案；
+        # 模型参数中间件也要在最后一层，否则它改的 ``model_settings`` 会被外层忽略
         middleware.append(dynamic_prompt(inject_business_prompt))
+        middleware.append(apply_model_settings)
         graph = self._agent_factory(
             model=model,
             tools=[resolve_tool(name) for name in row.tools],
@@ -302,6 +309,29 @@ def inject_business_prompt(request: ModelRequest) -> SystemMessage:
     base = request.system_prompt
     bone = base if isinstance(base, str) else str(getattr(base, "content", "") or "")
     return SystemMessage(content=compose_system_prompt(bone, business))
+
+
+@wrap_model_call
+async def apply_model_settings(request: ModelRequest, handler: Any) -> Any:
+    """把本轮 ``max_tokens`` 变成模型调用参数（请求级覆盖，不改档案也不重建图）。
+
+    直出路径的优先级是「配置表默认 < 用途场景 < 本次调用」，#14 的
+    ``options.max_output_tokens`` 就落在最内一层。智能体路径把同一个值放进状态的
+    ``max_tokens``，由本中间件在下发前合进 ``model_settings``——不这样做，契约上必填
+    的输出上限在切换后就会静默失效。
+
+    Args:
+        request: 中间件收到的模型请求，``state`` 里带着本轮 ``max_tokens``。
+        handler: 后续调用链（最终把 ``model_settings`` 绑到模型上）。
+
+    Returns:
+        模型调用结果。
+    """
+    state = request.state or {}
+    max_tokens = state.get("max_tokens")
+    if not max_tokens:
+        return await handler(request)
+    return await handler(request.override(model_settings={**request.model_settings, "max_tokens": int(max_tokens)}))
 
 
 def resolve_tool(name: str) -> Any:
@@ -452,6 +482,7 @@ __all__ = [
     "AgentGraph",
     "AgentRuntime",
     "AnswerAgentState",
+    "apply_model_settings",
     "compose_system_prompt",
     "get_agent_runtime",
     "inject_business_prompt",

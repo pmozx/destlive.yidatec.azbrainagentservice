@@ -12,6 +12,7 @@ from app.core.checkpointer import (
     CheckpointerHandle,
     checkpoint_dsn,
     checkpointer_backend,
+    forget_session_threads,
     forget_threads,
     setup_checkpointer,
     teardown_checkpointer,
@@ -136,3 +137,49 @@ def test_checkpoint_dsn_strips_sqlalchemy_driver(monkeypatch) -> None:
 def test_thread_id_keeps_session_id() -> None:
     """thread 标识与会话 ID 一一对应（命名空间留空）。"""
     assert thread_id_for_session(" s-1 ") == "s-1"
+
+
+def test_thread_id_appends_epoch_after_the_first() -> None:
+    """预算重开出的 thread 是连续序号：``:2`` 起，首条不加后缀。"""
+    assert thread_id_for_session("s-1", 1) == "s-1"
+    assert thread_id_for_session("s-1", 2) == "s-1:2"
+
+
+class _FakeSaver:
+    """最小 checkpointer：只有「读状态」与「删 thread」，用来验证多 thread 清理。"""
+
+    def __init__(self, existing: set[str]) -> None:
+        self.existing = set(existing)
+        self.deleted: list[str] = []
+
+    async def aget_state(self, config: dict) -> object:
+        thread_id = config["configurable"]["thread_id"]
+        values = {"messages": [object()]} if thread_id in self.existing else {}
+        return type("State", (), {"values": values})()
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        self.deleted.append(thread_id)
+        self.existing.discard(thread_id)
+
+
+async def test_forget_session_threads_clears_every_epoch() -> None:
+    """清整个会话：重开出的 ``:2`` 也要清，遇到空 thread 就停。"""
+    saver = _FakeSaver({"s-1", "s-1:2"})
+
+    async def factory() -> CheckpointerHandle:
+        return CheckpointerHandle(checkpointer=saver, backend="postgres")  # type: ignore[arg-type]
+
+    await setup_checkpointer(
+        CheckpointerFactory(database_type="postgres", loop_supported=lambda: True, postgres_factory=factory)
+    )
+    try:
+        assert await forget_session_threads("s-1") == 2
+    finally:
+        await teardown_checkpointer()
+    assert saver.deleted == ["s-1", "s-1:2"], "第一个必定清，空 thread 后不再继续探测"
+
+
+async def test_forget_session_threads_before_setup_is_noop() -> None:
+    """未初始化时清理会话上下文也是空操作（内存版重启后就是这种形态）。"""
+    await teardown_checkpointer()
+    assert await forget_session_threads("s-1") == 0
