@@ -9,18 +9,6 @@
 
 from fastapi import APIRouter
 
-from app.modules_gsi.faq.faq.controller import SbpFaqRouter
-from app.modules_gsi.faq.faq_publication.controller import SbpFaqPublicationRouter
-from app.modules_gsi.faq.faq_record.controller import SbpFaqRecordRouter
-from app.modules_gsi.km.doc.controller import SbpKmDocRouter
-from app.modules_gsi.km.doc_publication.controller import SbpKmDocPublicationRouter
-from app.modules_gsi.km.doc_record.controller import SbpKmDocRecordRouter
-from app.modules_gsi.sys.audience_team.controller import SbpSysAudienceTeamRouter
-from app.modules_gsi.sys.audience_team_member.controller import SbpSysAudienceTeamMemberRouter
-from app.modules_gsi.sys.org.controller import SbpSysOrgRouter
-from app.modules_gsi.sys.org_member.controller import SbpSysOrgMemberRouter
-from app.modules_gsi.sys.rank.controller import SbpSysRankRouter
-from app.modules_gsi.sys.user.controller import SbpSysUserRouter
 from app.modules.kb.chat.controller import KbChatRouter
 from app.modules.kb.chat_message.controller import KbChatMessageRouter
 from app.modules.kb.chat_metric.controller import KbChatTurnMetricRouter
@@ -33,6 +21,13 @@ from app.modules.system.access_trace.controller import AccessTraceRouter
 from app.modules.system.api_log.controller import SystemApiLogRouter
 from app.modules.system.model_config.controller import SystemModelConfigRouter
 from app.modules.system.storage.controller import StorageRouter
+from app.modules_gsi.faq.faq_publication.controller import SbpFaqPublicationRouter
+from app.modules_gsi.km.doc_publication.controller import SbpKmDocPublicationRouter
+from app.modules_gsi.resources import DECLARED_ROUTERS
+from app.modules_gsi.sys.audience_team_member.controller import SbpSysAudienceTeamMemberRouter
+from app.modules_gsi.sys.org.controller import SbpSysOrgRouter
+from app.modules_gsi.sys.org_member.controller import SbpSysOrgMemberRouter
+from app.modules_gsi.sys.user.controller import SbpSysUserRouter
 
 API_PREFIX = "/api/v1"
 
@@ -54,18 +49,15 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         KbChatRouter,
     ],
     "/gsi": [
+        # 加工资源：有自己的 CRUD 方法（联表 / 反查 / 建树 / 规则解析），路由手写
         SbpSysOrgRouter,
         SbpSysOrgMemberRouter,
-        SbpSysAudienceTeamRouter,
         SbpSysAudienceTeamMemberRouter,
         SbpSysUserRouter,
-        SbpSysRankRouter,
-        SbpKmDocRouter,
         SbpKmDocPublicationRouter,
-        SbpKmDocRecordRouter,
-        SbpFaqRouter,
         SbpFaqPublicationRouter,
-        SbpFaqRecordRouter,
+        # 原表直出：由 app/modules_gsi/resources.py 的声明表生成
+        *DECLARED_ROUTERS,
     ],
 }
 

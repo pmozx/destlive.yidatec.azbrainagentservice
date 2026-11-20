@@ -1,12 +1,10 @@
-"""GSI 业务模块 ``km``：知识文档、按团队生效关系、生效快照。"""
+"""GSI 业务模块 ``km``：知识文档、按团队生效关系、生效快照。
 
-from .doc import (
-    SbpKmDocCRUD,
-    SbpKmDocModel,
-    SbpKmDocOutSchema,
-    SbpKmDocQueryParam,
-    SbpKmDocService,
-)
+``doc`` 与 ``doc_record`` 是原表直出资源，CRUD 与服务由
+``app/modules_gsi/resources.py`` 的声明表生成，这里只导出模型与 schema。
+"""
+
+from .doc import SbpKmDocModel, SbpKmDocOutSchema, SbpKmDocQueryParam
 from .doc_publication import (
     SbpKmDocPublicationCRUD,
     SbpKmDocPublicationModel,
@@ -15,16 +13,13 @@ from .doc_publication import (
     SbpKmDocPublicationService,
 )
 from .doc_record import (
-    SbpKmDocRecordCRUD,
     SbpKmDocRecordDetailOutSchema,
     SbpKmDocRecordModel,
     SbpKmDocRecordOutSchema,
     SbpKmDocRecordQueryParam,
-    SbpKmDocRecordService,
 )
 
 __all__ = [
-    "SbpKmDocCRUD",
     "SbpKmDocModel",
     "SbpKmDocOutSchema",
     "SbpKmDocPublicationCRUD",
@@ -33,11 +28,8 @@ __all__ = [
     "SbpKmDocPublicationQueryParam",
     "SbpKmDocPublicationService",
     "SbpKmDocQueryParam",
-    "SbpKmDocRecordCRUD",
     "SbpKmDocRecordDetailOutSchema",
     "SbpKmDocRecordModel",
     "SbpKmDocRecordOutSchema",
     "SbpKmDocRecordQueryParam",
-    "SbpKmDocRecordService",
-    "SbpKmDocService",
 ]

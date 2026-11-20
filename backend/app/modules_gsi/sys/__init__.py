@@ -1,11 +1,13 @@
-"""GSI 业务模块 ``sys``：组织、组织成员、受众团队、受众团队成员、用户档案、职级。"""
+"""GSI 业务模块 ``sys``：组织、组织成员、受众团队、受众团队成员、用户档案、职级。
+
+``audience_team`` 与 ``rank`` 是原表直出资源，CRUD 与服务由
+``app/modules_gsi/resources.py`` 的声明表生成，这里只导出模型与 schema。
+"""
 
 from .audience_team import (
-    SbpSysAudienceTeamCRUD,
     SbpSysAudienceTeamModel,
     SbpSysAudienceTeamOutSchema,
     SbpSysAudienceTeamQueryParam,
-    SbpSysAudienceTeamService,
 )
 from .audience_team_member import (
     SbpSysAudienceTeamMemberCRUD,
@@ -28,13 +30,7 @@ from .org_member import (
     SbpSysOrgMemberQueryParam,
     SbpSysOrgMemberService,
 )
-from .rank import (
-    SbpSysRankCRUD,
-    SbpSysRankModel,
-    SbpSysRankOutSchema,
-    SbpSysRankQueryParam,
-    SbpSysRankService,
-)
+from .rank import SbpSysRankModel, SbpSysRankOutSchema, SbpSysRankQueryParam
 from .user import (
     SbpSysUserCRUD,
     SbpSysUserModel,
@@ -44,7 +40,6 @@ from .user import (
 )
 
 __all__ = [
-    "SbpSysAudienceTeamCRUD",
     "SbpSysAudienceTeamMemberCRUD",
     "SbpSysAudienceTeamMemberModel",
     "SbpSysAudienceTeamMemberOutSchema",
@@ -53,7 +48,6 @@ __all__ = [
     "SbpSysAudienceTeamModel",
     "SbpSysAudienceTeamOutSchema",
     "SbpSysAudienceTeamQueryParam",
-    "SbpSysAudienceTeamService",
     "SbpSysOrgCRUD",
     "SbpSysOrgMemberCRUD",
     "SbpSysOrgMemberModel",
@@ -64,14 +58,12 @@ __all__ = [
     "SbpSysOrgOutSchema",
     "SbpSysOrgQueryParam",
     "SbpSysOrgService",
+    "SbpSysRankModel",
+    "SbpSysRankOutSchema",
+    "SbpSysRankQueryParam",
     "SbpSysUserCRUD",
     "SbpSysUserModel",
     "SbpSysUserOutSchema",
     "SbpSysUserQueryParam",
     "SbpSysUserService",
-    "SbpSysRankCRUD",
-    "SbpSysRankModel",
-    "SbpSysRankOutSchema",
-    "SbpSysRankQueryParam",
-    "SbpSysRankService",
 ]

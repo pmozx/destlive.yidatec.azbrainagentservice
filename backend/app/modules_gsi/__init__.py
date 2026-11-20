@@ -9,9 +9,15 @@
 - ``app.modules_gsi.km``：``doc`` / ``doc_publication`` / ``doc_record``
 - ``app.modules_gsi.faq``：``faq`` / ``faq_publication`` / ``faq_record``
 
-每个业务目录固定为 ``model.py / crud.py / schema.py / service.py / controller.py``，
-严格遵循 controller → service → crud → model 分层；只读接口登记在
-``app/api/v1/routers.py`` 的 ``/gsi`` 域下（规则 F1 / F2）。
+每个业务目录固定有 ``model.py`` 与 ``schema.py``（列映射与出参说明只能手写）。业务目录
+只剩这两种形状：
+
+- **原表直出**：查询语义就是 ``ReadOnlyCRUD`` 的直调，登记到
+  ``app/modules_gsi/resources.py`` 的 ``READ_ONLY_RESOURCES``，服务与路由由声明生成；
+- **加工资源**：自带 ``crud.py`` / ``service.py`` / ``controller.py`` 三层，严格遵循
+  controller → service → crud → model 分层。
+
+只读接口统一登记在 ``app/api/v1/routers.py`` 的 ``/gsi`` 域下（规则 F1 / F2）。
 
 约定：
 
