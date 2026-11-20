@@ -35,6 +35,10 @@ dependencies = [
     "boto3>=1.43.120,<2",                      # 补丁版交给 lock，不钉死 patch 以免每次发布都要改
     "pypdfium2>=5,<6",
     "langgraph-checkpoint-postgres>=3.2.1",
+    # checkpointer 的驱动。必须带 binary extra：纯 Python 实现要求系统装有 libpq，而 Windows
+    # 开发机与 bookworm-slim 运行镜像都没有，缺了连 `import psycopg.pq` 都会失败，checkpointer
+    # 于是静默降级成内存版（重启即丢、多副本不共享）。binary 版自带 libpq，且与纯 Python 版
+    # 版本必须一致——所以用 extra 让 uv 一次解析，不单独钉 psycopg-binary。
     "psycopg[binary]>=3.3.9,<3.4",
 ]
 
