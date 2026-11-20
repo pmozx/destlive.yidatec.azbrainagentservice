@@ -16,9 +16,7 @@
    否则禁止返回」，用空串占位等于凭空多给一个字段。
 """
 
-from typing import Any
-
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.validator import ensure_non_blank
 
@@ -301,13 +299,58 @@ class ChatResultError(BaseModel):
     retryable: bool
 
 
+#: #15 ``result`` 的四种结构（手册「结果结构 1–4」）。``operation`` 单独定不了类型：
+#: #13 清空也记 ``mutation``，所以会话回执与清空回执同属一类，由必填字段区分。
+ChatResultPayload = (
+    ChatCompletionResponse | ChatSessionPayload | ChatSessionDeleteReceipt | ChatSessionClearReceipt
+)
+
+#: ``operation`` → 允许的 result 结构；#15 的「拿错结构」在这里变成当场报错
+_RESULT_TYPES: dict[str, tuple[type[BaseModel], ...]] = {
+    OPERATION_COMPLETION: (ChatCompletionResponse,),
+    OPERATION_MUTATION: (ChatSessionPayload, ChatSessionClearReceipt),
+    OPERATION_DELETE: (ChatSessionDeleteReceipt,),
+}
+
+
 class ChatRequestResultResponse(BaseModel):
-    """#15 响应：``result`` 的形状由 ``operation`` 决定，故按 ``dict`` 透出。"""
+    """#15 响应：``result`` 按 ``operation`` 落成四种结构之一，形状由本模型钉住。"""
 
     request_id: str
     operation: str = Field(description="completion / mutation / delete")
     status: str = Field(description="pending / completed / failed / cancelled")
     result_visible: bool | None = None
-    result: dict[str, Any] | None = None
+    result: ChatResultPayload | None = None
     reason: str | None = None
     error: ChatResultError | None = None
+
+    @model_validator(mode="after")
+    def _pin_result_to_operation(self) -> "ChatRequestResultResponse":
+        """钉住 ``operation`` ↔ ``result``，并守住 result / reason / error 三选一。
+
+        三种组合在服务端构造时就不该出现，写在模型里是为了让「分支写错」在发出去
+        之前失败，而不是让调用方按错误的结构解析：
+
+        1. ``result`` 只能出现在 ``status=completed`` 且 ``result_visible=true`` 时，
+           且它的结构与 ``operation`` 对应（生成 / 会话 / 删除 / 清空四种）；
+        2. ``reason`` 只描述「结果不可展示」，必须 ``result_visible=false`` 且不带 ``result``；
+        3. ``error`` 只属于失败分支。
+
+        Returns:
+            ChatRequestResultResponse: 校验通过的自身。
+        """
+        if self.result is not None:
+            allowed = _RESULT_TYPES.get(self.operation)
+            if allowed is None or not isinstance(self.result, allowed):
+                raise ValueError(f"{self.operation} 的结果不应是 {type(self.result).__name__} 结构。")
+            if self.status != STATUS_COMPLETED or self.result_visible is not True:
+                raise ValueError("result 只在 status=completed 且 result_visible=true 时出现。")
+            if self.reason is not None or self.error is not None:
+                raise ValueError("result 不能与 reason / error 并列。")
+        if self.result is None and self.result_visible is True:
+            raise ValueError("result_visible=true 必须带 result。")
+        if self.reason is not None and self.result_visible is not False:
+            raise ValueError("reason 只在 result_visible=false 时出现。")
+        if self.error is not None and self.status != STATUS_FAILED:
+            raise ValueError("error 只在 status=failed 时出现。")
+        return self

@@ -61,9 +61,8 @@ async def create_parse_job(
         # 任务行已提交后再挂后置任务：否则后台读不到未提交的行（POC 期坑）
         background.add_task(run_parse_job, payload=payload, content=content)
     receipt = accepted_response(payload, snapshot)
-    # 幂等台账存序列化后的回执：重试回放要与首次响应逐字相同
     await record_receipt(
-        request, reservation, status_code=status.HTTP_202_ACCEPTED, body=receipt.model_dump(mode="json")
+        request, reservation, status_code=status.HTTP_202_ACCEPTED, body=receipt
     )
     return receipt
 

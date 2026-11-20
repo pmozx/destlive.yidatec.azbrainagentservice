@@ -232,7 +232,7 @@
         "operation": "type=string",
         "reason": "anyOf=type=string|type=null",
         "request_id": "type=string",
-        "result": "anyOf=type=object,additionalProperties=true|type=null",
+        "result": "anyOf=ChatCompletionResponse|ChatSessionPayload|ChatSessionDeleteReceipt|ChatSessionClearReceipt|type=null",
         "result_visible": "anyOf=type=boolean|type=null",
         "status": "type=string"
       }

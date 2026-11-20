@@ -20,7 +20,7 @@ from typing import Annotated, Any
 
 from fastapi import Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 
 from app.config.setting import settings
 from app.core.logger import logger
@@ -370,7 +370,7 @@ async def record_receipt(
     reservation: Reservation,
     *,
     status_code: int,
-    body: dict[str, Any],
+    body: BaseModel,
     tombstone: bool = False,
 ) -> None:
     """登记幂等回执并**立即提交**：路由成功时必须调用。
@@ -378,12 +378,24 @@ async def record_receipt(
     依赖的收尾代码在响应发出后才执行，调用方收到 202 立刻重试时预约还停在 processing，
     会被误判成「原请求仍在处理中」而回 409。提前提交后，依赖退出只做兜底，不再重复登记。
 
+    ``body`` 直接收响应模型、序列化在这里做：回执与首次响应用同一份形状定义，
+    调用方不必各自 ``model_dump``，也就不会出现「回放与首次字段不一致」。
     ``tombstone=True`` 用于删除类（`expires_at=NULL` 永不清理），防止「删除后重发同一
     request_id」把已删内容复活。
+
+    Args:
+        request: 当前请求，用于把回执挂到 ``request.state`` 供依赖兜底。
+        reservation: 本次幂等预约；回放请求不重复登记。
+        status_code: 首次响应的状态码，回放时原样发回。
+        body: 已构造好的响应模型。
+        tombstone: 删除类传 `True`，台账永不清理。
+
+    Returns:
+        None: 回执已立即提交。
     """
     if reservation.is_replay:
         return
-    result = {"status_code": int(status_code), "body": body}
+    result = {"status_code": int(status_code), "body": body.model_dump(mode="json")}
     await complete(
         scope=reservation.scope,
         biz_id=reservation.biz_id,

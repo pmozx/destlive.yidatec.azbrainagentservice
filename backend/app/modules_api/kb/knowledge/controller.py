@@ -56,9 +56,8 @@ async def create_knowledge_entry(
     if replayed is not None:
         return replayed
     receipt = await create_entry(payload)
-    # 幂等台账存序列化后的回执：重试回放要与首次响应逐字相同
     await record_receipt(
-        request, reservation, status_code=status.HTTP_201_CREATED, body=receipt.model_dump(mode="json")
+        request, reservation, status_code=status.HTTP_201_CREATED, body=receipt
     )
     return receipt
 
@@ -93,7 +92,7 @@ async def revise_knowledge_entry(
         return replayed
     receipt = await revise_entry(publication_id, payload)
     await record_receipt(
-        request, reservation, status_code=status.HTTP_200_OK, body=receipt.model_dump(mode="json")
+        request, reservation, status_code=status.HTTP_200_OK, body=receipt
     )
     return receipt
 
@@ -118,7 +117,7 @@ async def delete_knowledge_entry(
         request,
         reservation,
         status_code=status.HTTP_200_OK,
-        body=receipt.model_dump(mode="json"),
+        body=receipt,
         tombstone=True,
     )
     return receipt
@@ -160,7 +159,7 @@ async def deactivate_knowledge_entry(
         request,
         reservation,
         status_code=status.HTTP_200_OK,
-        body=receipt.model_dump(mode="json"),
+        body=receipt,
         tombstone=True,
     )
     return receipt
