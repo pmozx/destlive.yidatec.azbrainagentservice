@@ -1,19 +1,15 @@
-"""提示词组装（``kb/chat/prompt.py``）回归：模板结构、证据正文口径、历史预算。
+"""提示词组装（``kb/chat/prompt.py``）回归：证据正文口径与历史预算。
 
-守住四条：
+守住三条：
 
-1. **消息结构不变**：``system(业务提示词 + 格式约束) → 历史 → user(参考资料 + 本轮问题)``，
-   证据与问题仍在同一条 user 消息里、仍在历史之后（模型对最近输入最敏感）；
-2. **给模型的是完整切片正文**，不是引用用的 160 字截断片段——否则 ``KB_CONTEXT_MAX_CHARS``
+1. **给模型的是完整切片正文**，不是引用用的 160 字截断片段——否则 ``KB_CONTEXT_MAX_CHARS``
    永远用不上，模型只能拿半截切片硬答；
-3. **上下文按整条证据截断**：预算装不下的证据整条跳过，不给半条残文；
-4. **历史按「条数 + 字符预算」双重裁剪**：只按条数裁时，一条超长回答就能把本轮证据挤出去。
+2. **上下文按整条证据截断**：预算装不下的证据整条跳过，不给半条残文；
+3. **历史按「条数 + 字符预算」双重裁剪**：只按条数裁时，一条超长回答就能把本轮证据挤出去。
 """
 
-from langchain_core.messages import HumanMessage, SystemMessage
-
 from app.config.setting import settings
-from app.modules.kb.chat.prompt import build_messages, history_turns, recall_block
+from app.modules.kb.chat.prompt import history_turns, recall_block
 from app.modules.kb.chat.schema import ChatEvidence
 
 LONG_BODY = "开通流程第一步：在服务台提交申请。" + "后续步骤见下。" * 40
@@ -35,38 +31,6 @@ def _evidence(index: int, content: str, *, quote: str = "", title: str = "", sco
         title=title,
         score=score,
     )
-
-
-def _messages(evidences: list[ChatEvidence], history: list[tuple[str, str]] | None = None) -> list[object]:
-    return build_messages(
-        prompt_text="你是企业知识库问答助手。",
-        language="中文",
-        evidences=evidences,
-        history=history or [],
-        question="如何申请 VPN？",
-    )
-
-
-def test_messages_keep_system_history_question_order() -> None:
-    """系统提示词含业务约束与格式边界；历史按角色映射为消息类；最后一条是带证据的问题。"""
-    messages = _messages(
-        [_evidence(1, "在服务台提交申请。")],
-        history=[("user", "上一轮问题"), ("assistant", "上一轮回答")],
-    )
-
-    assert [type(item).__name__ for item in messages] == [
-        "SystemMessage",
-        "HumanMessage",
-        "AIMessage",
-        "HumanMessage",
-    ]
-    system, last = messages[0], messages[-1]
-    assert isinstance(system, SystemMessage)
-    assert "你是企业知识库问答助手。" in system.content
-    assert "【回答要求】" in system.content
-    assert "回答使用中文" in system.content, "语言约束必须真的进到系统消息里"
-    assert isinstance(last, HumanMessage)
-    assert last.content.startswith("参考资料：")
 
 
 def test_recall_block_carries_full_chunk_not_truncated_quote() -> None:

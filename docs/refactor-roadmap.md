@@ -28,7 +28,7 @@
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | ✅ **已完成** | `backend/app/modules/kb/parse_job/step.py` |
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | ✅ **已完成** | `backend/app/core/rag/pipeline.py` |
-| AR | 智能体运行时地基：会话持久化 / 模型运行时三段 / 提示词模板 | — | ✅ **已完成** | `.scratch/agent-runtime/spec.md` |
+| AR | 智能体运行时：checkpointer 持久化 + `create_agent` 标准化装配 | — | ✅ **已完成** | `.scratch/agent-runtime/spec.md` |
 
 ---
 
@@ -242,23 +242,33 @@
 
 **行为变化**：无。`#03/#05` 的写入与 `#07` 的检索链路未动；`validate_embedding` 的错误码与文案逐字保留。唯一可见变化是启动不再接受 `VECTOR_ENABLE` / `VECTOR_AUTO_CREATE` 两个 env 键（`extra="forbid"`）。
 
-**遗留**：`loops.py` 的 Selector 循环理由已过期（为已删的 LangGraph `PostgresSaver` 服务），但删除要动 `main.py` 的 loop factory 与 Windows 路径，与本条无关，需单独裁决。
+**遗留（已由 AR 闭环）**：`loops.py` 的 Selector 循环理由当时已过期（为已删的 `PostgresSaver` 服务），删除要动 `main.py` 的 loop factory，故留待单独裁决。AR 接入 psycopg 异步 checkpointer 后，这个理由重新成立——Windows 的 `ProactorEventLoop` 不被 psycopg 异步模式接受，`loops.py` 保留且成为「能否持久化」的代码保证（commit `6bd1362`）。
 
-### AR：智能体运行时地基（会话持久化 / 模型运行时三段 / 提示词模板）
+### AR：智能体运行时（checkpointer 持久化 / 模型运行时 / 提示词模板 / 智能体装配 / 问答切换）
 
-**解决了什么**：多副本部署下会话状态无处可放——Windows 开发机上「没有 checkpoint 表」只是这个问题的投影，不是根因；模型这层的读表 / 构造 / 快照挤在一处，内容解析还有两份实现（推理块会被当成正文拼进答案）；系统级提示词只能写死在代码里，改一句措辞要发版。三张票：`01-checkpointer`、`02-model-runtime`、`03-prompt-templates`。
+**解决了什么**：多副本部署下会话状态无处可放——Windows 开发机上「没有 checkpoint 表」只是这个问题的投影，不是根因；模型这层的读表 / 构造 / 快照挤在一处，内容解析还有两份实现（推理块会被当成正文拼进答案）；系统级提示词只能写死在代码里，改一句措辞要发版；「模型 + 提示词 + 工具」没有配置落点。七张票：`01-checkpointer` / `02-model-runtime` / `03-prompt-templates` / `04-agent-assembly` / `05-generation-seam` / `06-switch-to-agent` / `07-remove-fallback-and-docs`。
 
-**落地物**：
+**落地物**（七笔，commit `6bd1362` / `471bc84` / `beeacd9` / `a730601` / 本笔）：
 
 - `backend/app/core/checkpointer.py` —— `AsyncPostgresSaver` + 独立 `AsyncConnectionPool`（`open=False`，在事件循环里打开，`autocommit` + `prepare_threshold=0` 是官方 `setup()` 的前提）；`setup()` 幂等建四表；四条降级条件各有可见原因；`forget_threads` 只尽力而为
 - `backend/app/core/loops.py` —— 显式事件循环工厂。C10 记录的「过期理由」在这里变回真实约束：psycopg 异步模式拒绝 Windows 的 `ProactorEventLoop`
 - `backend/app/core/agents/{registry,model_builder,model_runtime}.py` —— 读表 / 构造 / 运行时快照三段分居；装配报告一行日志；单行失败只跳过该行；判死只约束业务取用路径
 - `backend/app/core/messages.py` —— 内容解析唯一实现（整条正文 strip、流式增量不 strip、推理增量认 `additional_kwargs` 与 reasoning / thinking 块两种形态、用量求和全空返回 `None`）
 - `backend/app/modules/system/prompt_template/service.py` —— 发布版解析（`active` 里版本最大）+ `{{var}}` 渲染（必填缺失即失败、多余变量告警）+ `load_published`；种子 `backend/sql/sbp_ai_system_prompt_template.json` 只放格式与安全边界
+- `backend/app/core/agents/assembly.py` —— 装配器：配置行 + 模型字典 + 模板目录 → 已编译图 + 装配事实（含指纹）；模型 / 模板 / 工具摘要未变则复用实例；单条失败只进失败清单，整批无可用条目时按「当前没有可用智能体」失败，不新增契约错误码
+- `backend/app/modules/system/agent_config/` —— `sbp_ai_system_agent_config`（调用键 / 模型键 / 模板名 + 钉选版本 / 工具 / 中间件 / 默认 / 启用 / 排序）+ 种子 `backend/sql/sbp_ai_system_agent_config.json`；写接口与页面按 spec 留给下一笔
+- `backend/app/modules/kb/chat/generation.py` + `prompt.py` —— 生成阶段收成一个接缝（`AgentAnswerGenerator` 取已装配图执行）；证据块、「格式与安全边界」、本轮问题各只此一份；thread 由 `thread_id_for_session` 派生，超字符预算开 `:2` / `:3`… 并用裁剪后的业务历史播种（ADR-0007）
 
 **四个决策**：① psycopg 依赖回归（ADR-0005 曾按零消费者删掉），且显式带 `binary` extra——纯 Python 实现要求系统 libpq，Windows 开发机与 bookworm-slim 镜像都没有，缺了连 `import psycopg.pq` 都失败，checkpointer 于是静默降级、目标落空；② 判死只约束 `from_config=True` 的档案，管理侧连通性测试要真的试一次；③ 解析函数住 `app/core/messages.py` 而不是 `core/chat/`——放 chat 包里会成 `clients → chat → judge/rerank → clients` 的环；④ 提示词模板只收格式与安全边界，业务约束由调用方随请求传入。
 
-**遗留**：`ChatStreamChunk.reasoning` 已能产出但暂无生产消费者（前端折叠待接）；三个流式 / 一次性出口的迁移（统一到 `LlmClient` 的标准接口）留给下一笔；`checkpointer_backend()` 目前只有测试与排障脚本消费。
+**后四笔的刻意取舍**：
+
+1. 05 先删掉自研的流式 / 一次性出口，业务改取框架模型实例走 `ainvoke` / `astream`，内容与用量解析只留 `core/messages.py` 一份；这一步不切换行为，只为把「生成」抽成一个可替换协作者。
+2. 06 用一次性开关灰度：两条路径对调用方不可区分，失败口径（503 / 502 / 空内容兜底）逐字不变；thread 派生、预算重开、清空清理都在这一笔落地，并顺手修掉「重开后仍读旧 `_last_answer`」的真 bug。
+3. 07 按 spec 写死的撤除条件（契约脚本全绿 + 一轮复测）删掉开关与直出实现：`KB_ANSWER_AGENT_ENABLE`（含四个 `env/.env.*`）、`DirectAnswerGenerator`、`build_messages` / `_OUTPUT_RULES` / `_TURN_TEMPLATE`、以及直出专属的 `RUN_GENERATE` / `llm_config` —— 生成阶段的 run 由图自己产出。
+4. 语言与格式边界的口径归模板发布版（种子里的 `{{language}}`，默认「中文」），契约 #14 的 `options.language` 只透传；`get_answer_generator()` 保留为测试替换生成侧的唯一接缝。两条都写进 ADR-0007 的 Consequences。
+
+**遗留**：`ChatStreamChunk.reasoning` 已能产出但暂无生产消费者（前端折叠待接）；`checkpointer_backend()` 目前只有测试与排障脚本消费；契约脚本 `backend/tests/contract/run_chat_tests.py` 需打真实服务与库，由人决定执行时机（不进自动化范围）。
 
 ---
 
@@ -304,6 +314,7 @@ C7 / C10 那种**纯删除**不需要完整 grilling（调用面用 grep 加导�
 | 契约出参由响应模型承载 | [`docs/adr/0004`](adr/0004-contract-response-models-as-single-shape-declaration.md) |
 | 向量只落在业务分片表，不保通用向量层 | [`docs/adr/0005`](adr/0005-vector-only-in-chunk-table.md) |
 | `checkpoint*` 四表不带 `sbp_ai_` 前缀 | [`docs/adr/0006`](adr/0006-checkpoint-tables-naming-exception.md) |
+| 业务消息表与 checkpointer 的双真源分工、超预算开新 thread | [`docs/adr/0007`](adr/0007-dual-source-of-truth-and-thread-budget.md) |
 | 查询层那条线的 spec 与 8 张票 | `.scratch/query-layer-typing/`（**未入库**，仅本机；已完成的决策摘要见第三节，不要依赖此目录） |
 | `/v1` 响应形状快照（21 条端点 + 可达模型） | `backend/tests/stages/m1_contract/v1_response_shape.json` |
 | 原始评审报告（10 个候选的完整论证） | `%TEMP%\architecture-review-20261120.html`（**临时文件**，随时可能被清理） |

@@ -16,7 +16,7 @@
 ## Consequences
 
 - **边界**：这四张表只由 `AsyncPostgresSaver.setup()` 建、只由它读写。业务代码不得直接查询或写入它们，也不得把它们当作接口真源——接口侧的真源始终是业务消息表（数据归属口径见 ADR-0001）。
-- 表数量口径要写清：`sbp_ai_` 前缀的 AI 表按各域 `bootstrap.py` 的实际声明计数（本次新增 `sbp_ai_system_prompt_template` 一张），`checkpoint*` 四张**不计入**该口径，单独说明。智能体相关表落地时再计入。
+- 表数量口径要写清：`sbp_ai_` 前缀的 AI 表按各域 `bootstrap.py` 的实际声明计数（本次新增 `sbp_ai_system_agent_config` 一张，全量 **27 张 ORM**），`checkpoint*` 四张**不计入**该口径，单独说明。
 - 引入第二个 PostgreSQL 驱动（psycopg / psycopg-pool），只服务 checkpointer，与业务的 asyncpg 连接池完全分离：DSN 同源但连接池不共用，关停顺序上先收会话侧再释放业务池。
 - 依赖回归：ADR-0005 曾因「零消费者」删掉 psycopg，现在它有了真实消费者，依赖恢复。当时遗留的 Selector 循环问题也随之从「过期理由」变成「真实约束」，由 `app/core/loops.py` 的显式事件循环工厂闭环。
 - 命名一致性靠「边界说明 + 本 ADR」维持，而不是靠前缀。审查新表时，看到 `checkpoint*` 应当立刻想到这份例外，而不是当成漏加前缀。

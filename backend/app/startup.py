@@ -259,9 +259,6 @@ async def _agent_assembly() -> None:
     单条失败只进失败清单并记 error；整批为空时问答链会报「没有可用智能体」——这里不抛错，
     否则一次配置写错会让整个进程起不来。
     """
-    if not settings.KB_ANSWER_AGENT_ENABLE:
-        return
-
     from app.core.agents.assembly import get_agent_runtime
 
     report = await get_agent_runtime().ensure_loaded()

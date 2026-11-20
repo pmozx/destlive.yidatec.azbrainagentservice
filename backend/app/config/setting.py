@@ -331,13 +331,6 @@ class Settings(BaseSettings):
         default=15.0, description="SSE 心跳间隔（秒）：任何阶段空闲超过它发一次 ping 帧，防网关空闲断连"
     )
     KB_FOLLOWUP_COUNT: int = Field(default=3, description="问题拓展条数")
-    KB_ANSWER_AGENT_ENABLE: bool = Field(
-        default=True,
-        description=(
-            "生成阶段是否走已装配的智能体：打开时按配置行取图执行（多轮上下文来自 checkpointer），"
-            "关闭时走直出实现；两条路径对调用方不可区分"
-        ),
-    )
 
     # ---- 重复治理（#16–#19）----
     DUP_MAX_SCOPE_ITEMS: int = Field(

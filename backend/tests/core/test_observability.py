@@ -19,11 +19,10 @@ import pytest
 
 from app.config.setting import settings
 from app.core.observability import (
-    RUN_GENERATE,
+    RUN_RETRIEVE,
     RUN_TURN,
     configure_tracing,
     current_trace_id,
-    llm_config,
     trace_metadata,
     traced,
     user_pseudonym,
@@ -125,31 +124,14 @@ async def test_traced_routes_to_traceable_when_enabled(monkeypatch: pytest.Monke
     async def handler() -> str:
         return "ok"
 
-    @traced(RUN_GENERATE, tags=("kb",))
+    @traced(RUN_RETRIEVE, tags=("kb",))
     async def stream_handler():  # noqa: ANN202 - 被测对象是一个异步生成器
         yield "一"
         yield "二"
 
     assert await handler() == "ok"
     assert [item async for item in stream_handler()] == ["一", "二"]
-    assert seen == [(RUN_TURN, ("kb", "qa")), (RUN_GENERATE, ("kb",))]
-
-
-def test_llm_config_is_empty_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """关闭时返回空字典：调用方直接传给模型，不产生任何 run 语义。"""
-    monkeypatch.setattr(settings, "AI_TRACE_ENABLE", False)
-
-    assert llm_config(RUN_GENERATE, mode="stream") == {}
-
-
-def test_llm_config_keeps_run_name_and_drops_empty_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    """开启时带 ``run_name``；空值不进 metadata（否则 trace 里全是 None 噪声）。"""
-    monkeypatch.setattr(settings, "AI_TRACE_ENABLE", True)
-
-    assert llm_config(RUN_GENERATE, mode="stream", model=None) == {
-        "run_name": RUN_GENERATE,
-        "metadata": {"mode": "stream"},
-    }
+    assert seen == [(RUN_TURN, ("kb", "qa")), (RUN_RETRIEVE, ("kb",))]
 
 
 def test_trace_helpers_are_noops_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:

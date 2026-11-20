@@ -1,15 +1,16 @@
 """生成接缝（``kb/chat/generation.py``）的回归测试。
 
-三组断言：
+五组断言：
 
-1. **直出实现的解析口径**：消息体按序送进模型、正文去首尾空白、思考增量单列不混进正文、
-   用量随末片给出；空回答与上游故障都是可读 502，未配置的 503 不被兜底成 502；
-2. **追踪配置**：每次调用都带上一份 ``config``（关闭追踪时是空 dict 而不是 ``None``），
-   模型 run 才挂得回本轮；
-3. **接缝是真的接缝**：把实现换成假对象后，编排的一次性与流式两条出口都照常跑通——
-   这两条出口共用编排，差别只在「怎么把答案交给调用方」。
+1. **thread 与会话一一对应**：首轮用会话 ID 命名 thread，空线程用业务历史播种
+   （内存版重启后模型仍能接着答，且模型看到的与业务表一致）；
+2. **超预算开新 thread**：线程累积超过 ``KB_HISTORY_MAX_CHARS`` 就换 ``:2``，并把裁剪后的
+   历史作为本轮种子；
+3. **失败口径不变**：没有可用智能体原样 503（不新增契约错误码）、图内异常与空回答都是 502；
+4. **流式解析口径**：正文增量不 strip、思考增量单列、用量随末片给出；
+5. **接缝是真的接缝**：把实现换成假对象后，编排的一次性与流式两条出口都照常跑通。
 
-不连库、不连模型：模型与实现都停在进程外边界。
+不连库、不建真图：替身停在「已装配的图」这一个进程外边界。
 """
 
 from collections.abc import AsyncIterator
@@ -17,21 +18,21 @@ from typing import Any
 
 import pytest
 from fastapi import status
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
+from app.config.setting import settings
 from app.core.agents import PURPOSE_KB_ANSWER, profile_for
 from app.core.exceptions import CustomException
-from app.core.observability import RUN_GENERATE
 from app.modules.kb.chat import generation as generation_module
 from app.modules.kb.chat import service as chat_service
 from app.modules.kb.chat.generation import (
+    AgentAnswerGenerator,
     AnswerChunk,
-    DirectAnswerGenerator,
     GenerationRequest,
 )
 from app.modules.kb.chat.schema import ChatEvidence
 from app.modules.kb.chat.service import KbChatService
-from app.modules.kb.chat_metric.meter import MODE_STREAM, MODE_SYNC, TurnMeter
+from app.modules.kb.chat_metric.meter import MODE_SYNC, TurnMeter
 
 TENANT = "tenant-1"
 USER_ID = 7
@@ -55,147 +56,181 @@ def _evidence() -> ChatEvidence:
     )
 
 
-def _request(*, evidences: tuple[ChatEvidence, ...] = ()) -> GenerationRequest:
+def _request(*, session_id: str = "s-1", max_tokens: int | None = 512) -> GenerationRequest:
     """一轮生成的标准输入（用例只覆盖自己关心的字段）。"""
     return GenerationRequest(
-        session_id="s-1",
+        session_id=session_id,
         question="如何申请 VPN？",
         prompt_text="只依据参考资料回答。",
         language="zh-CN",
-        evidences=evidences,
+        evidences=(_evidence(),),
         history=(("user", "上一轮问题"), ("assistant", "上一轮回答")),
         profile=profile_for(PURPOSE_KB_ANSWER, model="stub-model"),
+        max_tokens=max_tokens,
     )
 
 
-class _StubModel:
-    """桩模型：记录收到的消息与调用参数；一次性返回 ``answer``，流式吐 ``deltas``。"""
+class _State:
+    """``aget_state`` 的返回值：只需要 ``values.messages``。"""
+
+    def __init__(self, messages: list[Any]) -> None:
+        self.values = {"messages": messages}
+
+
+class _FakeGraph:
+    """已装配图的最小替身：按 thread 存消息，记录每次调用的输入与配置。"""
 
     def __init__(
         self,
-        answer: str = "  答案  ",
         *,
+        answer: str = "  答案  ",
         deltas: tuple[str, ...] = (),
         reasoning: tuple[str, ...] = (),
         error: Exception | None = None,
+        threads: dict[str, list[Any]] | None = None,
     ) -> None:
         self.answer = answer
         self.deltas = deltas
         self.reasoning = reasoning
         self.error = error
-        self.seen: list[list[BaseMessage]] = []
-        self.calls: list[dict[str, Any]] = []
+        self.threads = threads or {}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def ainvoke(self, messages: list[BaseMessage], **kwargs: Any) -> AIMessage:
-        self.seen.append(list(messages))
-        self.calls.append(dict(kwargs))
+    async def aget_state(self, config: dict[str, Any]) -> _State:
+        return _State(self.threads.get(config["configurable"]["thread_id"], []))
+
+    async def ainvoke(self, data: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
+        thread_id = (config or {})["configurable"]["thread_id"]
+        self.calls.append((thread_id, data))
         if self.error is not None:
             raise self.error
-        return AIMessage(content=self.answer)
+        stored = self.threads.setdefault(thread_id, [])
+        stored.extend(data["messages"])
+        stored.append(AIMessage(content=self.answer))
+        return {"messages": list(stored)}
 
-    async def astream(self, messages: list[BaseMessage], **kwargs: Any) -> AsyncIterator[AIMessageChunk]:
-        self.seen.append(list(messages))
-        self.calls.append(dict(kwargs))
+    async def astream(
+        self,
+        data: dict[str, Any],
+        config: dict[str, Any] | None = None,
+        *,
+        stream_mode: str = "messages",
+    ) -> AsyncIterator[tuple[Any, dict[str, Any]]]:
+        thread_id = (config or {})["configurable"]["thread_id"]
+        self.calls.append((thread_id, data))
         if self.error is not None:
             raise self.error
+        self.threads.setdefault(thread_id, []).extend(data["messages"])
         for piece in self.reasoning:  # 思考型模型先吐过程，再吐答案
-            yield AIMessageChunk(content="", additional_kwargs={"reasoning_content": piece})
+            yield AIMessageChunk(content="", additional_kwargs={"reasoning_content": piece}), {}
         for delta in self.deltas:
-            yield AIMessageChunk(content=delta)
-        yield AIMessageChunk(content="", usage_metadata={"input_tokens": 11, "output_tokens": 22, "total_tokens": 33})
+            yield AIMessageChunk(content=delta), {}
+        yield AIMessageChunk(content="", usage_metadata={"input_tokens": 11, "output_tokens": 22, "total_tokens": 33}), {}
 
 
-def _stub(monkeypatch: pytest.MonkeyPatch, model: _StubModel) -> _StubModel:
-    """把「按档案取模型」换成桩：接缝的调用与解析照跑，只是不建真客户端。"""
-    monkeypatch.setattr(generation_module, "get_llm_client", lambda: _Client(model))
-    return model
+class _FakeRuntime:
+    """``AgentRuntime`` 的最小调用面：只给 ``agent_for``。"""
+
+    def __init__(self, graph: Any = None, *, error: Exception | None = None) -> None:
+        self.graph = graph
+        self.error = error
+
+    def agent_for(self, key: str | None = None) -> Any:
+        if self.error is not None:
+            raise self.error
+        return self.graph
 
 
-class _Client:
-    """``LlmClient`` 的最小调用面：只给 ``chat_model``。"""
-
-    def __init__(self, model: _StubModel) -> None:
-        self.model = model
-        self.overrides: list[Any] = []
-
-    def chat_model(self, profile: Any, *, overrides: Any = None) -> _StubModel:
-        self.overrides.append(overrides)
-        return self.model
+def _use(monkeypatch: pytest.MonkeyPatch, graph: _FakeGraph | None = None, **kwargs: Any) -> _FakeRuntime:
+    """把「取已装配的智能体」换成替身：本层照跑，只是不碰装配与 checkpointer。"""
+    runtime = _FakeRuntime(graph, **kwargs)
+    monkeypatch.setattr(generation_module, "get_agent_runtime", lambda: runtime)
+    return runtime
 
 
-class _UnconfiguredClient:
-    """部署缺配置的构造层：取模型时直接给 503，调用面不该发生。"""
+async def test_answer_uses_session_thread_and_seeds_empty_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """首轮用会话 ID 命名 thread；空线程用业务历史播种，并把本轮约束与上限写进初始状态。"""
+    graph = _FakeGraph()
+    _use(monkeypatch, graph)
 
-    def chat_model(self, profile: Any, *, overrides: Any = None) -> Any:
-        raise CustomException(msg="缺少 LLM_BASE_URL", status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+    answer = await AgentAnswerGenerator().answer(_request())
 
-
-async def test_answer_sends_messages_in_order_and_strips(monkeypatch: pytest.MonkeyPatch) -> None:
-    """消息体按「system → 历史 → 本轮」送进模型，正文去掉首尾空白。"""
-    model = _stub(monkeypatch, _StubModel())
-
-    answer = await DirectAnswerGenerator().answer(_request(evidences=(_evidence(),)))
-
-    assert answer == "答案", "首尾空白应被清掉"
-    roles = [type(message).__name__ for message in model.seen[0]]
-    assert roles == ["SystemMessage", "HumanMessage", "AIMessage", "HumanMessage"]
-    system = model.seen[0][0]
-    assert isinstance(system, SystemMessage)
-    # 业务约束在前、格式边界在后；证据与问题在同一条 human 里且位于历史之后
-    assert "只依据参考资料回答" in str(system.content)
-    assert "【回答要求】" in str(system.content)
-    assert "[1] 开通流程" in str(model.seen[0][-1].content)
-    assert model.seen[0][-1].content.rstrip().endswith("问题：如何申请 VPN？")
+    assert answer == "答案", "取的是最后一条 AI 消息，且去首尾空白"
+    thread_id, payload = graph.calls[0]
+    assert thread_id == "s-1", "thread_id 由会话 ID 派生"
+    roles = [type(message).__name__ for message in payload["messages"]]
+    assert roles == ["HumanMessage", "AIMessage", "HumanMessage"], "历史播种在前，本轮问题在最后"
+    last = payload["messages"][-1]
+    assert isinstance(last, HumanMessage)
+    assert "[1] 开通流程" in last.content
+    assert last.content.rstrip().endswith("问题：如何申请 VPN？")
+    assert payload["business_prompt"] == "只依据参考资料回答。"
+    assert payload["max_tokens"] == 512, "契约必填的输出上限必须传进图里"
 
 
-async def test_answer_rejects_empty_and_wraps_upstream_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """空回答是 502，上游异常也归一成 502；构造层的 503 不得被兜底成语义不同的错。"""
-    _stub(monkeypatch, _StubModel(answer="   "))
-    with pytest.raises(CustomException) as empty:
-        await DirectAnswerGenerator().answer(_request())
-    assert empty.value.status_code == status.HTTP_502_BAD_GATEWAY
-    assert "空内容" in empty.value.msg
+async def test_existing_thread_does_not_repeat_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """线程里已有上下文时只送本轮问题：历史来自 checkpointer，不再重复注入一遍。"""
+    graph = _FakeGraph(threads={"s-1": [HumanMessage(content="旧问题"), AIMessage(content="旧回答")]})
+    _use(monkeypatch, graph)
 
-    _stub(monkeypatch, _StubModel(error=RuntimeError("connection reset")))
+    await AgentAnswerGenerator().answer(_request())
+
+    _thread_id, payload = graph.calls[0]
+    assert len(payload["messages"]) == 1, "只送本轮 user 消息"
+    assert isinstance(payload["messages"][0], HumanMessage)
+
+
+async def test_over_budget_thread_opens_next_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """线程累积超过历史字符预算：开 ``:2`` 并把裁剪后的历史作为本轮种子。"""
+    monkeypatch.setattr(settings, "KB_HISTORY_MAX_CHARS", 10)
+    graph = _FakeGraph(threads={"s-1": [HumanMessage(content="很长的旧上下文" * 20)]})
+    _use(monkeypatch, graph)
+
+    await AgentAnswerGenerator().answer(_request())
+
+    thread_id, payload = graph.calls[0]
+    assert thread_id == "s-1:2", "超预算就换下一条 thread，而不是让历史挤掉本轮证据"
+    assert [type(message).__name__ for message in payload["messages"]] == [
+        "HumanMessage",
+        "AIMessage",
+        "HumanMessage",
+    ], "新线程从业务历史重新播种"
+
+
+async def test_failures_keep_the_same_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没有可用智能体原样 503；图内异常与空回答都是 502。"""
+    _use(monkeypatch, error=CustomException(msg="当前没有可用智能体", status_code=status.HTTP_503_SERVICE_UNAVAILABLE))
+    with pytest.raises(CustomException) as missing:
+        await AgentAnswerGenerator().answer(_request())
+    assert missing.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+
+    _use(monkeypatch, _FakeGraph(error=RuntimeError("connection reset")))
     with pytest.raises(CustomException) as broken:
-        await DirectAnswerGenerator().answer(_request())
+        await AgentAnswerGenerator().answer(_request())
     assert broken.value.status_code == status.HTTP_502_BAD_GATEWAY
     assert "connection reset" in broken.value.msg
 
-    monkeypatch.setattr(generation_module, "get_llm_client", lambda: _UnconfiguredClient())
-    with pytest.raises(CustomException) as unconfigured_exc:
-        await DirectAnswerGenerator().answer(_request())
-    assert unconfigured_exc.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-    assert "LLM_BASE_URL" in unconfigured_exc.value.msg
+    _use(monkeypatch, _FakeGraph(answer="   "))
+    with pytest.raises(CustomException) as empty:
+        await AgentAnswerGenerator().answer(_request())
+    assert empty.value.status_code == status.HTTP_502_BAD_GATEWAY
+    assert "空内容" in empty.value.msg
 
 
 async def test_stream_keeps_reasoning_apart_and_reports_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     """正文增量不 strip、思考增量单列、用量随末片给出（落库 token 统计依赖它）。"""
-    _stub(monkeypatch, _StubModel(deltas=("你", " 好"), reasoning=("先看资料", "再答")))
+    graph = _FakeGraph(deltas=("你", " 好"), reasoning=("先看资料", "再答"))
+    _use(monkeypatch, graph)
 
-    chunks: list[AnswerChunk] = [chunk async for chunk in DirectAnswerGenerator().stream(_request())]
+    chunks: list[AnswerChunk] = [chunk async for chunk in AgentAnswerGenerator().stream(_request())]
 
     assert [chunk.delta for chunk in chunks if chunk.delta] == ["你", " 好"], "增量不 strip，归一留给拼接后"
     assert "".join(chunk.reasoning for chunk in chunks) == "先看资料再答", "推理属于过程，不能混进正文"
     assert (chunks[-1].tokens_in, chunks[-1].tokens_out) == (11, 22)
-
-
-async def test_model_calls_carry_trace_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """两条调用都带 ``config``：模型 run 挂回本轮、节点名固定，并且不传 ``None``。
-
-    追踪关掉时 ``llm_config`` 给的是空 dict；关掉与打开两种情况下都必须是一个 dict——
-    传 ``None`` 会让模型 run 在 trace 里变成孤立根节点。
-    """
-    model = _stub(monkeypatch, _StubModel(deltas=("好",)))
-
-    await DirectAnswerGenerator().answer(_request(evidences=(_evidence(),)))
-    _ = [chunk async for chunk in DirectAnswerGenerator().stream(_request(evidences=(_evidence(),)))]
-
-    configs = [call["config"] for call in model.calls]
-    assert all(isinstance(config, dict) for config in configs), "不能给 None"
-    assert [config.get("run_name") for config in configs] == [RUN_GENERATE, RUN_GENERATE]
-    assert [config.get("metadata", {}).get("mode") for config in configs] == [MODE_SYNC, MODE_STREAM]
-    assert all(config.get("metadata", {}).get("evidence_count") == 1 for config in configs)
+    thread_id, _payload = graph.calls[0]
+    assert thread_id == "s-1"
 
 
 class _EchoGenerator:

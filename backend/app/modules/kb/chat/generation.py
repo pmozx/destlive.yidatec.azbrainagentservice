@@ -4,16 +4,13 @@
 上限），输出要么是收齐的整段答案，要么是「正文 + 思考过程 + 用量」的增量流。**不含检索、
 落库、审计**：回答怎么清洗、空回答怎么兜底、用量怎么记、迟到怎么丢，全部留在编排层。
 
-两个实现，由 ``KB_ANSWER_AGENT_ENABLE`` 二选一（对调用方不可区分）：
+实现只有一个：:class:`AgentAnswerGenerator` —— 生成交给已装配的图，多轮上下文来自
+checkpointer；线程累积超过历史字符预算时开新 thread，并用裁剪后的业务历史做本轮种子。
+灰度期的直出实现已按 spec 的撤除条件（契约脚本 + 一轮复测）删除，仓库里不再有第二条路径。
 
-- :class:`AgentAnswerGenerator`（默认）：交给已装配的图，多轮上下文来自 checkpointer；
-  线程累积超过历史字符预算时开新 thread，并用裁剪后的业务历史做本轮种子。
-- :class:`DirectAnswerGenerator`（回退）：一次模型调用，历史由 ``build_messages`` 拼进
-  消息体。保留它只为灰度回退，撤除条件见 spec（契约脚本全绿 + 一轮复测）。
+三条约束：
 
-两条实现守同一批约束：
-
-1. 消息正文只由 :mod:`prompt` 拼（证据块 + 本轮问题同一个函数），本层不重排、不裁剪；
+1. 本轮消息只由 :mod:`prompt` 拼（证据块 + 本轮问题同一个函数），本层不重排、不裁剪；
 2. 一次性出口**不带用量**：非流式的指标口径就是「不返回用量、记 0」
    （见 ``tests/modules/kb/test_chat_metric.py``），带一个没人消费的字段只会误导；
 3. 调用失败的报错口径沿用 :mod:`app.core.clients.llm`（上游故障 502 / 空回答 502），
@@ -24,7 +21,6 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 
@@ -32,14 +28,11 @@ from app.config.setting import settings
 from app.core.agents import ModelProfile
 from app.core.agents.assembly import AgentGraph, get_agent_runtime
 from app.core.checkpointer import MAX_THREAD_EPOCHS, thread_id_for_session
-from app.core.clients import get_llm_client
 from app.core.clients.llm import empty_answer, model_failure
 from app.core.exceptions import CustomException
 from app.core.messages import content_delta, content_text, reasoning_delta
-from app.core.observability import RUN_GENERATE, llm_config
 
-from ..chat_metric.meter import MODE_STREAM, MODE_SYNC
-from .prompt import build_messages, history_messages, history_turns, turn_text
+from .prompt import history_messages, history_turns, turn_text
 from .schema import ChatEvidence
 
 
@@ -48,8 +41,9 @@ class GenerationRequest:
     """一轮生成的输入：素材给全，实现自己决定怎么拼消息、怎么调模型。
 
     ``history`` 是**已合规落库**的最近若干轮（``(role, content)``，正序）；``evidences``
-    的编号在编排层已定死，实现只按序放进上下文，不重排。``session_id`` 只给需要跨轮记忆的
-    实现用（智能体据此派生 thread），直出实现不读它。
+    的编号在编排层已定死，实现只按序放进上下文，不重排。``session_id`` 用来派生 thread。
+    ``language`` 只作契约透传：语言约束已落在提示词模板的 ``{{language}}`` 变量里，本层不再
+    拼进消息（模板的发布版才是口径，见 ADR-0007 的 Consequences）。
     """
 
     session_id: str
@@ -103,27 +97,6 @@ class AnswerGenerator(Protocol):
         Returns:
             AsyncIterator[AnswerChunk]: 增量分片流。
         """
-
-
-def _messages(request: GenerationRequest) -> list[BaseMessage]:
-    """按本轮素材拼消息体（``system(业务约束 + 格式边界) → 历史 → user(证据 + 问题)``）。"""
-    return build_messages(
-        prompt_text=request.prompt_text,
-        language=request.language,
-        evidences=request.evidences,
-        history=history_turns(request.history),
-        question=request.question,
-    )
-
-
-def _overrides(max_tokens: int | None) -> dict[str, Any] | None:
-    """请求级 ``max_tokens`` 是三级覆盖的最后一层（配置表默认 < 用途场景 < 本次调用）。"""
-    return {"max_tokens": max_tokens} if max_tokens else None
-
-
-def _config(request: GenerationRequest, mode: str) -> RunnableConfig:
-    """模型调用的追踪配置：让模型 run 挂回本轮（关闭追踪时是空 dict，不是 None）。"""
-    return llm_config(RUN_GENERATE, mode=mode, evidence_count=len(request.evidences))
 
 
 class AgentAnswerGenerator:
@@ -246,78 +219,19 @@ class AgentAnswerGenerator:
         return thread_id_for_session(session_id, MAX_THREAD_EPOCHS), []
 
 
-class DirectAnswerGenerator:
-    """直出实现：一次模型调用拿答案（不建图、不带记忆，历史由消息体承载）。"""
-
-    async def answer(self, request: GenerationRequest) -> str:
-        """一次性生成：收齐正文，空回答按 502 抛。
-
-        Args:
-            request: 本轮素材。
-
-        Returns:
-            str: 已去首尾空白的答案正文。
-
-        Raises:
-            CustomException: 上游故障（502）或空回答（502）；构造层给出的 503 原样上抛。
-        """
-        model = self._model(request)
-        try:
-            message = await model.ainvoke(_messages(request), config=_config(request, MODE_SYNC))
-        except CustomException:
-            raise  # 未配置 / 构造期判定不可用：本层可读异常原样上抛，别被包成 502
-        except Exception as exc:  # noqa: BLE001 上游异常统一成可读的 502
-            raise model_failure(exc) from exc
-        answer = content_text(message.content)
-        if not answer:
-            raise empty_answer()
-        return answer
-
-    async def stream(self, request: GenerationRequest) -> AsyncIterator[AnswerChunk]:
-        """流式生成：逐片解析正文 / 思考 / 用量。
-
-        Args:
-            request: 本轮素材。
-
-        Yields:
-            AnswerChunk: 每一片的增量（正文未 strip，归一交给拼接完成后做一次）。
-
-        Raises:
-            CustomException: 上游故障（502）；构造层给出的 503 原样上抛。
-        """
-        model = self._model(request)
-        try:
-            stream = model.astream(_messages(request), config=_config(request, MODE_STREAM))
-            async for chunk in stream:
-                usage = getattr(chunk, "usage_metadata", None) or {}
-                yield AnswerChunk(
-                    delta=content_delta(chunk.content),
-                    reasoning=reasoning_delta(chunk),
-                    tokens_in=int(usage.get("input_tokens") or 0),
-                    tokens_out=int(usage.get("output_tokens") or 0),
-                )
-        except CustomException:
-            raise
-        except Exception as exc:  # noqa: BLE001 流式故障统一成可读的 502
-            raise model_failure(exc) from exc
-
-    @staticmethod
-    def _model(request: GenerationRequest) -> BaseChatModel:
-        """按档案取模型实例（连接参数与默认参数都在档案里）。"""
-        return get_llm_client().chat_model(request.profile, overrides=_overrides(request.max_tokens))
-
-
-_direct = DirectAnswerGenerator()
-_agent = AgentAnswerGenerator()
+_generator = AgentAnswerGenerator()
 
 
 def get_answer_generator() -> AnswerGenerator:
-    """当前生效的生成实现：开关一改就切，两个实例都是进程级单例。
+    """当前生效的生成实现（进程级单例）。
 
-    每次调用都重新读开关（而不是在导入期定下），这样环境变量/配置改完不需要重启进程；
-    两条路径的接缝形状一致，编排层不需要知道自己在走哪一个。
+    只剩一个实现时这层函数仍然保留：它是测试替换生成侧的唯一接缝——编排层的用例
+    用一个假实现验证「一次性与流式两条出口都只依赖接缝」，不必碰图与 checkpointer。
+
+    Returns:
+        AnswerGenerator: 进程内唯一的生成实现。
     """
-    return _agent if settings.KB_ANSWER_AGENT_ENABLE else _direct
+    return _generator
 
 
 def _thread_config(thread_id: str) -> RunnableConfig:
@@ -359,7 +273,6 @@ __all__ = [
     "AgentAnswerGenerator",
     "AnswerChunk",
     "AnswerGenerator",
-    "DirectAnswerGenerator",
     "GenerationRequest",
     "get_answer_generator",
 ]

@@ -29,10 +29,9 @@ from app.core.logger import logger
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-#: run 名：LangSmith 里按它筛选整轮问答 / 检索 / 生成（决策档换 agent 图时节点沿用同名）
+#: run 名：LangSmith 里按它筛选整轮问答 / 检索（生成阶段的 run 由 agent 图自己产出）
 RUN_TURN = "kb.qa.turn"
 RUN_RETRIEVE = "kb.qa.retrieve"
-RUN_GENERATE = "kb.qa.generate"
 
 #: 已包装过的函数缓存：``traceable`` 的包装对象按函数复用，避免每次调用重建
 _TRACED: dict[tuple[Callable[..., Any], str], Callable[..., Any]] = {}
@@ -148,13 +147,6 @@ def current_trace_id() -> str | None:
 
     run_tree = get_current_run_tree()
     return None if run_tree is None else str(run_tree.trace_id)
-
-
-def llm_config(name: str, **metadata: Any) -> dict[str, Any]:
-    """模型调用的 ``RunnableConfig``：让模型 run 挂在当前链路上并带节点名（关闭时为空）。"""
-    if not tracing_enabled():
-        return {}
-    return {"run_name": name, "metadata": {key: value for key, value in metadata.items() if value is not None}}
 
 
 def user_pseudonym(user_id: int | str) -> str:
