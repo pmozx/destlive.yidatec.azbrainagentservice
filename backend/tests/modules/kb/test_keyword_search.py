@@ -9,7 +9,7 @@
 6. 参数非法 → 400 ``INVALID_REQUEST``；``mode=natural_language`` 的语义检索见
    ``test_natural_language_search.py``（本文件只管关键词通道）。
 
-数据装置在 ``search_support.py``（直接落到三张表 + GSI 授权链上，而不走 #03 写入链路）：
+数据装置在 ``search_support.py``（直接落到 AI 侧三张表和 GSI 侧三张授权链表上，而不走 #03 写入链路）：
 本模块要验的是「检索看到什么」，每个过滤条件都必须能被单独摆出来；
 写入链路的正确性由 ``test_entry_write.py`` 负责。
 """

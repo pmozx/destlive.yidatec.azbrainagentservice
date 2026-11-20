@@ -1,26 +1,41 @@
-"""事件循环工厂：交给 uvicorn 的 ``loop`` 参数，替代已弃用的 ``asyncio.set_event_loop_policy``。
+"""事件循环工厂：把「能否持久化会话」从启动参数的副作用变成代码保证。
 
-背景：psycopg v3 的异步模式不能在 Windows 默认的 ProactorEventLoop 上运行
-（"Psycopg cannot use the 'ProactorEventLoop' to run in async mode"），必须换 Selector。
-旧写法是在建循环之前设全局策略
-（``asyncio.set_event_loop_policy(WindowsSelectorEventLoopPolicy())``），但该 API 自
-Python 3.14 起弃用、3.16 移除；uvicorn 0.36 起把循环创建收敛为 ``loop`` 工厂
-（``Config.get_loop_factory`` → ``asyncio.run(..., loop_factory=...)``），
-因此这里直接提供工厂函数，不碰任何策略接口，也不依赖进程级全局状态。
+背景两条：
 
-用法：``uvicorn.run(..., loop="app.core.loops:loop_factory")``（Windows 下由 ``main.py`` 自动带上）。
+1. psycopg 的**异步**模式在 Windows 上拒绝默认的 ``ProactorEventLoop``（建连即报
+   「Psycopg cannot use the 'ProactorEventLoop'」），而 uvicorn 在 win32 上默认就选它；
+2. uvicorn 0.36 起不再读全局 policy（``asyncio.set_event_loop_policy()`` 已无效），
+   改为在 ``Config`` 里注入 loop factory（``--loop 模块:工厂``）。
+
+所以这里提供一个显式工厂：Windows 取 Selector，其它平台优先 uvloop。启动入口把 ``loop``
+指向它即可，不依赖 ``--reload`` / 多 worker 这类「顺带选了另一个循环」的副作用。
+
+走 CLI（``uvicorn app:create_app``）时不会自动带上本工厂，需要显式
+``--loop app.core.loops:asyncio_loop_factory``；漏了也不会静默：checkpointer 会降级为
+内存版并在启动日志里打一条 error。
 """
 
 import asyncio
 import sys
 
 
-def loop_factory() -> asyncio.AbstractEventLoop:
-    """Windows 返回 Selector 循环，其余平台返回默认循环。
+def asyncio_loop_factory(*, use_subprocess: bool = False) -> asyncio.AbstractEventLoop:
+    """构造 uvicorn 使用的事件循环：Windows 取 Selector，其它平台优先 uvloop。
 
-    非 Windows 只是「给个能用的循环」兜底：那里的 ``loop=auto`` 会优先选 uvloop，
-    不需要专门指定本工厂，``main.py`` 也只在 Windows 才传它。
+    Args:
+        use_subprocess: uvicorn 在 reload / 多 worker 时为 True。本工厂对所有启动方式给出
+            同一个选择，该参数只为对齐 uvicorn 的调用签名。
+
+    Returns:
+        asyncio.AbstractEventLoop: 尚未运行的新事件循环，由 uvicorn 负责驱动。
     """
     if sys.platform == "win32":
         return asyncio.SelectorEventLoop()
-    return asyncio.new_event_loop()
+    try:
+        import uvloop
+    except ImportError:  # 没装 uvloop 的部署（如精简镜像）回落到标准库实现
+        return asyncio.new_event_loop()
+    return uvloop.new_event_loop()
+
+
+__all__ = ["asyncio_loop_factory"]

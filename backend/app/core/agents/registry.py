@@ -10,11 +10,12 @@
 :meth:`ModelConfigRegistry.find` 只认对话行——把一行 embedding 当成对话默认模型，问答会在
 第一个请求时变成「模型不存在」。
 
-可用性优先的三条回落（顺序固定）：
+可用性优先的四条回落（顺序固定）：
 
-1. 配置表可用且命中 ``model_config_key`` → 用行里的连接方式与默认参数；
-2. 未命中 → 把槽位值当**模型名**直传（兼容建表之前的 env 配置），并告警留痕；
-3. 配置表不可用（库连不上 / 表还没建） → 沿用上一次快照，没有快照就走纯 env 档案。
+1. 槽位全空（env 没配、调用方也没指定） → 用表里 ``is_default`` 的对话行；
+2. 配置表可用且命中 ``model_config_key`` → 用行里的连接方式与默认参数；
+3. 未命中 → 把槽位值当**模型名**直传（兼容建表之前的 env 配置），并告警留痕；
+4. 配置表不可用（库连不上 / 表还没建） → 沿用上一次快照，没有快照就走纯 env 档案。
 
 即：**配置表是集中管理与加速，不是问答链路的硬依赖**——它挂了不该让用户看不到答案。
 """
@@ -171,15 +172,16 @@ def invalidate_model_config_cache() -> None:
 async def load_profile(purpose: str, *, key: str | None = None) -> ModelProfile:
     """解析用途档案：显式 ``key`` > env 槽位；配置表命中则带上连接方式与默认参数。
 
-    ``key`` 来自调用入参（如 GSI 的 ``model_key``），指配置表的模型标识；槽位为空且未显式
-    指定时退回表里 ``is_default`` 的行，这就是「表里配好、env 不用改」的上线路径。
+    ``key`` 来自调用入参（如 GSI 的 ``model_key``），指配置表的模型标识；槽位**全空**且未显式
+    指定时才退回表里 ``is_default`` 的行，这就是「表里配好、env 不用改」的上线路径。槽位非空
+    却查不到同名行属于回落 2（按模型名直传）：env 写了什么就用什么，不能被默认行悄悄换掉。
     """
     slot = (key or "").strip() or purpose_slot(purpose)
     registry = get_model_config_registry()
     row: ModelConfigRow | None = None
     if settings.LLM_CONFIG_ENABLE:
         await registry.ensure_loaded()
-        row = registry.find(slot) or (registry.default() if not key else None)
+        row = registry.find(slot) or (registry.default() if not slot.strip() else None)
 
     if row is None:
         if slot and settings.LLM_CONFIG_ENABLE and registry.filled:

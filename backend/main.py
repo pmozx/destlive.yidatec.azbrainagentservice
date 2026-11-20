@@ -1,30 +1,18 @@
-import sys
-
 import uvicorn
 
 from app.config.setting import settings
 
-
-def _loop_option() -> str:
-    """给 uvicorn 的 ``loop`` 参数选值（字符串，按 ``模块:属性`` 导入工厂）。
-
-    psycopg v3 的异步模式不支持 Windows 默认的 ProactorEventLoop
-    （"Psycopg cannot use the 'ProactorEventLoop' to run in async mode"），需要 Selector 循环；
-    uvicorn 0.36 起把循环创建收敛成工厂参数（``Config.get_loop_factory``），所以这里直接指定
-    ``app.core.loops:loop_factory``，不再使用自 3.14 弃用、3.16 移除的
-    ``asyncio.set_event_loop_policy``。其它平台沿用 uvicorn 的 ``auto``（有 uvloop 就用 uvloop）。
-    """
-    return "app.core.loops:loop_factory" if sys.platform == "win32" else "auto"
-
-
 if __name__ == "__main__":
     """
     项目启动命令（工作目录为后端根目录 backend/）：
-     - 方式一：直接运行 main 文件：python main.py（Windows 下自带 Selector 循环）
+     - 方式一：直接运行 main 文件：python main.py
      - 方式二：使用 uvicorn 启动：uvicorn app:create_app --host <HOST> --port <PORT> --reload
-       端口取 env/.env.<环境> 的 PORT（dev=8002、prod=8000），不要在本文件写死；
-       Windows 下需显式带上 --loop app.core.loops:loop_factory，否则默认 Proactor 会让
-       psycopg 异步模式不可用（见 app/core/loops.py）
+       端口取 env/.env.<环境> 的 PORT（dev=8002、prod=8000），不要在本文件写死
+
+    事件循环用 uvicorn 的默认 ``auto``：Linux 有 uvloop 就用 uvloop，Windows 用平台默认的
+    ProactorEventLoop。原本这里为 psycopg 的异步模式强制过 Selector 循环，psycopg 随通用向量层
+    删除后（ADR-0005）该约束消失——主驱动 asyncpg 在 Proactor 上可用。依赖里仍有 aiomysql，
+    它需要 Selector，因此 **Windows 本地按 PostgreSQL 开发**；MySQL 只在 Linux/Docker 部署使用。
     """
     uvicorn.run(
         "app:create_app",
@@ -32,6 +20,5 @@ if __name__ == "__main__":
         port=settings.PORT,
         # reload=settings.RELOAD,
         factory=True,
-        loop=_loop_option(),
         # log_config=None,
     )

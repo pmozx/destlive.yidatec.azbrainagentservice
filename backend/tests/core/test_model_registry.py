@@ -186,6 +186,20 @@ async def test_unmatched_slot_is_passed_as_model_name(monkeypatch: pytest.Monkey
     assert any("按模型名直传" in text for text in recorder.warnings)
 
 
+async def test_unmatched_slot_beats_the_default_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未命中的槽位不能被 ``is_default`` 那行接走：表里有默认行时也一样。
+
+    漏了这一条会让 env 的模型覆盖静默失效——页面把默认行从 A 改成 B 的当天，某个用途
+    本来靠 env 钉在 C 上，却在没人改代码的情况下跟着跑了 B。
+    """
+    _install(monkeypatch, [_row(model_config_key="fast", is_default=True)])
+    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "legacy-model")
+
+    profile = await load_profile(PURPOSE_KB_ANSWER)
+
+    assert (profile.key, profile.model) == ("legacy-model", "legacy-model")
+
+
 async def test_explicit_key_is_not_overridden_by_default_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """显式指定了标识就必须用它：调用方要的模型不能被 ``is_default`` 那行悄悄换掉。"""
     _install(monkeypatch, [_row(model_config_key="fast", is_default=True)])
