@@ -1,0 +1,1163 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/faq/detail/{id}",
+    "summary": "02-查询FAQ主记录详情",
+    "tags": [
+      "209-FAQ主记录"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=string,minLength=1,maxLength=64",
+        "FAQ 主键"
+      ]
+    ],
+    "response": "ResponseSchema_SbpFaqOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/faq/list",
+    "summary": "01-分页查询FAQ主记录",
+    "tags": [
+      "209-FAQ主记录"
+    ],
+    "params": [
+      [
+        "faq_no",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "FAQ 编号（精确）"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "业务状态"
+      ],
+      [
+        "deleted",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "逻辑删除：0否 1是"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpFaqOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/faq/publication/list",
+    "summary": "01-分页查询FAQ发布生效关系（含生效规则解析）",
+    "tags": [
+      "210-FAQ发布生效关系"
+    ],
+    "params": [
+      [
+        "faq_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "FAQ 主键（精确）"
+      ],
+      [
+        "team",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队编码（精确）"
+      ],
+      [
+        "record_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "审批快照主键（精确）"
+      ],
+      [
+        "index_status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "索引同步状态"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpFaqPublicationOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/faq/record/detail/{id}",
+    "summary": "02-查询FAQ审批快照详情",
+    "tags": [
+      "211-FAQ生效快照"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=string,minLength=1,maxLength=64",
+        "快照主键"
+      ]
+    ],
+    "response": "ResponseSchema_SbpFaqRecordDetailOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/faq/record/list",
+    "summary": "01-分页查询FAQ审批快照",
+    "tags": [
+      "211-FAQ生效快照"
+    ],
+    "params": [
+      [
+        "faq_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "FAQ 主键（精确）"
+      ],
+      [
+        "stage",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "阶段（精确）"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "状态（精确）"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpFaqRecordOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/km/doc-publication/list",
+    "summary": "01-分页查询GSI文档生效关系",
+    "tags": [
+      "207-GSI文档生效关系"
+    ],
+    "params": [
+      [
+        "doc_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "知识主键"
+      ],
+      [
+        "team",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "获授权受众团队"
+      ],
+      [
+        "record_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "生效快照主键"
+      ],
+      [
+        "index_status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "索引同步状态"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpKmDocPublicationOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/km/doc-publication/page-with-team",
+    "summary": "02-分页查询生效关系（含团队编码与名称）",
+    "tags": [
+      "207-GSI文档生效关系"
+    ],
+    "params": [
+      [
+        "doc_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "知识主键（精确）"
+      ],
+      [
+        "team",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队编码（精确）"
+      ],
+      [
+        "record_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "生效快照主键（精确）"
+      ],
+      [
+        "index_status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "索引同步状态"
+      ],
+      [
+        "team_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队名称（模糊）"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpKmDocPublicationWithTeamOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/km/doc-record/detail/{id}",
+    "summary": "02-查询GSI知识生效快照详情",
+    "tags": [
+      "208-GSI知识生效快照"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=string,minLength=1,maxLength=64",
+        "快照主键"
+      ]
+    ],
+    "response": "ResponseSchema_SbpKmDocRecordDetailOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/km/doc-record/list",
+    "summary": "01-分页查询GSI知识生效快照",
+    "tags": [
+      "208-GSI知识生效快照"
+    ],
+    "params": [
+      [
+        "doc_id",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "知识主键"
+      ],
+      [
+        "stage",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "记录阶段"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "状态"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpKmDocRecordOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/km/doc/detail/{id}",
+    "summary": "02-查询GSI知识文档详情",
+    "tags": [
+      "206-GSI知识文档"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=string,minLength=1,maxLength=64",
+        "知识主键"
+      ]
+    ],
+    "response": "ResponseSchema_SbpKmDocOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/km/doc/list",
+    "summary": "01-分页查询GSI知识文档",
+    "tags": [
+      "206-GSI知识文档"
+    ],
+    "params": [
+      [
+        "title",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "知识标题"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "业务状态"
+      ],
+      [
+        "doc_type",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "知识类型"
+      ],
+      [
+        "domain",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "业务域/分类"
+      ],
+      [
+        "team",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "归属业务团队"
+      ],
+      [
+        "knowledge_no",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "知识编号"
+      ],
+      [
+        "deleted",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "逻辑删除：0否 1是"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpKmDocOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/audience-team-member/list",
+    "summary": "01-分页查询GSI受众团队成员",
+    "tags": [
+      "204-GSI受众团队成员"
+    ],
+    "params": [
+      [
+        "team_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "受众团队ID"
+      ],
+      [
+        "user_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "用户ID"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysAudienceTeamMemberOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/audience-team-member/page-with-team",
+    "summary": "03-分页查询受众团队成员（含团队标识）",
+    "tags": [
+      "204-GSI受众团队成员"
+    ],
+    "params": [
+      [
+        "team_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "受众团队ID"
+      ],
+      [
+        "user_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "用户ID"
+      ],
+      [
+        "username",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "登录账号（模糊）"
+      ],
+      [
+        "cn_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "中文名（模糊）"
+      ],
+      [
+        "group_code",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队编码（精确）"
+      ],
+      [
+        "group_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队名称（模糊）"
+      ],
+      [
+        "audience_team",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "受众团队兼容标识（精确）"
+      ],
+      [
+        "team_status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队状态：1启用 0停用"
+      ],
+      [
+        "user_status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "用户在职状态：1在职 0离职"
+      ],
+      [
+        "valid_only",
+        "query",
+        false,
+        "type=boolean",
+        "仅看有效团队（status=1 且 deleted=0）"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysAudienceTeamMemberWithTeamOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/audience-team-member/user-teams",
+    "summary": "04-按用户反查受众团队标识",
+    "tags": [
+      "204-GSI受众团队成员"
+    ],
+    "params": [
+      [
+        "user_id",
+        "query",
+        true,
+        "type=integer,minimum=1",
+        "用户ID（契约签名 user_id）"
+      ]
+    ],
+    "response": "ResponseSchema_SbpUserTeamsOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/audience-team/detail/{id}",
+    "summary": "02-查询GSI受众团队详情",
+    "tags": [
+      "203-GSI受众团队"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=integer,minimum=1",
+        "受众团队ID"
+      ]
+    ],
+    "response": "ResponseSchema_SbpSysAudienceTeamOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/audience-team/list",
+    "summary": "01-分页查询GSI受众团队",
+    "tags": [
+      "203-GSI受众团队"
+    ],
+    "params": [
+      [
+        "group_code",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队编码"
+      ],
+      [
+        "group_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "团队名称"
+      ],
+      [
+        "audience_team",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "受众团队标识"
+      ],
+      [
+        "leader_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "负责人姓名"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "状态：1启用 0停用"
+      ],
+      [
+        "deleted",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "逻辑删除：0否 1是"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysAudienceTeamOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/org-member/list",
+    "summary": "01-分页查询GSI组织成员",
+    "tags": [
+      "202-GSI组织成员"
+    ],
+    "params": [
+      [
+        "org_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "组织ID"
+      ],
+      [
+        "user_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "用户ID"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysOrgMemberOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/org-member/page-with-org",
+    "summary": "03-分页查询组织成员（含组织上下文）",
+    "tags": [
+      "202-GSI组织成员"
+    ],
+    "params": [
+      [
+        "org_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "组织ID"
+      ],
+      [
+        "include_sub",
+        "query",
+        false,
+        "type=boolean",
+        "org_id 是否包含所有下级组织"
+      ],
+      [
+        "user_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "用户ID"
+      ],
+      [
+        "username",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "登录账号（模糊）"
+      ],
+      [
+        "cn_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "中文名（模糊）"
+      ],
+      [
+        "org_category",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "组织分类：admin/business"
+      ],
+      [
+        "org_type",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "节点类型"
+      ],
+      [
+        "user_status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "用户在职状态：1在职 0离职"
+      ],
+      [
+        "valid_only",
+        "query",
+        false,
+        "type=boolean",
+        "仅看有效组织（status=1 且 deleted=0）"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysOrgMemberWithOrgOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/org-member/user-orgs",
+    "summary": "04-按用户反查组织归属",
+    "tags": [
+      "202-GSI组织成员"
+    ],
+    "params": [
+      [
+        "user_id",
+        "query",
+        true,
+        "type=integer,minimum=1",
+        "用户ID"
+      ]
+    ],
+    "response": "ResponseSchema_SbpUserOrgsOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/org/detail/{id}",
+    "summary": "02-查询GSI组织架构详情",
+    "tags": [
+      "201-GSI组织架构"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=integer,minimum=1",
+        "组织ID"
+      ]
+    ],
+    "response": "ResponseSchema_SbpSysOrgOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/org/list",
+    "summary": "01-分页查询GSI组织架构",
+    "tags": [
+      "201-GSI组织架构"
+    ],
+    "params": [
+      [
+        "parent_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "上级组织ID"
+      ],
+      [
+        "name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "组织名称"
+      ],
+      [
+        "code",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "组织编码"
+      ],
+      [
+        "type",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "节点类型"
+      ],
+      [
+        "category",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "组织分类"
+      ],
+      [
+        "source_org_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "行政组织ID"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "状态：1启用 0停用"
+      ],
+      [
+        "deleted",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "逻辑删除：0否 1是"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysOrgOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/org/tree",
+    "summary": "03-查询GSI组织树",
+    "tags": [
+      "201-GSI组织架构"
+    ],
+    "params": [
+      [
+        "category",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "组织分类：admin行政 / business业务，留空返回全部"
+      ],
+      [
+        "include_deleted",
+        "query",
+        false,
+        "type=boolean",
+        "包含已逻辑删除节点"
+      ],
+      [
+        "include_disabled",
+        "query",
+        false,
+        "type=boolean",
+        "包含停用节点"
+      ]
+    ],
+    "response": "ResponseSchema_list_SbpSysOrgTreeNodeSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/rank/detail/{id}",
+    "summary": "02-查询GSI职级详情",
+    "tags": [
+      "212-GSI职级"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=integer,minimum=1",
+        "职级ID"
+      ]
+    ],
+    "response": "ResponseSchema_SbpSysRankOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/rank/list",
+    "summary": "01-分页查询GSI职级",
+    "tags": [
+      "212-GSI职级"
+    ],
+    "params": [
+      [
+        "rank_code",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "职级编码"
+      ],
+      [
+        "rank_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "职级名称"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "状态：1启用 0停用"
+      ],
+      [
+        "deleted",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "逻辑删除：0否 1是"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysRankOutSchema__"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/user/detail/{id}",
+    "summary": "02-查询GSI用户档案详情",
+    "tags": [
+      "205-GSI用户档案"
+    ],
+    "params": [
+      [
+        "id",
+        "path",
+        true,
+        "type=integer,minimum=1",
+        "用户ID"
+      ]
+    ],
+    "response": "ResponseSchema_SbpSysUserOutSchema_"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/gsi/sys/user/list",
+    "summary": "01-分页查询GSI用户档案",
+    "tags": [
+      "205-GSI用户档案"
+    ],
+    "params": [
+      [
+        "id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "用户ID"
+      ],
+      [
+        "username",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "登录账号（模糊）"
+      ],
+      [
+        "cn_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "中文名（模糊）"
+      ],
+      [
+        "en_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "英文名（模糊）"
+      ],
+      [
+        "rank_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "职级ID"
+      ],
+      [
+        "position_name",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "职位名称（模糊）"
+      ],
+      [
+        "status",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "在职状态：1在职 0离职"
+      ],
+      [
+        "allow_login",
+        "query",
+        false,
+        "anyOf=type=string|type=null",
+        "是否允许登录"
+      ],
+      [
+        "deleted",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "逻辑删除：0否 1是"
+      ],
+      [
+        "org_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "按组织过滤：只返回在该组织（或其子树）有归属的用户"
+      ],
+      [
+        "include_sub",
+        "query",
+        false,
+        "type=boolean",
+        "org_id 过滤是否包含所有下级组织"
+      ],
+      [
+        "team_id",
+        "query",
+        false,
+        "anyOf=type=integer|type=null",
+        "按受众团队过滤：只返回该团队的成员"
+      ],
+      [
+        "page_no",
+        "query",
+        false,
+        "type=integer,minimum=1",
+        ""
+      ],
+      [
+        "page_size",
+        "query",
+        false,
+        "type=integer,minimum=1,maximum=100",
+        ""
+      ]
+    ],
+    "response": "ResponseSchema_PageResultSchema_SbpSysUserOutSchema__"
+  }
+]
