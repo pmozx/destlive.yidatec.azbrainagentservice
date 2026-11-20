@@ -143,3 +143,26 @@ async def test_time_range_on_table_without_the_column_is_a_noop() -> None:
 
     assert filtered.total == plain.total
     assert [row.id for row in filtered.items] == [row.id for row in plain.items]
+
+
+@requires_db
+async def test_get_applies_raw_only_condition() -> None:
+    """只有原始条件的查询必须真的进 SQL：不命中时返回 ``None``，而不是「不筛选」。
+
+    ``chat_session.crud.get_owned`` 就是用 ``merge_raw([status != deleted])`` 表达软删过滤，
+    一旦原始条件被当真值丢掉，已删会话会重新出现在 #10 / #11 / #13 的查询里。
+    """
+    tenant = await _seed_publications()
+    try:
+        async with async_session_factory() as session:
+            crud = KbPublicationCRUD(session)
+            hit = await crud.get(query=Query.empty().merge_raw([KbPublicationModel.tenant_id == tenant]))
+            miss = await crud.get(
+                query=Query.empty().merge_raw([KbPublicationModel.tenant_id == "no-such-tenant"])
+            )
+    finally:
+        await _drop_publications(tenant)
+
+    assert hit is not None
+    assert hit.tenant_id == tenant
+    assert miss is None, "原始条件被丢掉时会退回「查全表第一条」"

@@ -336,8 +336,20 @@ class Query:
         return iter(self.conditions.items())
 
     def __len__(self) -> int:
-        """返回结构化条件的条数。"""
+        """返回结构化条件的条数（不含原始条件）。"""
         return len(self.conditions)
+
+    def __bool__(self) -> bool:
+        """是否有任意条件（结构化或原始）。
+
+        必须显式声明：只有原始条件的查询在某些模板（如 ``Query.empty()`` 上接
+        ``merge_raw``）里 ``len()`` 为 0，默认会按假值参与 ``query or Query.empty()``
+        而被整份丢掉——实际后果是「按 ``status != deleted`` 查」静默变成「不筛选」。
+
+        Returns:
+            bool: 有任一条件为 ``True``。
+        """
+        return not self.is_empty
 
 
 @dataclass(frozen=True, slots=True)

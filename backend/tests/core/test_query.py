@@ -207,6 +207,20 @@ def test_merge_raw_appends_original_conditions() -> None:
     assert Query.empty().merge_raw([]).is_empty
 
 
+def test_raw_only_query_is_truthy() -> None:
+    """只有原始条件的查询必须为真值：``query or Query.empty()`` 不能把它整份丢掉。
+
+    ``len()`` 只数结构化条件，靠它取真假会让「换传原始条件」静默变成「不筛选」——
+    已删会话的 ``status != deleted`` 就是这样被丢掉的。
+    """
+    raw_only = Query.empty().merge_raw([object()])  # type: ignore[arg-type]
+
+    assert bool(raw_only) is True
+    assert bool(Query.empty()) is False
+    assert (raw_only or Query.empty()) is raw_only
+    assert len(raw_only) == 0, "``len()`` 仍只数结构化条件，真值由 ``is_empty`` 决定"
+
+
 # ── 日期与月份换算 ────────────────────────────────────────────────────
 
 
