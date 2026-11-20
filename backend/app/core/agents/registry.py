@@ -88,6 +88,14 @@ class ModelConfigRegistry:
         """对话类型的默认行（用途槽位全空时的兜底）。"""
         return self.default_row()
 
+    def chat_rows(self) -> list[ModelConfigRow]:
+        """快照里的对话行（模型装配只体检对话行，嵌入 / 重排序行不参与）。
+
+        Returns:
+            list[ModelConfigRow]: 按读表顺序；调用方不要再过滤类型。
+        """
+        return [row for row in self._rows.values() if row.model_type == CHAT_MODEL_TYPE]
+
     def invalidate(self) -> None:
         """把快照置为过期：下一次 :meth:`ensure_loaded` 会重新查库。
 
@@ -164,9 +172,14 @@ def reset_model_config_registry() -> None:
 def invalidate_model_config_cache() -> None:
     """让模型配置快照过期（页面新增/修改/删除后调用，改完即生效）。
 
-    只打标不查库，所以可以同步调用、不必等 IO。注册表还没加载过时是空操作。
+    只打标不查库，所以可以同步调用、不必等 IO。注册表还没加载过时是空操作；
+    同时让模型运行时的装配快照失效，下一次取模型会按新配置重建。
     """
     _registry.invalidate()
+    # 延迟导入：运行时反过来依赖本模块的读表能力，顶层互相 import 会成环
+    from .model_runtime import get_model_runtime
+
+    get_model_runtime().invalidate()
 
 
 async def load_profile(purpose: str, *, key: str | None = None) -> ModelProfile:
@@ -175,6 +188,13 @@ async def load_profile(purpose: str, *, key: str | None = None) -> ModelProfile:
     ``key`` 来自调用入参（如 GSI 的 ``model_key``），指配置表的模型标识；槽位**全空**且未显式
     指定时才退回表里 ``is_default`` 的行，这就是「表里配好、env 不用改」的上线路径。槽位非空
     却查不到同名行属于回落 2（按模型名直传）：env 写了什么就用什么，不能被默认行悄悄换掉。
+
+    Args:
+        purpose: 用途标识，决定超时预算与场景参数。
+        key: 调用方钉选的模型标识；空则按用途槽位，再空才用默认行。
+
+    Returns:
+        ModelProfile: 命中配置行时带 ``from_config=True``（受装配期判死约束），否则是纯 env 档案。
     """
     slot = (key or "").strip() or purpose_slot(purpose)
     registry = get_model_config_registry()
@@ -200,6 +220,7 @@ async def load_profile(purpose: str, *, key: str | None = None) -> ModelProfile:
         base_url=row.base_url,
         api_key=row.api_key,
         model_defaults=row.defaults,
+        from_config=True,  # 业务取用路径：受装配期判死约束（见 ModelProfile）
     )
 
 

@@ -1,0 +1,166 @@
+"""提示词模板的发布版解析与渲染（``system/prompt_template/service.py``）回归。
+
+守住四条：
+
+1. **发布版靠 status 说话**：同 ``name`` 下取 ``version`` 最大的 ``active`` 行，``draft`` /
+   ``retired`` 不参与装配——取「最新一行」会把没审完的草稿直接放上线；
+2. **必填缺默认值即失败**：变量取值只来自模板 ``variables``，声明为必填（``null``）却没有
+   默认值时抛可读错误并指明变量名，不静默渲染成空串；
+3. **多余变量留痕**：声明了没用的变量记 warning，渲染照常成功；
+4. **种子真能装配**：``sql/`` 里那条 KB 答题骨架能被渲染，且已被登记进种子表清单。
+
+不连数据库：会话与 ``get_list`` 都是桩。
+"""
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from app.config.path_conf import SCRIPT_DIR
+from app.modules.system.prompt_template import service as service_module
+from app.modules.system.prompt_template.crud import SystemPromptTemplateCRUD
+from app.modules.system.prompt_template.model import (
+    STATUS_ACTIVE,
+    STATUS_DRAFT,
+    STATUS_RETIRED,
+    SystemPromptTemplateModel,
+)
+from app.modules.system.prompt_template.service import (
+    PromptTemplateError,
+    load_published,
+    render_template,
+    select_published,
+)
+
+SEED_FILE = "sbp_ai_system_prompt_template.json"
+
+
+class _Recorder:
+    """替身 logger：只记 warning 文本，便于断言「多余变量有没有留痕」。"""
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, *args: Any) -> None:
+        self.warnings.append(message.format(*args))
+
+
+class _FakeSession:
+    async def __aenter__(self) -> "_FakeSession":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        return False
+
+
+def _row(**overrides: Any) -> SimpleNamespace:
+    """一行模板版本（只带装配会读到的列）。"""
+    base: dict[str, Any] = {
+        "name": "kb_answer_system",
+        "version": 1,
+        "status": STATUS_ACTIVE,
+        "template": "回答使用{{language}}。",
+        "variables": {"language": "中文"},
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, rows: list[SimpleNamespace]) -> list[dict[str, Any]]:
+    """把取数换成返回 ``rows``；返回的列表记录每次查询的筛选条件。"""
+    calls: list[dict[str, Any]] = []
+
+    async def fake_get_list(self: Any, **kwargs: Any) -> list[SimpleNamespace]:
+        calls.append(dict(kwargs))
+        return list(rows)
+
+    monkeypatch.setattr(service_module, "async_session_factory", _FakeSession)
+    monkeypatch.setattr(SystemPromptTemplateCRUD, "get_list", fake_get_list)
+    return calls
+
+
+def test_select_published_takes_highest_active_version() -> None:
+    """draft 版本号更大也不算：发布版是 active 里最大的版本。"""
+    rows = [
+        _row(version=1),
+        _row(version=2, status=STATUS_ACTIVE),
+        _row(version=3, status=STATUS_RETIRED),
+        _row(version=4, status=STATUS_DRAFT),
+    ]
+
+    assert select_published(rows).version == 2
+    assert select_published([_row(version=5, status=STATUS_DRAFT)]) is None
+
+
+def test_render_substitutes_only_template_defaults() -> None:
+    """变量只从模板默认值取：渲染后占位符消失，默认值原样落位。"""
+    assert render_template("回答使用{{language}}。", {"language": "中文"}) == "回答使用中文。"
+    assert render_template("没有占位符", {"language": "中文"}) == "没有占位符"
+
+
+def test_render_fails_when_a_variable_has_no_default() -> None:
+    """必填（``null``）与未声明的占位符都要失败，并指明是哪个变量。"""
+    with pytest.raises(PromptTemplateError) as required:
+        render_template("业务约束：{{business}}", {"business": None}, source="kb_answer_system@v2")
+    assert "business" in str(required.value)
+    assert "kb_answer_system@v2" in str(required.value), "报错要能定位到具体模板版本"
+
+    with pytest.raises(PromptTemplateError) as undeclared:
+        render_template("{{unknown}}")
+    assert "unknown" in str(undeclared.value)
+
+
+def test_unused_variables_are_reported_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """声明了没用到：渲染照常成功，但必须留一条 warning（多半是删占位符忘了同步）。"""
+    recorder = _Recorder()
+    monkeypatch.setattr(service_module, "logger", recorder)
+
+    text = render_template("回答使用{{language}}。", {"language": "中文", "tone": "简洁"})
+
+    assert text == "回答使用中文。"
+    assert len(recorder.warnings) == 1
+    assert "tone" in recorder.warnings[0]
+
+
+async def test_load_published_renders_the_published_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """取数按 name 过滤，发布版渲染成可用的正文与版本号。"""
+    calls = _install(
+        monkeypatch,
+        [_row(version=1, status=STATUS_RETIRED), _row(version=2, template="回答使用{{language}}。")],
+    )
+
+    prompt = await load_published("kb_answer_system")
+
+    assert calls == [{"name": "kb_answer_system"}]
+    assert (prompt.name, prompt.version, prompt.text) == ("kb_answer_system", 2, "回答使用中文。")
+
+
+async def test_unpublished_template_gives_readable_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只有草稿时装配方要拿到「未发布」的明确原因，而不是一段渲染好的空模板。"""
+    _install(monkeypatch, [_row(version=3, status=STATUS_DRAFT)])
+
+    with pytest.raises(PromptTemplateError) as unpublished:
+        await load_published("kb_answer_system")
+
+    assert "未发布" in str(unpublished.value)
+    assert STATUS_ACTIVE in str(unpublished.value)
+
+
+def test_seed_template_is_renderable_and_registered() -> None:
+    """种子：一条 KB 答题骨架，只放格式与安全边界，且已登记进 ``prepare_init_models``。"""
+    from app.scripts.initialize import InitializeData
+
+    rows: list[dict[str, Any]] = json.loads((SCRIPT_DIR / SEED_FILE).read_text(encoding="utf-8"))
+
+    assert len(rows) == 1
+    seed = rows[0]
+    assert (seed["name"], seed["module"], seed["status"]) == ("kb_answer_system", "kb", STATUS_ACTIVE)
+
+    text = render_template(seed["template"], seed["variables"], source=seed["name"])
+    assert "{{" not in text, "种子自己必须能渲染"
+    assert "[1]" in text, "引用标注方式是这层的职责"
+    assert "无法从现有资料中得到答案" in text, "无证据怎么办必须写死在这里"
+    assert "中文" in text
+    assert SystemPromptTemplateModel in InitializeData.prepare_init_models

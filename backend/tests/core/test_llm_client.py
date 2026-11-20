@@ -1,7 +1,7 @@
 """聊天模型客户端（``app.core.clients.llm``）的抽象层回归测试。
 
 守住五条：① 标准消息按顺序原样送进模型（本层不做二次包装）；
-② 末帧 usage 映射到 ``ChatStreamChunk``（落库 token 统计依赖它）；
+② 正文增量原样透传、推理增量单列，末帧 usage 映射到 ``ChatStreamChunk``（落库 token 统计依赖它）；
 ③ 未配置 / 空回答仍是可读异常，且 503 不被兜底成 502；
 ④ 调用方给的 ``config`` 原样透传到模型调用（不透传时模型 run 会成为 trace 里的孤立根节点）；
 ⑤ 构造参数按「档案参数 + 单次覆盖」合并，且缓存键把这些参数算进去——换参数不能复用实例。
@@ -18,7 +18,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Huma
 
 from app.config.setting import settings
 from app.core.agents import PURPOSE_KB_ANSWER, ModelProfile, profile_for
-from app.core.clients import llm as llm_module
+from app.core.agents import model_builder as builder_module
+from app.core.agents.model_builder import ChatModelBuilder, chat_provider
 from app.core.clients.llm import ChatStreamChunk, LlmClient
 from app.core.exceptions import CustomException
 
@@ -34,9 +35,12 @@ def _profile() -> ModelProfile:
 class _Stub:
     """桩模型：记录收到的消息；``answer`` 走一次性返回，``deltas`` 走流式。"""
 
-    def __init__(self, answer: str = "  答案  ", deltas: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self, answer: str = "  答案  ", deltas: tuple[str, ...] = (), reasoning: tuple[str, ...] = ()
+    ) -> None:
         self.answer = answer
         self.deltas = deltas
+        self.reasoning = reasoning
         self.seen: list[list[BaseMessage]] = []
         self.calls: list[dict[str, Any]] = []
 
@@ -48,15 +52,17 @@ class _Stub:
     async def astream(self, messages: list[BaseMessage], **kwargs: Any) -> AsyncIterator[AIMessageChunk]:
         self.seen.append(list(messages))
         self.calls.append(dict(kwargs))
+        for piece in self.reasoning:  # 思考型模型先吐过程，再吐答案
+            yield AIMessageChunk(content="", additional_kwargs={"reasoning_content": piece})
         for delta in self.deltas:
             yield AIMessageChunk(content=delta)
         yield AIMessageChunk(content="", usage_metadata={"input_tokens": 11, "output_tokens": 22, "total_tokens": 33})
 
 
 def _client(monkeypatch: pytest.MonkeyPatch, stub: _Stub) -> LlmClient:
-    """桩掉 ``init_chat_model``：``chat_model`` 的参数组装照跑，只是不建真的厂商客户端。"""
-    monkeypatch.setattr(llm_module, "init_chat_model", lambda *args, **kwargs: stub)
-    return LlmClient(base_url=BASE_URL)
+    """桩掉 ``init_chat_model``：构造层的参数组装照跑，只是不建真的厂商客户端。"""
+    monkeypatch.setattr(builder_module, "init_chat_model", lambda *args, **kwargs: stub)
+    return LlmClient(base_url=BASE_URL, builder=ChatModelBuilder())
 
 
 async def test_messages_reach_model_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,14 +89,15 @@ async def test_messages_reach_model_in_order(monkeypatch: pytest.MonkeyPatch) ->
 
 
 async def test_stream_maps_delta_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """正文逐片透传，用量在末片覆盖；``stream_chat`` 只出正文（空串分片不外泄）。"""
-    client = _client(monkeypatch, _Stub(deltas=("你", "好")))
+    """正文逐片透传、推理单列、用量在末片覆盖；``stream_chat`` 只出正文（其余分片不外泄）。"""
+    client = _client(monkeypatch, _Stub(deltas=("你", "好"), reasoning=("先看资料", "再答")))
     profile = _profile()
 
     chunks: list[ChatStreamChunk] = [
         chunk async for chunk in client.stream_chat_events([HumanMessage(content="问题")], profile=profile)
     ]
     assert "".join(chunk.delta for chunk in chunks) == "你好"
+    assert "".join(chunk.reasoning for chunk in chunks) == "先看资料再答", "推理属于过程，不能拼进正文"
     assert (chunks[-1].tokens_in, chunks[-1].tokens_out) == (11, 22)
 
     assert [text async for text in client.stream_chat([HumanMessage(content="问题")], profile=profile)] == ["你", "好"]
@@ -121,8 +128,8 @@ async def test_chat_model_merges_profile_params_and_overrides(monkeypatch: pytes
         calls.append((model, dict(kwargs)))
         return object()
 
-    monkeypatch.setattr(llm_module, "init_chat_model", fake_init)
-    client = LlmClient(base_url=BASE_URL)
+    monkeypatch.setattr(builder_module, "init_chat_model", fake_init)
+    client = LlmClient(base_url=BASE_URL, builder=ChatModelBuilder())
     profile = _profile()
 
     first = client.chat_model(profile)
@@ -173,14 +180,14 @@ async def test_local_provider_is_normalized_to_openai(monkeypatch: pytest.Monkey
         calls.append(dict(kwargs))
         return object()
 
-    monkeypatch.setattr(llm_module, "init_chat_model", fake_init)
-    client = LlmClient(base_url=BASE_URL)
+    monkeypatch.setattr(builder_module, "init_chat_model", fake_init)
+    client = LlmClient(base_url=BASE_URL, builder=ChatModelBuilder())
     # 档案里的 provider 是配置表给的：这里直接换成页面会让人填的本地写法
     local = replace(_profile(), provider="vllm")
 
-    assert llm_module.chat_provider("local") == "openai"
-    assert llm_module.chat_provider("") == "openai"
-    assert llm_module.chat_provider("ollama") == "ollama", "Ollama 协议不同，不能被归一"
+    assert chat_provider("local") == "openai"
+    assert chat_provider("") == "openai"
+    assert chat_provider("ollama") == "ollama", "Ollama 协议不同，不能被归一"
 
     local_model = client.chat_model(local)
     assert calls[0]["model_provider"] == "openai"

@@ -7,7 +7,7 @@
 「一张有序元组 + 一个执行器」：步骤是可枚举的数据，失败之后怎么办由 ``Step.on_error``
 决定，``lifespan`` 只剩三行。
 
-## 五条真实的顺序硬约束
+## 六条真实的顺序硬约束
 
 其余步骤之间没有依赖，按类别先后排只是为了便于阅读。
 
@@ -15,7 +15,11 @@
 2. ``_pgvector`` 必须早于 ``_tables``——kb 分片表的 ``vector`` 列与 HNSW 索引依赖扩展；
 3. ``_pg_trgm`` 必须早于 ``_keyword_index``——中文 GIN 索引用 ``gin_trgm_ops``；
 4. ``_tables`` 必须早于关键词索引、审计清理、解析恢复、契约台账、种子数据——都要表先存在；
-5. ``_flush_api_logs`` 必须早于 ``_close_clients`` 与 ``_dispose_engine``——连接池一关，
+5. ``_checkpointer`` 必须晚于 ``_tables``（要建会话四表），并排在任何将来可能取用它的
+   步骤之前（智能体装配一旦落地，多轮状态后端就取自这里）；关停期 ``_release_checkpointer``
+   必须早于 ``_close_clients`` 与 ``_dispose_engine``——两个连接池互不接管，先收会话侧能让
+   在途问答先结束；
+6. ``_flush_api_logs`` 必须早于 ``_close_clients`` 与 ``_dispose_engine``——连接池一关，
    在途的审计写入就丢了。
 
 顺序靠元组位置表达，没有依赖图。挪动位置会让 ``tests/core/test_startup.py`` 的顺序快照
@@ -118,17 +122,31 @@ async def _tables() -> None:
         logger.info("==== 表结构初始化完成（本次新建 {} 张）====", len(created))
 
 
+async def _checkpointer() -> None:
+    """建好会话持久化后端；拿不到持久化条件时降级内存版并打 error（步骤自己兜住）。"""
+    from app.core.checkpointer import setup_checkpointer
+
+    await setup_checkpointer()
+
+
 async def _model_config() -> None:
-    """预填模型配置内存快照。
+    """预填模型配置内存快照，并按行做一次装配体检。
 
     嵌入 / 重排序客户端是同步工厂，只能在构造期读快照；注册表在表不可用时已降级到 env，
-    所以问答链路不该被配置表拖住。
+    所以问答链路不该被配置表拖住。体检逐行构造对话模型：单行失败只跳过该行，可用清单与
+    失败原因由运行时打一行 ``==== 模型装配完成 ====`` 留痕。
     """
+    from app.core.agents.model_runtime import get_model_runtime
     from app.core.agents.registry import get_model_config_registry
 
     registry = get_model_config_registry()
     await registry.ensure_loaded()
-    logger.info("==== 模型配置快照就绪（{} 行）====", registry.size)
+    report = await get_model_runtime().ensure_loaded()
+    logger.info(
+        "==== 模型配置快照就绪（{} 行；对话可用 {} 个）====",
+        registry.size,
+        len(report.model_keys),
+    )
 
 
 async def _keyword_index() -> None:
@@ -241,10 +259,19 @@ async def _flush_api_logs() -> None:
         logger.info("==== 关停前等待 {} 条接口审计日志写入完成 ====", flushed)
 
 
+async def _release_checkpointer() -> None:
+    """释放 checkpointer 连接池（先于业务连接池释放，在途问答先收尾）。"""
+    from app.core.checkpointer import teardown_checkpointer
+
+    await teardown_checkpointer()
+
+
 async def _close_clients() -> None:
-    """关闭进程级单例的 LLM / 向量化出站 HTTP 客户端。"""
+    """关闭进程级单例的 LLM / 向量化出站 HTTP 客户端，并收掉模型运行时的连接池。"""
+    from app.core.agents.model_runtime import get_model_runtime
     from app.core.clients import close_clients
 
+    await get_model_runtime().aclose()
     closed = await close_clients()
     if closed:
         logger.info("==== 已关闭 {} 个出站 HTTP 客户端 ====", closed)
@@ -257,13 +284,14 @@ async def _dispose_engine() -> None:
     await async_engine.dispose()
 
 
-# 启动步骤：位置即执行顺序，五条硬约束见模块 docstring
+# 启动步骤：位置即执行顺序，六条硬约束见模块 docstring
 STARTUP_STEPS: tuple[Step, ...] = (
     Step("AI 链路追踪配置", _tracing, "fatal"),
     Step("pgvector 扩展", _pgvector, "self"),
     Step("pg_trgm 扩展", _pg_trgm, "self"),
     Step("表结构", _tables, "self"),
-    Step("模型配置快照", _model_config),
+    Step("会话持久化", _checkpointer),
+    Step("模型配置与装配", _model_config),
     Step("关键词 GIN 索引", _keyword_index, "self"),
     Step("接口审计过期清理", _api_log_purge),
     Step("中断解析任务改判", _parse_job_recovery),
@@ -277,6 +305,7 @@ STARTUP_STEPS: tuple[Step, ...] = (
 # 关停步骤：同样按位置执行，`fatal` 在此无意义（执行器不接受中止）
 SHUTDOWN_STEPS: tuple[Step, ...] = (
     Step("在途审计日志落库", _flush_api_logs),
+    Step("会话持久化释放", _release_checkpointer),
     Step("出站客户端关闭", _close_clients, "self"),
     Step("数据库连接池释放", _dispose_engine),
 )

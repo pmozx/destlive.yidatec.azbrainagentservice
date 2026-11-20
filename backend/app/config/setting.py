@@ -95,6 +95,19 @@ class Settings(BaseSettings):
     DATABASE_NAME: str = Field(default="service_brain", description="数据库名称")
     DATABASE_ECHO: bool = Field(default=False, description="是否输出 SQL 日志")
 
+    # ---- 会话持久化（LangGraph checkpointer）----
+    # 它与业务库同源（同一 DSN），但走 psycopg 连接池，与 asyncpg 业务池各管各的。
+    # 关掉开关即退化为内存版：多轮照常答，重启或多副本会丢历史。
+    AGENT_CHECKPOINT_ENABLE: bool = Field(
+        default=True, description="是否接入 PostgreSQL checkpointer 持久化会话；关闭则退化为进程内存版"
+    )
+    AGENT_CHECKPOINT_POOL_SIZE: int = Field(
+        default=4, description="checkpointer 连接池上限；会话读写都是短事务，调大只会和业务请求抢连接数"
+    )
+    AGENT_CHECKPOINT_TIMEOUT: float = Field(
+        default=10.0, description="checkpointer 建连等待上限（秒）；库不可达时不该让启动卡半分钟"
+    )
+
     # ==================== 向量配置（kb 分片表 embedding 列） ====================
     VECTOR_DIM: int = Field(default=1024, description="向量维度，须与 embedding 模型输出一致（bge-m3 为 1024）")
 

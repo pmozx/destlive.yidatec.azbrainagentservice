@@ -8,6 +8,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import ModelMixin
 
+#: 模板状态：只有 ``active`` 参与装配；``draft`` 是待审稿，``retired`` 是已下线但保留历史
+STATUS_DRAFT = "draft"
+STATUS_ACTIVE = "active"
+STATUS_RETIRED = "retired"
+
 
 class SystemPromptTemplateModel(ModelMixin):
     """提示词模板（表 sbp_ai_system_prompt_template）。"""

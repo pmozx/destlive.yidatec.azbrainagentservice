@@ -64,13 +64,14 @@ async def test_shutdown_never_aborts_even_if_marked_fatal() -> None:
 
 
 def test_startup_step_order_is_pinned() -> None:
-    """启动步骤的名字与顺序即契约；改动它请先读 ``app/startup.py`` 的五条硬约束。"""
+    """启动步骤的名字与顺序即契约；改动它请先读 ``app/startup.py`` 的六条硬约束。"""
     assert [step.name for step in STARTUP_STEPS] == [
         "AI 链路追踪配置",
         "pgvector 扩展",
         "pg_trgm 扩展",
         "表结构",
-        "模型配置快照",
+        "会话持久化",
+        "模型配置与装配",
         "关键词 GIN 索引",
         "接口审计过期清理",
         "中断解析任务改判",
@@ -86,6 +87,7 @@ def test_shutdown_step_order_is_pinned() -> None:
     """关停顺序即契约：审计落库必须在连接池释放之前。"""
     assert [step.name for step in SHUTDOWN_STEPS] == [
         "在途审计日志落库",
+        "会话持久化释放",
         "出站客户端关闭",
         "数据库连接池释放",
     ]

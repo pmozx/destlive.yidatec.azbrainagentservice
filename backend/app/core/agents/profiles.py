@@ -74,6 +74,11 @@ class ModelProfile:
 
     ``params`` 是**构造期**参数（``init_chat_model(**kwargs)``），不含单次调用的覆盖——
     后者由 ``LlmClient.chat(..., overrides=...)`` 合并，避免调用点各改一份档案。
+
+    ``from_config`` 标记「由业务取用路径（``registry.load_profile``）按配置行投影而来」：
+    带此标记的档案受装配期判死约束（该行建不成，取用时直接给可读原因，不再发一次注定
+    失败的请求）。纯 env 档案与管理侧连通性测试都不带——前者不查表，后者就是要真的
+    试一次才知道通不通，被判死拦住反而没法排障。
     """
 
     purpose: str
@@ -84,6 +89,7 @@ class ModelProfile:
     api_key: str = ""
     params: Mapping[str, Any] = field(default_factory=dict)
     timeout: float | None = None
+    from_config: bool = False
 
     @property
     def label(self) -> str:
@@ -173,8 +179,20 @@ def build_profile(
     base_url: str = "",
     api_key: str = "",
     model_defaults: Mapping[str, Any] | None = None,
+    from_config: bool = False,
 ) -> ModelProfile:
-    """由配置表行构造档案：用途只决定预算，模型侧全部来自行数据。"""
+    """由配置表行构造档案：用途只决定预算，模型侧全部来自行数据。
+
+    Args:
+        purpose: 用途标识，决定超时预算与场景参数。
+        key: 配置表的模型标识（日志、指标、灰度按它归集）。
+        model: 传给厂商的模型名；空则退回标识。
+        provider: 厂商协议；空表示按 OpenAI 兼容处理。
+        base_url: 连接地址；空表示运行时按 env 回落。
+        api_key: 密钥；空表示运行时按 env 回落。
+        model_defaults: 行里的 ``default_config_json``，白名单外的键丢弃并告警。
+        from_config: 是否由业务取用路径投影而来，语义见 :class:`ModelProfile`。
+    """
     return ModelProfile(
         purpose=purpose,
         key=key,
@@ -184,6 +202,7 @@ def build_profile(
         api_key=api_key,
         params=merge_params(purpose, model_defaults),
         timeout=purpose_timeout(purpose),
+        from_config=from_config,
     )
 
 

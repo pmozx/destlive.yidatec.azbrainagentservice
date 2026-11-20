@@ -36,6 +36,18 @@
 
 顺序靠**位置**表达，不建依赖图；少数几条真实顺序约束写在 `app/startup.py` 的模块 docstring 里，并由 `tests/core/test_startup.py` 的顺序快照守住。失败语义只有三种取值：`self`（被调函数自己兜底并记日志）、`guard`（执行器兜住，记 error 后继续）、`fatal`（上抛，拒绝启动）。
 
+**会话持久化（checkpointer）** —— 多轮会话状态的落库后端：`AsyncPostgresSaver`，与业务库共用 DSN、连接池独立，关停时先于业务池释放。拿不到持久化条件（开关关闭 / 非 PostgreSQL / Windows `ProactorEventLoop` / 建连建表失败）时降级为进程内 `InMemorySaver`——重启即丢、多副本不共享，所以降级一律打 error，只有「开关关闭」是运维意图才打 info。四张 `checkpoint*` 表的命名例外见 ADR-0006。
+
+## 模型与提示词
+
+**模型运行时（model runtime）** —— 「配置行 → 可用模型实例」的进程级装配段，落在 `app/core/agents/model_runtime.py`。三件事各归各位：读表在 `registry`（带 TTL 与降级）、构造在 `model_builder`（provider 归一、参数装配、实例与 httpx 池分桶缓存）、运行时只持有快照与取用口径（`model_for` / `aclose`）。三者互不读对方的表或状态。
+
+**装配报告（assembly report）** —— 一次模型装配的结果：可用键、失败清单、默认键、装配时间，启动日志按它打一行。单行配置建不成只跳过该行并记 error，同批其它行照常可用；默认键只指向真正建成的模型。
+
+**判死（verdict）** —— 装配期把某条配置行判为不可构造。只约束 `from_config=True` 的档案（即 `registry.load_profile` 从配置行投影出来的那条），取用时直接给可读 503 原因，不再发一次注定失败的请求；纯 env 档案与管理侧连通性测试不受约束——后者就是要真的试一次才知道通不通。
+
+**提示词模板（prompt template）** —— 系统级提示词的版本行，落在 `sbp_ai_system_prompt_template`：`{{变量}}` 占位符、`status` 三态（draft / active / retired）、`variables` 给默认值（`null` 表示必填）。**发布版是 `active` 里 `version` 最大的一行**，草稿与退役版不参与装配；变量取值只来自模板自己的 `variables`，不读请求上下文。种子在 `backend/sql/`，只放格式与安全边界，业务约束由调用方随请求传入。
+
 ## 数据边界
 
 **GSI 只读表** —— 归 GSI 侧所有、本服务只引用不写入的表（`sbp_` 前缀，见 ADR-0001）。「不写入」这件事由类型系统承载：继承 `ReadOnlyCRUD` 的 CRUD 上没有 `create` / `update` / `delete`，而不是靠代码评审时的自觉。

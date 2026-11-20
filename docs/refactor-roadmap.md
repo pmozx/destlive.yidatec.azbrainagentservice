@@ -28,6 +28,7 @@
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | ✅ **已完成** | `backend/app/modules/kb/parse_job/step.py` |
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | ✅ **已完成** | `backend/app/core/rag/pipeline.py` |
+| AR | 智能体运行时地基：会话持久化 / 模型运行时三段 / 提示词模板 | — | ✅ **已完成** | `.scratch/agent-runtime/spec.md` |
 
 ---
 
@@ -243,11 +244,27 @@
 
 **遗留**：`loops.py` 的 Selector 循环理由已过期（为已删的 LangGraph `PostgresSaver` 服务），但删除要动 `main.py` 的 loop factory 与 Windows 路径，与本条无关，需单独裁决。
 
+### AR：智能体运行时地基（会话持久化 / 模型运行时三段 / 提示词模板）
+
+**解决了什么**：多副本部署下会话状态无处可放——Windows 开发机上「没有 checkpoint 表」只是这个问题的投影，不是根因；模型这层的读表 / 构造 / 快照挤在一处，内容解析还有两份实现（推理块会被当成正文拼进答案）；系统级提示词只能写死在代码里，改一句措辞要发版。三张票：`01-checkpointer`、`02-model-runtime`、`03-prompt-templates`。
+
+**落地物**：
+
+- `backend/app/core/checkpointer.py` —— `AsyncPostgresSaver` + 独立 `AsyncConnectionPool`（`open=False`，在事件循环里打开，`autocommit` + `prepare_threshold=0` 是官方 `setup()` 的前提）；`setup()` 幂等建四表；四条降级条件各有可见原因；`forget_threads` 只尽力而为
+- `backend/app/core/loops.py` —— 显式事件循环工厂。C10 记录的「过期理由」在这里变回真实约束：psycopg 异步模式拒绝 Windows 的 `ProactorEventLoop`
+- `backend/app/core/agents/{registry,model_builder,model_runtime}.py` —— 读表 / 构造 / 运行时快照三段分居；装配报告一行日志；单行失败只跳过该行；判死只约束业务取用路径
+- `backend/app/core/messages.py` —— 内容解析唯一实现（整条正文 strip、流式增量不 strip、推理增量认 `additional_kwargs` 与 reasoning / thinking 块两种形态、用量求和全空返回 `None`）
+- `backend/app/modules/system/prompt_template/service.py` —— 发布版解析（`active` 里版本最大）+ `{{var}}` 渲染（必填缺失即失败、多余变量告警）+ `load_published`；种子 `backend/sql/sbp_ai_system_prompt_template.json` 只放格式与安全边界
+
+**四个决策**：① psycopg 依赖回归（ADR-0005 曾按零消费者删掉），且显式带 `binary` extra——纯 Python 实现要求系统 libpq，Windows 开发机与 bookworm-slim 镜像都没有，缺了连 `import psycopg.pq` 都失败，checkpointer 于是静默降级、目标落空；② 判死只约束 `from_config=True` 的档案，管理侧连通性测试要真的试一次；③ 解析函数住 `app/core/messages.py` 而不是 `core/chat/`——放 chat 包里会成 `clients → chat → judge/rerank → clients` 的环；④ 提示词模板只收格式与安全边界，业务约束由调用方随请求传入。
+
+**遗留**：`ChatStreamChunk.reasoning` 已能产出但暂无生产消费者（前端折叠待接）；三个流式 / 一次性出口的迁移（统一到 `LlmClient` 的标准接口）留给下一笔；`checkpointer_backend()` 目前只有测试与排障脚本消费。
+
 ---
 
 ## 四、待办候选的证据摘要
 
-空。C10 是最后一个候选，已完成（见第三节）。新的候选从 `/improve-codebase-architecture` 重新产出，加进第二节。
+空。C10 与 AR 已完成（见第三节）。新的候选从 `/improve-codebase-architecture` 重新产出，加进第二节。
 
 ---
 
@@ -286,6 +303,7 @@ C7 / C10 那种**纯删除**不需要完整 grilling（调用面用 grep 加导�
 | docstring 规格的取舍 | [`docs/adr/0003`](adr/0003-docstring-standard-and-args-header.md) |
 | 契约出参由响应模型承载 | [`docs/adr/0004`](adr/0004-contract-response-models-as-single-shape-declaration.md) |
 | 向量只落在业务分片表，不保通用向量层 | [`docs/adr/0005`](adr/0005-vector-only-in-chunk-table.md) |
+| `checkpoint*` 四表不带 `sbp_ai_` 前缀 | [`docs/adr/0006`](adr/0006-checkpoint-tables-naming-exception.md) |
 | 查询层那条线的 spec 与 8 张票 | `.scratch/query-layer-typing/`（**未入库**，仅本机；已完成的决策摘要见第三节，不要依赖此目录） |
 | `/v1` 响应形状快照（21 条端点 + 可达模型） | `backend/tests/stages/m1_contract/v1_response_shape.json` |
 | 原始评审报告（10 个候选的完整论证） | `%TEMP%\architecture-review-20261120.html`（**临时文件**，随时可能被清理） |
