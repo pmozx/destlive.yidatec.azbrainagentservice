@@ -1,8 +1,6 @@
 """`#01` / `#02` 的请求与响应 Schema（手册 §六.01 / §六.02 字段逐条对应）。"""
 
-from typing import Any
-
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from app.core.validator import ensure_non_blank
 
@@ -32,7 +30,7 @@ class ParseJobRequest(BaseModel):
     options: ParseOptions
     tenant_id: str = Field(description="租户标识，当前固定 gsi-default")
     resource_type: str = Field(description="document / faq")
-    metadata: dict[str, Any] = Field(description="页面已保存的元数据快照（解析上下文）")
+    metadata: dict[str, JsonValue] = Field(description="页面已保存的元数据快照（解析上下文）")
     file_id: str | None = Field(default=None, description="GSI 文件标识（仅追踪用）")
     file_size: int | None = Field(default=None, ge=0, description="文件大小（字节）")
     prompt_text: str | None = Field(default=None, description="resource_type=faq 时必填")

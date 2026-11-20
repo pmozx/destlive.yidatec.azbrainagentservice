@@ -13,8 +13,6 @@
 字段与切片集合的结构校验（非空、chunk_id 唯一、seq 连续、页码合法）在 ``schema.py``。
 """
 
-from typing import Any
-
 from app.core.logger import logger
 from app.modules.kb.publication.schema import (
     BaselineQuery,
@@ -47,11 +45,18 @@ from ...base.errors import (
     ContractApiError,
 )
 from .schema import (
+    EntryBaselineChunk,
+    EntryDeactivateReceipt,
     EntryDeactivateRequest,
+    EntryDeleteReceipt,
     EntryDeleteRequest,
     EntryQueryRequest,
+    EntryQueryResponse,
+    EntryWriteReceipt,
     EntryWriteRequest,
+    SearchHitItem,
     SearchRequest,
+    SearchResponse,
     canonical_content_hash,
 )
 
@@ -139,30 +144,39 @@ def _map_domain_error(exc: Exception) -> ContractApiError:
     return ContractApiError(INTERNAL_ERROR)
 
 
-async def create_entry(payload: EntryWriteRequest) -> dict[str, Any]:
-    """03.1：首发 201；publication_id 已存在 → 409。"""
+async def create_entry(payload: EntryWriteRequest) -> EntryWriteReceipt:
+    """03.1：首发 201；publication_id 已存在 → 409。
+
+    Args:
+        payload: 03.1 请求体；`content_hash` 已按本侧规则重算核对过。
+    """
     verify_content_hash(payload)
     try:
         receipt = await _SERVICE.create(_to_write_data(payload))
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": receipt.request_id,
-        "resource_type": receipt.resource_type,
-        "resource_id": receipt.resource_id,
-        "publication_id": receipt.publication_id,
-        "record_id": receipt.record_id,
-        "version_id": receipt.version_id,
-        "revision": receipt.revision,
-        "success": True,
-        "content_hash": receipt.content_hash,
-        "accepted_chunk_count": receipt.accepted_chunk_count,
-        "searchable": receipt.searchable,
-    }
+    return EntryWriteReceipt(
+        request_id=receipt.request_id,
+        resource_type=receipt.resource_type,
+        resource_id=receipt.resource_id,
+        publication_id=receipt.publication_id,
+        record_id=receipt.record_id,
+        version_id=receipt.version_id,
+        revision=receipt.revision,
+        success=True,
+        content_hash=receipt.content_hash,
+        accepted_chunk_count=receipt.accepted_chunk_count,
+        searchable=receipt.searchable,
+    )
 
 
-async def query_entry(path_publication_id: str, payload: EntryQueryRequest) -> dict[str, Any]:
-    """03.2：只读已批准快照，支持历史 ``record_id`` 与 ``seq`` 游标分页。"""
+async def query_entry(path_publication_id: str, payload: EntryQueryRequest) -> EntryQueryResponse:
+    """03.2：只读已批准快照，支持历史 ``record_id`` 与 ``seq`` 游标分页。
+
+    Args:
+        path_publication_id: 路径里的发布单元 ID，作为读取范围。
+        payload: 03.2 请求体；`cursor` 是本侧签发的上一页最后一个切片的 `seq`。
+    """
     try:
         baseline = await _SERVICE.read_baseline(
             BaselineQuery(
@@ -176,35 +190,40 @@ async def query_entry(path_publication_id: str, payload: EntryQueryRequest) -> d
         )
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": payload.request_id,
-        "resource_type": baseline.resource_type,
-        "resource_id": baseline.resource_id,
-        "publication_id": baseline.publication_id,
-        "record_id": baseline.record_id,
-        "version_id": baseline.version_id,
-        "revision": baseline.revision,
-        "knowledge_no": baseline.knowledge_no,
-        "metadata": baseline.metadata,
-        "content_hash": baseline.content_hash,
-        "chunks": [
-            {
-                "chunk_id": chunk.chunk_id,
-                "seq": chunk.seq,
-                "heading": chunk.heading,
-                "content": chunk.content,
-                "page_from": chunk.page_from,
-                "page_to": chunk.page_to,
-            }
+    return EntryQueryResponse(
+        request_id=payload.request_id,
+        resource_type=baseline.resource_type,
+        resource_id=baseline.resource_id,
+        publication_id=baseline.publication_id,
+        record_id=baseline.record_id,
+        version_id=baseline.version_id,
+        revision=baseline.revision,
+        knowledge_no=baseline.knowledge_no,
+        metadata=baseline.metadata,
+        content_hash=baseline.content_hash,
+        chunks=[
+            EntryBaselineChunk(
+                chunk_id=chunk.chunk_id,
+                seq=chunk.seq,
+                heading=chunk.heading,
+                content=chunk.content,
+                page_from=chunk.page_from,
+                page_to=chunk.page_to,
+            )
             for chunk in baseline.chunks
         ],
-        "searchable": baseline.searchable,
-        "next_cursor": baseline.next_cursor,
-    }
+        searchable=baseline.searchable,
+        next_cursor=baseline.next_cursor,
+    )
 
 
-async def revise_entry(path_publication_id: str, payload: EntryWriteRequest) -> dict[str, Any]:
-    """03.3：路径/正文一致 + base_record_id 与 revision 单调校验，成功 200。"""
+async def revise_entry(path_publication_id: str, payload: EntryWriteRequest) -> EntryWriteReceipt:
+    """03.3：路径/正文一致 + base_record_id 与 revision 单调校验，成功 200。
+
+    Args:
+        path_publication_id: 路径里的发布单元 ID，必须与正文一致。
+        payload: 03.3 请求体；`base_record_id` 是并发基线校验的必需项。
+    """
     _ensure_path_publication(path_publication_id, payload.publication_id)
     if payload.base_record_id is None:
         raise ContractApiError(INVALID_REQUEST, "03.3 base_record_id 必填：用于并发基线校验。")
@@ -213,23 +232,28 @@ async def revise_entry(path_publication_id: str, payload: EntryWriteRequest) -> 
         receipt = await _SERVICE.revise(_to_write_data(payload))
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": receipt.request_id,
-        "resource_type": receipt.resource_type,
-        "resource_id": receipt.resource_id,
-        "publication_id": receipt.publication_id,
-        "record_id": receipt.record_id,
-        "version_id": receipt.version_id,
-        "revision": receipt.revision,
-        "success": True,
-        "content_hash": receipt.content_hash,
-        "accepted_chunk_count": receipt.accepted_chunk_count,
-        "searchable": receipt.searchable,
-    }
+    return EntryWriteReceipt(
+        request_id=receipt.request_id,
+        resource_type=receipt.resource_type,
+        resource_id=receipt.resource_id,
+        publication_id=receipt.publication_id,
+        record_id=receipt.record_id,
+        version_id=receipt.version_id,
+        revision=receipt.revision,
+        success=True,
+        content_hash=receipt.content_hash,
+        accepted_chunk_count=receipt.accepted_chunk_count,
+        searchable=receipt.searchable,
+    )
 
 
-async def delete_entry(path_publication_id: str, payload: EntryDeleteRequest) -> dict[str, Any]:
-    """03.4：删除指定 ``record_id`` 的正文与向量，成功 200、`deleted=true`、`searchable=false`。"""
+async def delete_entry(path_publication_id: str, payload: EntryDeleteRequest) -> EntryDeleteReceipt:
+    """03.4：删除指定 ``record_id`` 的正文与向量，成功 200、`deleted=true`、`searchable=false`。
+
+    Args:
+        path_publication_id: 路径里的发布单元 ID，必须与正文一致。
+        payload: 03.4 请求体；`reason` 只入审计，不回显。
+    """
     _ensure_path_publication(path_publication_id, payload.publication_id)
     data = EntryDeleteData(
         request_id=payload.request_id,
@@ -247,25 +271,29 @@ async def delete_entry(path_publication_id: str, payload: EntryDeleteRequest) ->
         receipt = await _SERVICE.delete(data)
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": receipt.request_id,
-        "resource_type": receipt.resource_type,
-        "resource_id": receipt.resource_id,
-        "publication_id": receipt.publication_id,
-        "record_id": receipt.record_id,
-        "version_id": receipt.version_id,
-        "revision": receipt.revision,
-        "success": True,
-        "deleted": True,
-        "searchable": False,
-    }
+    return EntryDeleteReceipt(
+        request_id=receipt.request_id,
+        resource_type=receipt.resource_type,
+        resource_id=receipt.resource_id,
+        publication_id=receipt.publication_id,
+        record_id=receipt.record_id,
+        version_id=receipt.version_id,
+        revision=receipt.revision,
+        success=True,
+        deleted=True,
+        searchable=False,
+    )
 
 
-async def deactivate_entry(path_publication_id: str, payload: EntryDeactivateRequest) -> dict[str, Any]:
+async def deactivate_entry(path_publication_id: str, payload: EntryDeactivateRequest) -> EntryDeactivateReceipt:
     """#20（D05）：停用已生效知识，成功 200、`deactivated=true`、`searchable=false`。
 
     与 03.4 删除的差别只在「留不留内容」：删除物理清除切片，停用只停召回、保留正文供审计。
     路径与正文的 ``publication_id`` 必须一致，否则改错发布单元而返回值看不出异常。
+
+    Args:
+        path_publication_id: 路径里的发布单元 ID，必须与正文一致。
+        payload: #20 请求体；`reason` 只入审计，不回显。
     """
     _ensure_path_publication(path_publication_id, payload.publication_id)
     data = EntryDeactivateData(
@@ -281,20 +309,20 @@ async def deactivate_entry(path_publication_id: str, payload: EntryDeactivateReq
         receipt = await _SERVICE.deactivate(data)
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": receipt.request_id,
-        "publication_id": receipt.publication_id,
-        "record_id": receipt.record_id,
-        "revision": receipt.revision,
-        "deactivated": True,
-        "searchable": False,
-    }
+    return EntryDeactivateReceipt(
+        request_id=receipt.request_id,
+        publication_id=receipt.publication_id,
+        record_id=receipt.record_id,
+        revision=receipt.revision,
+        deactivated=True,
+        searchable=False,
+    )
 
 
 # ── #07 关键词 / 自然语言检索 ────────────────────────────────────────
 
 
-async def search_knowledge_base(payload: SearchRequest) -> dict[str, Any]:
+async def search_knowledge_base(payload: SearchRequest) -> SearchResponse:
     """#07：按 ``mode`` 分发两条通道（关键词字面命中 / 自然语言向量 + RRF + 精排）。
 
     ``no_evidence`` 只在真的没召回时为 true：依赖不可用一律报错，不拿空 ``hits`` 冒充
@@ -302,6 +330,9 @@ async def search_knowledge_base(payload: SearchRequest) -> dict[str, Any]:
 
     授权下推在领域层完成（先算可检索发布单元集合，再在 SQL 里过滤）：
     空集合直接返回空结果；权限数据不可用则 503，不做降级检索。
+
+    Args:
+        payload: #07 请求体；`mode` 决定走哪条通道，授权块已由路由依赖校验过。
     """
     query = SearchQuery(
         query=payload.query,
@@ -317,26 +348,27 @@ async def search_knowledge_base(payload: SearchRequest) -> dict[str, Any]:
         logger.error("#07 自然语言检索向量化不可用：{}", exc)
         raise ContractApiError(INTERNAL_ERROR, "向量化依赖暂不可用，请稍后重试。") from exc
 
-    return {
-        "request_id": payload.request_id,
-        "hits": [
-            {
-                "resource_type": hit.resource_type,
-                "resource_id": hit.resource_id,
-                "publication_id": hit.publication_id,
-                "record_id": hit.record_id,
-                "version_id": hit.version_id,
-                "revision": hit.revision,
-                "knowledge_no": hit.knowledge_no,
-                "chunk_id": hit.chunk_id,
-                "title": hit.title,
-                "snippet": hit.snippet,
-                "page_from": hit.page_from,
-                "page_to": hit.page_to,
-                "score": hit.score,
-            }
+    return SearchResponse(
+        request_id=payload.request_id,
+        hits=[
+            SearchHitItem(
+                resource_type=hit.resource_type,
+                resource_id=hit.resource_id,
+                publication_id=hit.publication_id,
+                record_id=hit.record_id,
+                version_id=hit.version_id,
+                revision=hit.revision,
+                knowledge_no=hit.knowledge_no,
+                chunk_id=hit.chunk_id,
+                title=hit.title,
+                snippet=hit.snippet,
+                page_from=hit.page_from,
+                page_to=hit.page_to,
+                score=hit.score,
+            )
             for hit in result.hits
         ],
-        "returned_count": len(result.hits),
-        "no_evidence": result.no_evidence,
-    }
+        # 条数由 hits 自身推导，两个字段不可能对不上
+        returned_count=len(result.hits),
+        no_evidence=result.no_evidence,
+    )

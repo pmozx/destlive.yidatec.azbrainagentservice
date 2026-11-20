@@ -11,7 +11,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from app.core.validator import ensure_non_blank
 from app.modules.kb.publication.schema import canonical_content_hash
@@ -258,7 +258,7 @@ class EntryQueryResponse(BaseModel):
     version_id: str
     revision: int
     knowledge_no: str
-    metadata: dict[str, Any]
+    metadata: dict[str, JsonValue] = Field(description="发布单元元数据快照，原样回带 GSI 提交时的键值")
     content_hash: str
     chunks: list[EntryBaselineChunk]
     searchable: bool

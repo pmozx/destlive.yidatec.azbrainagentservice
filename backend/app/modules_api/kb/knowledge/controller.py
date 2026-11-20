@@ -5,7 +5,7 @@
 共用 ``/entries/{publication_id}`` 路径与同一个幂等域。
 """
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import Depends, Request, status
 from fastapi.responses import JSONResponse
@@ -50,13 +50,16 @@ async def create_knowledge_entry(
     request: Request,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: EntryWriteRequest,
-) -> dict[str, Any] | JSONResponse:
+) -> EntryWriteReceipt | JSONResponse:
     """T3.2：首发防覆盖（已存在 409）、切片校验、同步向量化。"""
     replayed = replay_response(reservation)
     if replayed is not None:
         return replayed
     receipt = await create_entry(payload)
-    await record_receipt(request, reservation, status_code=status.HTTP_201_CREATED, body=receipt)
+    # 幂等台账存序列化后的回执：重试回放要与首次响应逐字相同
+    await record_receipt(
+        request, reservation, status_code=status.HTTP_201_CREATED, body=receipt.model_dump(mode="json")
+    )
     return receipt
 
 
@@ -68,7 +71,7 @@ async def create_knowledge_entry(
 async def query_knowledge_entry(
     publication_id: str,
     payload: EntryQueryRequest,
-) -> dict[str, Any]:
+) -> EntryQueryResponse:
     """T3.1：只读已批准快照，按历史 `record_id` 精确读取并游标分页。"""
     return await query_entry(publication_id, payload)
 
@@ -83,13 +86,15 @@ async def revise_knowledge_entry(
     request: Request,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: EntryWriteRequest,
-) -> dict[str, Any] | JSONResponse:
+) -> EntryWriteReceipt | JSONResponse:
     """T3.2：`revision` 单调 + 基线冲突 409 `STALE_REVISION` + 原子版本切换。"""
     replayed = replay_response(reservation)
     if replayed is not None:
         return replayed
     receipt = await revise_entry(publication_id, payload)
-    await record_receipt(request, reservation, status_code=status.HTTP_200_OK, body=receipt)
+    await record_receipt(
+        request, reservation, status_code=status.HTTP_200_OK, body=receipt.model_dump(mode="json")
+    )
     return receipt
 
 
@@ -103,13 +108,19 @@ async def delete_knowledge_entry(
     request: Request,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: EntryDeleteRequest,
-) -> dict[str, Any] | JSONResponse:
+) -> EntryDeleteReceipt | JSONResponse:
     """T3.2：删除后不可召回，幂等台账留墓碑（`expires_at=NULL`）。"""
     replayed = replay_response(reservation)
     if replayed is not None:
         return replayed
     receipt = await delete_entry(publication_id, payload)
-    await record_receipt(request, reservation, status_code=status.HTTP_200_OK, body=receipt, tombstone=True)
+    await record_receipt(
+        request,
+        reservation,
+        status_code=status.HTTP_200_OK,
+        body=receipt.model_dump(mode="json"),
+        tombstone=True,
+    )
     return receipt
 
 
@@ -121,7 +132,7 @@ async def delete_knowledge_entry(
     summary="#07 关键词 / 自然语言检索",
     response_model=SearchResponse,
 )
-async def search_knowledge(payload: SearchRequest) -> dict[str, Any]:
+async def search_knowledge(payload: SearchRequest) -> SearchResponse:
     """T4.1 / T4.2：按 ``mode`` 走关键词或语义通道，两条通道共用授权下推与契约投影。"""
     return await search_knowledge_base(payload)
 
@@ -139,11 +150,17 @@ async def deactivate_knowledge_entry(
     request: Request,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: EntryDeactivateRequest,
-) -> dict[str, Any] | JSONResponse:
+) -> EntryDeactivateReceipt | JSONResponse:
     """T6.3：停用后不参与检索与引用；保留内容供审计，幂等台账留墓碑（`expires_at=NULL`）。"""
     replayed = replay_response(reservation)
     if replayed is not None:
         return replayed
     receipt = await deactivate_entry(publication_id, payload)
-    await record_receipt(request, reservation, status_code=status.HTTP_200_OK, body=receipt, tombstone=True)
+    await record_receipt(
+        request,
+        reservation,
+        status_code=status.HTTP_200_OK,
+        body=receipt.model_dump(mode="json"),
+        tombstone=True,
+    )
     return receipt

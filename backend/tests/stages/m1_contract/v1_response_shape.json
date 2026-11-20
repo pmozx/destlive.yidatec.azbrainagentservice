@@ -428,7 +428,7 @@
         "chunks": "type=array,items=EntryBaselineChunk",
         "content_hash": "type=string",
         "knowledge_no": "type=string",
-        "metadata": "type=object,additionalProperties=true",
+        "metadata": "type=object,additionalProperties=JsonValue",
         "next_cursor": "anyOf=type=string|type=null",
         "publication_id": "type=string",
         "record_id": "type=string",
@@ -467,6 +467,10 @@
         "success": "type=boolean",
         "version_id": "type=string"
       }
+    },
+    "JsonValue": {
+      "required": [],
+      "properties": {}
     },
     "ParseJobReceipt": {
       "required": [
