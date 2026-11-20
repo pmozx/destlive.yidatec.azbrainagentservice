@@ -326,6 +326,17 @@ uv run ruff format .       # 格式化
 cd ../frontend && npm run build   # 前端构建校验
 ```
 
+### 注释闸门
+
+docstring 与 `Any` 的规格见 [`docs/coding-standards.md`](docs/coding-standards.md)。改完后端代码跑一次：
+
+```bash
+python backend/scripts/check_docstrings.py          # 只看本次改动碰到的函数
+python backend/scripts/check_docstrings.py --all    # 全量体检
+```
+
+它是**手动**闸门——不挂 CI、不挂 git hook、不加 pre-commit 依赖，靠自觉执行。默认只报告「本次改动碰到的函数」，存量债不报；但「有返回值的公开函数必须有返回值标注」这一条任何时候都全量校验，全仓必须为零。
+
 当前基线：**132 passed**。测试按被测对象分四个包（约定见 [`backend/tests/README.md`](backend/tests/README.md)）：
 
 | 包 | 用例 | 内容 |
