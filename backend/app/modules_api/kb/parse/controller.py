@@ -4,7 +4,7 @@
 ``app.modules.kb.parse_job.pipeline``，任务状态机与落库在 ``app.modules.kb.parse_job.service``。
 """
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, Request, status
 from fastapi.responses import JSONResponse
@@ -47,7 +47,7 @@ async def create_parse_job(
     background: BackgroundTasks,
     reservation: Annotated[Reservation, Depends(parse_idempotent_job)],
     payload: ParseJobRequest,
-) -> dict[str, Any] | JSONResponse:
+) -> ParseJobReceipt | JSONResponse:
     """T2.1：202 受理 + `job_id` 幂等 + `file_url` 拉取与 10MB/类型校验。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -61,7 +61,10 @@ async def create_parse_job(
         # 任务行已提交后再挂后置任务：否则后台读不到未提交的行（POC 期坑）
         background.add_task(run_parse_job, payload=payload, content=content)
     receipt = accepted_response(payload, snapshot)
-    await record_receipt(request, reservation, status_code=status.HTTP_202_ACCEPTED, body=receipt)
+    # 幂等台账存序列化后的回执：重试回放要与首次响应逐字相同
+    await record_receipt(
+        request, reservation, status_code=status.HTTP_202_ACCEPTED, body=receipt.model_dump(mode="json")
+    )
     return receipt
 
 
@@ -71,7 +74,7 @@ async def create_parse_job(
     response_model=ParseJobStatus,
     response_model_exclude_none=True,
 )
-async def get_parse_job(job_id: str) -> dict[str, Any]:
+async def get_parse_job(job_id: str) -> ParseJobStatus:
     """T2.2：四态状态机 + progress；`failed` 走 200 + `error_code`（任务失败 ≠ 请求失败）。"""
     snapshot = await get_parse_job_snapshot(job_id)
     if snapshot is None:

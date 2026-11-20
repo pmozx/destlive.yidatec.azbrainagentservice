@@ -1,4 +1,4 @@
-"""`#01` 提交解析任务的请求 Schema（手册 §六.01 字段逐条对应）。"""
+"""`#01` / `#02` 的请求与响应 Schema（手册 §六.01 / §六.02 字段逐条对应）。"""
 
 from typing import Any
 
@@ -73,13 +73,59 @@ class ParseJobReceipt(BaseModel):
     message: str
 
 
+class ParseResultPage(BaseModel):
+    """`#02` 页图：GSI 直接打开 ``image_url`` 预览，对象键等内部字段不外泄。"""
+
+    page_no: int = Field(description="页码，从 1 开始")
+    width: int = Field(description="预览图宽度（像素）")
+    height: int = Field(description="预览图高度（像素）")
+    image_url: str = Field(description="对象存储的预签名 GET URL，有效期覆盖编辑预览")
+
+
+class ParseResultChunk(BaseModel):
+    """`#02` 切片：正文与页码定位。
+
+    产物落库时会被后台编辑流程追加 ``edited`` / ``edited_time``（见
+    ``app.modules.kb.parse_job.admin_service``），那是审核台账、只在管理端可见；
+    本模型显式忽略模型外的键，不让内部台账漏进契约。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    seq: int = Field(description="切片顺序，从 1 开始，本次列表内唯一")
+    heading: str | None = Field(default=None, description="切片小标题，无则省略")
+    content: str = Field(description="完整切片正文；向量由 AI 生成，不返回")
+    page_from: int | None = Field(default=None, description="起始页，从 1 开始；无分页内容时省略")
+    page_to: int | None = Field(default=None, description="结束页；无分页内容时省略")
+    source_type: str | None = Field(default=None, description="内容来源类型，如 text")
+
+
+class ParseSuggested(BaseModel):
+    """`#02` 建议元数据：页面已填值优先，缺失时从正文推导。"""
+
+    title: str | None = Field(default=None, description="建议标题，用户可修改")
+    summary: str | None = Field(default=None, description="建议摘要")
+    tags: list[str] | None = Field(default=None, description="建议标签")
+
+
+class ParseJobResult(BaseModel):
+    """`#02` 成功态产物；文档与 FAQ 共用同一结构。"""
+
+    file_name: str | None = Field(default=None, description="原始文件名")
+    suggested_doc_type: str | None = Field(default=None, description="AI 建议的文档分类，不改变 GSI 业务状态")
+    suggested: ParseSuggested | None = Field(default=None, description="AI 建议元数据")
+    pages: list[ParseResultPage] = Field(description="页图；无可用页图时为空数组，不伪造图像 URL")
+    chunks: list[ParseResultChunk] = Field(description="解析后的切片，不含 embedding 或向量字段")
+    warnings: list[str] = Field(default_factory=list, description="非致命告警，无告警返回空数组")
+
+
 class ParseJobStatus(BaseModel):
     """`#02` 任务快照：成功带 result，失败带 error_code（任务失败 ≠ 请求失败）。"""
 
     job_id: str
     status: str
     progress: int
-    result: dict[str, Any] | None = None
+    result: ParseJobResult | None = None
     error_code: str | None = None
     error_message: str | None = None
 

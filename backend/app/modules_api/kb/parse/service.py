@@ -31,7 +31,13 @@ from app.modules.kb.parse_job.service import KbParseJobService, ParseJobSnapshot
 from app.modules.kb.parse_result.preview import refresh_pages
 
 from ...base.errors import DEFAULT_MESSAGES, INVALID_REQUEST, PARSE_FAILED, PAYLOAD_TOO_LARGE, ContractApiError
-from .schema import ParseJobRequest
+from .schema import (
+    ParseJobReceipt,
+    ParseJobRequest,
+    ParseJobResult,
+    ParseJobStatus,
+    ParseSuggested,
+)
 
 PARSE_JOB_SERVICE = KbParseJobService()
 
@@ -116,38 +122,54 @@ async def get_parse_job_snapshot(job_id: str) -> ParseJobSnapshot | None:
     return await PARSE_JOB_SERVICE.get_snapshot(job_id)
 
 
-def accepted_response(payload: ParseJobRequest, snapshot: ParseJobSnapshot) -> dict[str, Any]:
-    """`#01` 202 受理回执：只回任务 ID 与当前状态，不提前透露结果。"""
-    return {
-        "job_id": payload.job_id,
-        "status": snapshot.status,
-        "message": "任务已受理，请查询结果。",
-    }
+def accepted_response(payload: ParseJobRequest, snapshot: ParseJobSnapshot) -> ParseJobReceipt:
+    """`#01` 202 受理回执：只回任务 ID 与当前状态，不提前透露结果。
+
+    Args:
+        payload: 已通过校验的请求体，`job_id` 取自这里（与入库的任务行一致）。
+        snapshot: 受理后读回的任务快照，`status` 取它而不是请求。
+    """
+    return ParseJobReceipt(job_id=payload.job_id, status=snapshot.status, message="任务已受理，请查询结果。")
 
 
-def status_response(snapshot: ParseJobSnapshot) -> dict[str, Any]:
-    """`#02` 响应投影：成功带 result，失败带 error_code（HTTP 仍为 200）。"""
-    body: dict[str, Any] = {
-        "job_id": snapshot.job_id,
-        "status": snapshot.status,
-        "progress": snapshot.progress,
-    }
+def status_response(snapshot: ParseJobSnapshot) -> ParseJobStatus:
+    """`#02` 响应投影：成功带 result，失败带 error_code（HTTP 仍为 200）。
+
+    Args:
+        snapshot: 任务快照；四态中只有 ``succeeded`` 带产物、``failed`` 带错误码。
+    """
     if snapshot.status == "succeeded":
-        result: dict[str, Any] = {
-            # 页图是对象存储的预签名 URL，按当前配置重签：库里存的那份只作快照
-            "pages": refresh_pages(snapshot.pages or []),
-            "chunks": snapshot.chunks or [],
-            "warnings": snapshot.warnings or [],
-        }
-        file_name = str(snapshot.file_meta.get("file_name") or "").strip()
-        if file_name:
-            result["file_name"] = file_name
-        if snapshot.suggested_doc_type:
-            result["suggested_doc_type"] = snapshot.suggested_doc_type
-        if snapshot.suggested:
-            result["suggested"] = snapshot.suggested
-        body["result"] = result
+        return ParseJobStatus(
+            job_id=snapshot.job_id,
+            status=snapshot.status,
+            progress=snapshot.progress,
+            result=_result_of(snapshot),
+        )
     if snapshot.status == "failed":
-        body["error_code"] = snapshot.error_code or PARSE_FAILED
-        body["error_message"] = snapshot.error_message or DEFAULT_MESSAGES[PARSE_FAILED]
-    return body
+        return ParseJobStatus(
+            job_id=snapshot.job_id,
+            status=snapshot.status,
+            progress=snapshot.progress,
+            error_code=snapshot.error_code or PARSE_FAILED,
+            error_message=snapshot.error_message or DEFAULT_MESSAGES[PARSE_FAILED],
+        )
+    return ParseJobStatus(job_id=snapshot.job_id, status=snapshot.status, progress=snapshot.progress)
+
+
+def _result_of(snapshot: ParseJobSnapshot) -> ParseJobResult:
+    """成功态产物投影。
+
+    页图按当前配置重签 ``image_url``（库里存的那份只作快照）；切片经
+    ``ParseResultChunk`` 收窄，后台的 ``edited`` / ``edited_time`` 不外泄。
+
+    Args:
+        snapshot: 任务快照；调用方已确认状态为 ``succeeded``。
+    """
+    return ParseJobResult(
+        file_name=str(snapshot.file_meta.get("file_name") or "").strip() or None,
+        suggested_doc_type=snapshot.suggested_doc_type or None,
+        suggested=ParseSuggested.model_validate(snapshot.suggested) if snapshot.suggested else None,
+        pages=refresh_pages(snapshot.pages or []),
+        chunks=snapshot.chunks or [],
+        warnings=snapshot.warnings or [],
+    )

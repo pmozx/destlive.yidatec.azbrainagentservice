@@ -480,6 +480,20 @@
         "status": "type=string"
       }
     },
+    "ParseJobResult": {
+      "required": [
+        "chunks",
+        "pages"
+      ],
+      "properties": {
+        "chunks": "type=array,items=ParseResultChunk",
+        "file_name": "anyOf=type=string|type=null",
+        "pages": "type=array,items=ParseResultPage",
+        "suggested": "anyOf=ParseSuggested|type=null",
+        "suggested_doc_type": "anyOf=type=string|type=null",
+        "warnings": "type=array,items=type=string"
+      }
+    },
     "ParseJobStatus": {
       "required": [
         "job_id",
@@ -491,8 +505,44 @@
         "error_message": "anyOf=type=string|type=null",
         "job_id": "type=string",
         "progress": "type=integer",
-        "result": "anyOf=type=object,additionalProperties=true|type=null",
+        "result": "anyOf=ParseJobResult|type=null",
         "status": "type=string"
+      }
+    },
+    "ParseResultChunk": {
+      "required": [
+        "content",
+        "seq"
+      ],
+      "properties": {
+        "content": "type=string",
+        "heading": "anyOf=type=string|type=null",
+        "page_from": "anyOf=type=integer|type=null",
+        "page_to": "anyOf=type=integer|type=null",
+        "seq": "type=integer",
+        "source_type": "anyOf=type=string|type=null"
+      }
+    },
+    "ParseResultPage": {
+      "required": [
+        "height",
+        "image_url",
+        "page_no",
+        "width"
+      ],
+      "properties": {
+        "height": "type=integer",
+        "image_url": "type=string",
+        "page_no": "type=integer",
+        "width": "type=integer"
+      }
+    },
+    "ParseSuggested": {
+      "required": [],
+      "properties": {
+        "summary": "anyOf=type=string|type=null",
+        "tags": "anyOf=type=array,items=type=string|type=null",
+        "title": "anyOf=type=string|type=null"
       }
     },
     "SearchHitItem": {
