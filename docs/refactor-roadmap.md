@@ -21,7 +21,7 @@
 | 编号 | 候选 | 推荐强度 | 状态 | 证据起点 |
 |---|---|---|---|---|
 | C2 + C3 + C9 | 查询层类型化：`Query` / `Condition` / `PageRequest` 收口 | Strong | ✅ **已完成** | `backend/app/core/query.py` |
-| C7 | `rich_print` 477 行，实际只用了 1 个函数 | Strong | 待办（**可直接开工**） | `backend/app/core/rich_print.py` |
+| C7 | `rich_print` 477 行，实际只用了 1 个函数 | Strong | ✅ **已完成** | `backend/app/core/rich_print.py` |
 | C8 | docstring 变成可校验的规格 | Strong | 待办（等 retro 产出） | 全仓 926 个函数 |
 | C9 剩余 | 裸 `-> Any` 分级清扫 | Strong | 待办（与 C8 合并） | 全仓 20 处裸 `-> Any` |
 | C1 | `lifespan` 从 153 行函数变成步骤表 | Strong | 待办（需先 grilling） | `backend/app/__init__.py` |
@@ -32,7 +32,9 @@
 
 ---
 
-## 三、已完成：查询层类型化
+## 三、已完成
+
+### 查询层类型化（C2 + C3 + C9 的查询层部分）
 
 **解决了什么**：同一套查询语义曾有两处实现（`CRUDBase` 与 `SbpReadCRUD` 各自解析条件构造），分页换算散在 24 处手写，类型在 `search: Any` / `preload: list[str | Any]` 上泄漏。现在查询语义只有一个实现，分页是值对象，类型能静态校验。
 
@@ -53,12 +55,19 @@
 
 **这次暴露的流程问题，下一轮要避免**：8 张票被一次提交落地，`expand → migrate → contract` 的分批没有真的发生（瓶颈是其中一张票的验收标准写成了终态，把其余票的工作全部提前吃掉）。**下一轮若票数超过 4 张，要求按批次提交，每批独立可绿。**
 
+### C7：`rich_print` 只留 `pretty_log`
+
+477 行降到 37 行。原 16 个函数里 15 个全仓零引用（`render` / `markdown_*` / `json_*` / 文件读写几组以及它们的私有辅助），三个调用点都只导入 `pretty_log`，签名与输出格式未变。
+
+- 删除前先做全仓 grep：15 处匹配全部落在 `rich_print.py` 自己文件内
+- 三个调用点做了导入冒烟：`modules_api/base/deps.py:27`、`modules_api/base/test_utils/controller.py:16`、`tests/contract/debug_signed_headers.py:21`
+- commit `1ecb582`（−462 / +17），已快进合入 `develop`
+
+这一条不需要 spec 和 tickets —— 纯删除，调用面已经用 grep 加导入冒烟锁死。
+
 ---
 
 ## 四、待办候选的证据摘要
-
-**C7 — `rich_print`（建议下一轮就做）**
-477 行的打印模块，实际只有 `pretty_log` 在被使用，调用点 2 处：`backend/app/modules_api/base/deps.py:27`、`backend/app/modules_api/base/test_utils/controller.py:16`。删掉其余约 10 个函数，给留下的那个补上类型标注，调用点一行不改。同时清掉仓库里第 4 种 docstring 格式。**零风险的正反馈，不需要 spec 和 tickets，一个 `/implement` 就够。**
 
 **C8 — docstring 规格**
 926 个函数签名里 850 个没有参数说明，且注释密度极不均匀（有的是长篇，有的是零）。目标不是「多写注释」，而是让 docstring 变成一条**可校验的规格**：函数必须有参数与返回值说明，由 ruff 的 pydocstyle 规则守住。**不要现在凭空定标准** —— 等 retro 从这次 87 个已按新写法落地的文件里归纳。
@@ -85,14 +94,13 @@
 
 ## 五、建议顺序
 
-1. **C7** —— 随时可开，零冲突，先把正反馈拿到手
-2. **C8 + C9 剩余** —— 等 retro 的产出，做成标准 + ruff 闸门
-3. **C1** —— 一轮 grilling 后落地
-4. **C4** —— 单独一轮，最大一块
-5. **C5 / C6** —— 各自一轮
-6. **C10** —— 等你裁决，不是排期项
+1. **C8 + C9 剩余** —— 等 retro 的产出，做成标准 + ruff 闸门
+2. **C1** —— 一轮 grilling 后落地
+3. **C4** —— 单独一轮，最大一块
+4. **C5 / C6** —— 各自一轮
+5. **C10** —— 等你裁决，不是排期项
 
-除 C7，其余都**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
+C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
 
 ---
 
