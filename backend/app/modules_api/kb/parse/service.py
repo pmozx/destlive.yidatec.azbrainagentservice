@@ -2,8 +2,9 @@
 
 分工：
 - 字段校验（必填 / FAQ 条件必填 / 枚举）在 ``schema.py``；
-- 流水线（类型白名单、容量上限、拉取、解析、切片/FAQ、页图、建议、进度与产物回写）在
-  ``app.modules.kb.parse_job.pipeline``；
+- 解析能力（类型白名单、容量上限、拉取、解析、切片/FAQ、页图、建议）在
+  ``app.modules.kb.parse_job.pipeline``；执行编排（步骤顺序、台账、续跑起点）在
+  ``app.modules.kb.parse_job.runner``；
 - 任务状态机与落库在 ``app.modules.kb.parse_job.service``；
 - 本层只剩三件事：请求投影（Pydantic → 领域入参）、领域异常 → 契约码、响应投影。
 
@@ -22,9 +23,10 @@ from app.modules.kb.parse_job.pipeline import (
     ParseFileTooLargeError,
     ParseInvalidRequestError,
     fetch_file as _fetch_file,
-    run_parse_job as _run_parse_job,
     validate_file_request as _validate_file_request,
 )
+from app.modules.kb.parse_job.runner import ParseRequest
+from app.modules.kb.parse_job.runner import run_parse_job as _run_parse_job
 from app.modules.kb.parse_job.service import KbParseJobService, ParseJobSnapshot
 from app.modules.kb.parse_result.preview import refresh_pages
 
@@ -84,22 +86,28 @@ def _file_meta(payload: ParseJobRequest) -> dict[str, Any]:
 
 
 async def run_parse_job(payload: ParseJobRequest, content: bytes) -> None:
-    """响应后置任务：转交领域流水线，并补上「任务失败」的契约词汇。
+    """响应后置任务：把契约请求投影成一次执行，并补上「任务失败」的契约词汇。
 
     失败码与兜底话术落库后由 ``#02`` 原样回传，属于契约侧的词汇，所以由本层注入。
+
+    Args:
+        payload: ``#01`` 的请求体（已通过字段校验）。
+        content: 202 之前同步拉下来的原件字节。
     """
     await _run_parse_job(
-        job_id=payload.job_id,
-        file_name=payload.file_name,
-        data=content,
-        chunk_enabled=payload.options.chunk,
-        resource_type=payload.resource_type,
-        prompt_text=payload.prompt_text,
-        model_key=payload.model_key,
-        metadata=payload.metadata,
-        language=payload.options.language,
-        failure_code=PARSE_FAILED,
-        failure_message=DEFAULT_MESSAGES[PARSE_FAILED],
+        ParseRequest(
+            job_id=payload.job_id,
+            file_name=payload.file_name,
+            data=content,
+            chunk_enabled=payload.options.chunk,
+            resource_type=payload.resource_type,
+            prompt_text=payload.prompt_text,
+            model_key=payload.model_key,
+            metadata=payload.metadata,
+            language=payload.options.language,
+            failure_code=PARSE_FAILED,
+            failure_message=DEFAULT_MESSAGES[PARSE_FAILED],
+        )
     )
 
 

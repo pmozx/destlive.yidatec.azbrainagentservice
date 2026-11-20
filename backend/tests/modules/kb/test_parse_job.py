@@ -302,7 +302,7 @@ async def test_build_pages_uploads_previews_to_object_storage(monkeypatch) -> No
     page.close()
     document.close()
 
-    pages, page_warnings, page_error = await pipeline._build_pages("job-preview", buffer.getvalue())
+    pages, page_warnings, page_error = await pipeline.build_pages("job-preview", buffer.getvalue())
     assert page_warnings == []
     assert page_error is None
     assert [(key, content_type) for key, _, content_type in fake.uploads] == [

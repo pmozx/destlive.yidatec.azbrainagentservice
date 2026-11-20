@@ -1,6 +1,6 @@
 """解析任务管理服务：列表 / 详情（只读） + 产物切片编辑 + 管理端自助提交解析。
 
-管理端提交与契约 ``#01`` 走**同一条流水线**（``parse_job.pipeline.run_parse_job``）：
+管理端提交与契约 ``#01`` 走**同一条流水线**（``parse_job.runner.run_parse_job``）：
 文件来源从 ``file_url`` 换成上传，但解析、切片、页图、建议完全一致——否则同一个文件
 经两个入口会解析出不同切片。
 
@@ -17,7 +17,6 @@
 
 import asyncio
 import re
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,9 +44,9 @@ from .pipeline import (
     ParseFileTooLargeError,
     ParseInvalidRequestError,
     max_file_bytes,
-    run_parse_job,
     validate_file_request,
 )
+from .runner import ParseRequest
 from .schema import (
     KbParseChunkOutSchema,
     KbParseChunkUpdateSchema,
@@ -104,49 +103,6 @@ def _page_of(value: Any) -> int | None:
     """页号：负数/脏值当缺失（发布单元侧只收非负整数）。"""
     number = _int_of(value)
     return number if number is not None and number >= 0 else None
-
-
-@dataclass(frozen=True)
-class ParseSubmitTask:
-    """一次提交的「待执行」参数（响应后才跑，不随请求事务存活）。
-
-    ``data`` 为空=重跑：流水线按 ``object_key`` → ``file_url`` 自己重新取原件。
-    """
-
-    job_id: str
-    file_name: str
-    data: bytes | None
-    chunk_enabled: bool
-    resource_type: str
-    prompt_text: str | None
-    model_key: str | None
-    metadata: dict[str, Any]
-    language: str
-    attempt: int = 1
-    from_step: str | None = None
-    object_key: str | None = None
-    file_url: str | None = None
-
-
-async def run_submitted_parse(task: ParseSubmitTask) -> None:
-    """后台任务入口：把提交参数转成流水线关键字参数（签名只在这两处对齐一次）。"""
-    await run_parse_job(
-        job_id=task.job_id,
-        file_name=task.file_name,
-        data=task.data,
-        chunk_enabled=task.chunk_enabled,
-        resource_type=task.resource_type,
-        prompt_text=task.prompt_text,
-        model_key=task.model_key,
-        metadata=task.metadata,
-        language=task.language,
-        failure_code=PARSE_FAILED,
-        failure_message=PARSE_FAILED_MESSAGE,
-        attempt=task.attempt,
-        from_step=task.from_step,
-        object_key=task.object_key,
-        file_url=task.file_url,
-    )
 
 
 class KbParseJobAdminService:
@@ -242,12 +198,19 @@ class KbParseJobAdminService:
                 msg="预处理 PDF 已不可用，请从预处理步骤重跑。", status_code=status.HTTP_404_NOT_FOUND
             ) from exc
 
-    async def retry(self, job_id: str, *, from_step: str | None = None) -> tuple[KbParseJobOutSchema, ParseSubmitTask]:
+    async def retry(self, job_id: str, *, from_step: str | None = None) -> tuple[KbParseJobOutSchema, ParseRequest]:
         """重跑：把失败/卡死的任务重新排队，从失败那一步继续（响应后执行）。
 
         只接受 failed / running；succeeded 只在 ``from_step=chunk`` 时放行（换切块口径
         重算切片，不重新解析），其余情况一律拒掉。起点由流水线自己再往前回退到
         「前序快照齐全」的位置，这里只做透传。
+
+        Args:
+            job_id: 契约任务标识。
+            from_step: 期望的起点；``None`` 表示交给上一轮的失败步骤决定。
+
+        Returns:
+            tuple[KbParseJobOutSchema, ParseRequest]: 任务视图与待执行的请求。
         """
         snapshot, reason = await PARSE_JOB_SERVICE.requeue(job_id, from_step=from_step)
         if snapshot is None:
@@ -289,14 +252,14 @@ class KbParseJobAdminService:
         await STEP_SERVICE.finish(stalled.id, status=STEP_FAILED, error_code="STEP_STALLED", error_message=reason)
         await PARSE_JOB_SERVICE.fail(job_id, error_code=PARSE_STALLED, error_message=reason, attempt=job.attempt)
 
-    def _retry_task(self, job: Any, *, from_step: str | None) -> ParseSubmitTask:
+    def _retry_task(self, job: Any, *, from_step: str | None) -> ParseRequest:
         """从任务快照还原重跑参数：原件走对象存储，缺了就退回当初的 ``file_url``。"""
         meta = dict(job.file_meta or {})
         file_name = str(meta.get("file_name") or "").strip()
         if not file_name:
             raise CustomException(msg="任务快照里没有文件名，无法重跑。", status_code=status.HTTP_400_BAD_REQUEST)
         options = meta.get("options") if isinstance(meta.get("options"), dict) else {}
-        return ParseSubmitTask(
+        return ParseRequest(
             job_id=job.uuid,
             file_name=file_name,
             data=None,
@@ -306,6 +269,8 @@ class KbParseJobAdminService:
             model_key=meta.get("model_key"),
             metadata=self._retry_metadata(meta),
             language=str(options.get("language") or "zh-CN"),
+            failure_code=PARSE_FAILED,
+            failure_message=PARSE_FAILED_MESSAGE,
             attempt=job.attempt,
             from_step=from_step,
             object_key=str(meta.get("object_key") or "") or None,
@@ -329,11 +294,23 @@ class KbParseJobAdminService:
         language: str,
         prompt_text: str | None,
         model_key: str | None,
-    ) -> tuple[KbParseJobOutSchema, ParseSubmitTask | None]:
+    ) -> tuple[KbParseJobOutSchema, ParseRequest | None]:
         """上传并建任务：返回 ``(任务视图, 待执行参数)``，``None`` 表示任务行已存在不重跑。
 
         校验顺序与 ``#01`` 一致：先看类型/大小（不产生任务行），再落原件，最后建任务。
         原件留存失败只告警不阻断：解析用的是内存里的字节，不依赖对象存储。
+
+        Args:
+            upload: 上传的文件。
+            resource_type: ``document`` 或 ``faq``。
+            chunk_enabled: 是否生成切片（FAQ 忽略此项）。
+            language: FAQ 提取语言。
+            prompt_text: FAQ 提取提示词。
+            model_key: 模型标识；``None`` 走用途槽位。
+
+        Returns:
+            tuple[KbParseJobOutSchema, ParseRequest | None]: 任务视图与待执行请求；
+            任务行已存在时为 ``None``。
         """
         file_name = upload.filename or "upload"
         data = await self._read_limited(upload)
@@ -371,7 +348,7 @@ class KbParseJobAdminService:
         )
         if not created:
             return out, None
-        return out, ParseSubmitTask(
+        return out, ParseRequest(
             job_id=job_id,
             file_name=file_name,
             data=data,
@@ -381,6 +358,8 @@ class KbParseJobAdminService:
             model_key=model_key,
             metadata=metadata,
             language=language,
+            failure_code=PARSE_FAILED,
+            failure_message=PARSE_FAILED_MESSAGE,
         )
 
     async def update_chunk(self, job_id: str, data: KbParseChunkUpdateSchema) -> KbParseChunkOutSchema:

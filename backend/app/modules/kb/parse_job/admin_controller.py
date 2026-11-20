@@ -19,7 +19,8 @@ from app.core.dependencies import db_getter
 from app.core.query import PageRequest
 from app.core.router_class import ApiLogRoute
 
-from .admin_service import KbParseJobAdminService, run_submitted_parse
+from .admin_service import KbParseJobAdminService
+from .runner import run_parse_job
 from .schema import (
     KbParseChunkOutSchema,
     KbParseChunkUpdateSchema,
@@ -140,8 +141,10 @@ async def retry_parse_job_controller(
     data: Annotated[KbParseRetrySchema | None, Body(description="重跑起点（缺省=上一轮失败步骤）")] = None,
 ) -> JSONResponse:
     """重跑失败/卡住的任务：从失败那一步继续，之前的步骤复用台账里的产物快照。"""
-    out, task = await KbParseJobAdminService(db).retry(job_id, from_step=data.from_step if data else None)
-    background.add_task(run_submitted_parse, task)
+    out, request = await KbParseJobAdminService(db).retry(
+        job_id, from_step=data.from_step if data else None
+    )
+    background.add_task(run_parse_job, request)
     return SuccessResponse(data=out, msg="重跑已受理")
 
 
@@ -161,7 +164,7 @@ async def upload_parse_job_controller(
     model_key: Annotated[str | None, Form(max_length=64, description="模型键")] = None,
 ) -> JSONResponse:
     """同步校验与落原件、建任务，解析在响应后执行；失败属于任务结果（列表看 ``error_code``）。"""
-    out, task = await KbParseJobAdminService(db).submit_upload(
+    out, request = await KbParseJobAdminService(db).submit_upload(
         file,
         resource_type=resource_type,
         chunk_enabled=chunk,
@@ -169,8 +172,8 @@ async def upload_parse_job_controller(
         prompt_text=prompt_text,
         model_key=model_key,
     )
-    if task is not None:
-        background.add_task(run_submitted_parse, task)
+    if request is not None:
+        background.add_task(run_parse_job, request)
     return SuccessResponse(data=out, msg="解析任务已受理")
 
 
