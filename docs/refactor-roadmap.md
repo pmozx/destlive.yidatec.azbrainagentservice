@@ -248,7 +248,7 @@
 
 **解决了什么**：多副本部署下会话状态无处可放——Windows 开发机上「没有 checkpoint 表」只是这个问题的投影，不是根因；模型这层的读表 / 构造 / 快照挤在一处，内容解析还有两份实现（推理块会被当成正文拼进答案）；系统级提示词只能写死在代码里，改一句措辞要发版；「模型 + 提示词 + 工具」没有配置落点。七张票：`01-checkpointer` / `02-model-runtime` / `03-prompt-templates` / `04-agent-assembly` / `05-generation-seam` / `06-switch-to-agent` / `07-remove-fallback-and-docs`。
 
-**落地物**（七笔，commit `6bd1362` / `471bc84` / `beeacd9` / `a730601` / 本笔）：
+**落地物**（七张票、六笔提交：`6bd1362`（01–03）/ `4fc6194`（依赖说明）/ `471bc84`（04）/ `beeacd9`（05）/ `a730601`（06）/ 本笔（07））：
 
 - `backend/app/core/checkpointer.py` —— `AsyncPostgresSaver` + 独立 `AsyncConnectionPool`（`open=False`，在事件循环里打开，`autocommit` + `prepare_threshold=0` 是官方 `setup()` 的前提）；`setup()` 幂等建四表；四条降级条件各有可见原因；`forget_threads` 只尽力而为
 - `backend/app/core/loops.py` —— 显式事件循环工厂。C10 记录的「过期理由」在这里变回真实约束：psycopg 异步模式拒绝 Windows 的 `ProactorEventLoop`
@@ -266,7 +266,7 @@
 1. 05 先删掉自研的流式 / 一次性出口，业务改取框架模型实例走 `ainvoke` / `astream`，内容与用量解析只留 `core/messages.py` 一份；这一步不切换行为，只为把「生成」抽成一个可替换协作者。
 2. 06 用一次性开关灰度：两条路径对调用方不可区分，失败口径（503 / 502 / 空内容兜底）逐字不变；thread 派生、预算重开、清空清理都在这一笔落地，并顺手修掉「重开后仍读旧 `_last_answer`」的真 bug。
 3. 07 按 spec 写死的撤除条件（契约脚本全绿 + 一轮复测）删掉开关与直出实现：`KB_ANSWER_AGENT_ENABLE`（含四个 `env/.env.*`）、`DirectAnswerGenerator`、`build_messages` / `_OUTPUT_RULES` / `_TURN_TEMPLATE`、以及直出专属的 `RUN_GENERATE` / `llm_config` —— 生成阶段的 run 由图自己产出。
-4. 语言与格式边界的口径归模板发布版（种子里的 `{{language}}`，默认「中文」），契约 #14 的 `options.language` 只透传；`get_answer_generator()` 保留为测试替换生成侧的唯一接缝。两条都写进 ADR-0007 的 Consequences。
+4. 语言与格式边界的口径归模板发布版（种子里的 `{{language}}`，默认「中文」）：契约 #14 的 `options.language` 写进本轮状态，由装配层每轮按同一模板重渲染（`RenderedPrompt.render()`），不在别处另开字符串替换；`get_answer_generator()` 保留为测试替换生成侧的唯一接缝。两条都写进 ADR-0007 的 Consequences。
 
 **遗留**：`ChatStreamChunk.reasoning` 已能产出但暂无生产消费者（前端折叠待接）；`checkpointer_backend()` 目前只有测试与排障脚本消费；契约脚本 `backend/tests/contract/run_chat_tests.py` 需打真实服务与库，由人决定执行时机（不进自动化范围）。
 

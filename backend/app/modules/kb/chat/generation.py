@@ -6,7 +6,8 @@
 
 实现只有一个：:class:`AgentAnswerGenerator` —— 生成交给已装配的图，多轮上下文来自
 checkpointer；线程累积超过历史字符预算时开新 thread，并用裁剪后的业务历史做本轮种子。
-灰度期的直出实现已按 spec 的撤除条件（契约脚本 + 一轮复测）删除，仓库里不再有第二条路径。
+灰度期的直出实现与它的开关已删除，仓库里不再有第二条路径；撤除前应有的契约脚本复测
+由人执行（``backend/tests/contract/run_chat_tests.py`` 要起真实服务与库，不进自动化范围）。
 
 三条约束：
 
@@ -30,9 +31,9 @@ from app.core.agents.assembly import AgentGraph, get_agent_runtime
 from app.core.checkpointer import MAX_THREAD_EPOCHS, thread_id_for_session
 from app.core.clients.llm import empty_answer, model_failure
 from app.core.exceptions import CustomException
-from app.core.messages import content_delta, content_text, reasoning_delta
+from app.core.messages import content_delta, content_text, reasoning_delta, usage_counts
 
-from .prompt import history_messages, history_turns, turn_text
+from .prompt import asked_text, history_messages, history_turns, turn_text
 from .schema import ChatEvidence
 
 
@@ -42,8 +43,8 @@ class GenerationRequest:
 
     ``history`` 是**已合规落库**的最近若干轮（``(role, content)``，正序）；``evidences``
     的编号在编排层已定死，实现只按序放进上下文，不重排。``session_id`` 用来派生 thread。
-    ``language`` 只作契约透传：语言约束已落在提示词模板的 ``{{language}}`` 变量里，本层不再
-    拼进消息（模板的发布版才是口径，见 ADR-0007 的 Consequences）。
+    ``language`` 由本层原样写进本轮状态，由装配层的动态提示词按模板的 ``{{language}}``
+    变量渲染进 system——语言口径属于模板发布版，本层不拼第二份。
     """
 
     session_id: str
@@ -153,12 +154,12 @@ class AgentAnswerGenerator:
             async for chunk, _metadata in stream:
                 if not isinstance(chunk, AIMessageChunk):
                     continue
-                usage = getattr(chunk, "usage_metadata", None) or {}
+                usage = usage_counts(chunk)
                 yield AnswerChunk(
                     delta=content_delta(chunk.content),
                     reasoning=reasoning_delta(chunk),
-                    tokens_in=int(usage.get("input_tokens") or 0),
-                    tokens_out=int(usage.get("output_tokens") or 0),
+                    tokens_in=usage[0],
+                    tokens_out=usage[1],
                 )
         except CustomException:
             raise
@@ -184,7 +185,11 @@ class AgentAnswerGenerator:
         """
         thread_id, seed = await self._thread_for(graph, request.session_id, request.history)
         messages = [*seed, HumanMessage(content=turn_text(request.evidences, request.question))]
-        payload: dict[str, Any] = {"messages": messages, "business_prompt": request.prompt_text}
+        payload: dict[str, Any] = {
+            "messages": messages,
+            "business_prompt": request.prompt_text,
+            "language": request.language,
+        }
         if request.max_tokens:
             payload["max_tokens"] = request.max_tokens
         return thread_id, payload
@@ -240,15 +245,21 @@ def _thread_config(thread_id: str) -> RunnableConfig:
 
 
 async def _thread_chars(graph: AgentGraph, thread_id: str) -> int | None:
-    """线程已累积的正文字符数；空线程返回 ``None``（区别于「有状态但为 0 字」）。
+    """线程已累积的**对话正文**字符数；空线程返回 ``None``（区别于「有状态但为 0 字」）。
 
+    只算对话本身：AI 回答全文 + human 消息里 ``问题：`` 之后的部分。证据块是每轮独立的
+    上下文（上限 ``KB_CONTEXT_MAX_CHARS``），把它计入会让带证据的轮次恒超历史预算。
     用字符而非 token：与 ``KB_HISTORY_MAX_CHARS`` 同一口径，本地也没分词器。
     """
     state = await graph.aget_state(_thread_config(thread_id))
-    messages = (getattr(state, "values", None) or {}).get("messages") or []
+    messages = (state.values or {}).get("messages") or []
     if not messages:
         return None
-    return sum(len(content_text(getattr(message, "content", ""))) for message in messages)
+    total = 0
+    for message in messages:
+        text = content_text(getattr(message, "content", ""))
+        total += len(asked_text(text)) if isinstance(message, HumanMessage) else len(text)
+    return total
 
 
 def _last_answer(state: Any) -> str:

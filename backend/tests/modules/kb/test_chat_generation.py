@@ -4,8 +4,8 @@
 
 1. **thread 与会话一一对应**：首轮用会话 ID 命名 thread，空线程用业务历史播种
    （内存版重启后模型仍能接着答，且模型看到的与业务表一致）；
-2. **超预算开新 thread**：线程累积超过 ``KB_HISTORY_MAX_CHARS`` 就换 ``:2``，并把裁剪后的
-   历史作为本轮种子；
+2. **超预算开新 thread**：线程累积的**对话正文**超过 ``KB_HISTORY_MAX_CHARS`` 就换 ``:2``，
+   并把裁剪后的历史作为本轮种子——证据块是每轮独立上下文，不计入这个预算；
 3. **失败口径不变**：没有可用智能体原样 503（不新增契约错误码）、图内异常与空回答都是 502；
 4. **流式解析口径**：正文增量不 strip、思考增量单列、用量随末片给出；
 5. **接缝是真的接缝**：把实现换成假对象后，编排的一次性与流式两条出口都照常跑通。
@@ -167,6 +167,7 @@ async def test_answer_uses_session_thread_and_seeds_empty_thread(
     assert "[1] 开通流程" in last.content
     assert last.content.rstrip().endswith("问题：如何申请 VPN？")
     assert payload["business_prompt"] == "只依据参考资料回答。"
+    assert payload["language"] == "zh-CN", "契约 #14 的语言要进本轮状态，由模板的 {{language}} 渲染"
     assert payload["max_tokens"] == 512, "契约必填的输出上限必须传进图里"
 
 
@@ -197,6 +198,20 @@ async def test_over_budget_thread_opens_next_epoch(monkeypatch: pytest.MonkeyPat
         "AIMessage",
         "HumanMessage",
     ], "新线程从业务历史重新播种"
+
+
+async def test_evidence_block_does_not_count_against_history_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """证据块不算历史：带长参考资料的一轮仍留在原 thread，不会每轮开新 epoch。"""
+    monkeypatch.setattr(settings, "KB_HISTORY_MAX_CHARS", 10)
+    long_turn = HumanMessage(content="参考资料：\n" + "很长的证据" * 100 + "\n问题：短")
+    graph = _FakeGraph(threads={"s-1": [long_turn, AIMessage(content="好")]})
+    _use(monkeypatch, graph)
+
+    await AgentAnswerGenerator().answer(_request())
+
+    thread_id, payload = graph.calls[0]
+    assert thread_id == "s-1", "只有「问题：」之后的正文与回答计入预算"
+    assert len(payload["messages"]) == 1, "线程已装得下，不重播历史"
 
 
 async def test_failures_keep_the_same_errors(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,8 +1,8 @@
 """智能体装配（``app.core.agents.assembly``）回归测试。
 
-只断言外部可观察的行为：工厂收到的参数、失败清单与默认键、指纹复用，以及业务约束在 system
-里的层级。替身都停在进程外边界：模型、模板、装配工厂、checkpointer 全部注入，不联网、不连库、
-不建真模型。
+只断言外部可观察的行为：工厂收到的参数、失败清单与默认键、指纹复用，以及业务约束与
+本轮语言在 system 里的落位。替身都停在进程外边界：模型、模板、装配工厂、checkpointer
+全部注入，不联网、不连库、不建真模型。
 """
 
 from types import SimpleNamespace
@@ -15,6 +15,7 @@ from app.core.agents.assembly import (
     AgentConfigRow,
     AgentRuntime,
     AnswerAgentState,
+    build_prompt_injector,
     compose_system_prompt,
     resolve_tool,
 )
@@ -194,3 +195,21 @@ def test_compose_system_prompt_keeps_business_first() -> None:
     assert compose_system_prompt("BONE", "  BIZ  ") == "BIZ\n\nBONE"
     assert compose_system_prompt("BONE", "   ") == "BONE"
     assert compose_system_prompt("", "BIZ") == "BIZ"
+
+
+def test_prompt_injector_renders_the_turn_language() -> None:
+    """本轮语言进模板的 ``{{language}}``：骨架按请求重渲染，业务约束仍排在前面。"""
+    template = RenderedPrompt(
+        name="kb_answer_system",
+        version=2,
+        text="回答要求：使用中文。",
+        template="回答要求：使用{{language}}。",
+        variables={"language": "中文"},
+    )
+    inject = build_prompt_injector(template)
+
+    english = inject(SimpleNamespace(state={"business_prompt": "只依据资料", "language": "English"}))
+    assert english.content == "只依据资料\n\n回答要求：使用English。", "契约 #14 的语言不能止于透传"
+
+    default = inject(SimpleNamespace(state={"business_prompt": ""}))
+    assert default.content == "回答要求：使用中文。", "没给语言就用模板默认值"

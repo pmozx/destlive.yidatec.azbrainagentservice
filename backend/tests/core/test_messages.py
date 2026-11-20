@@ -8,12 +8,14 @@
    :func:`reasoning_delta`，混进正文就是把思考当答案播给用户；
 3. **两种推理形态都认**：DeepSeek / Qwen 走 ``additional_kwargs.reasoning_content``，
    Anthropic / Responses 走内容块；
-4. **用量按轮求和**：一轮多条 AI 消息各自上报，只读最后一条会漏掉前面几步。
+4. **用量只读一处**：单条消息的 ``(输入, 输出)`` 由 :func:`usage_counts` 归一，没上报就是 0。
 """
 
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
+from types import SimpleNamespace
 
-from app.core.messages import content_delta, content_text, reasoning_delta, usage_totals
+from langchain_core.messages import AIMessage, AIMessageChunk
+
+from app.core.messages import content_delta, content_text, reasoning_delta, usage_counts
 
 
 def test_content_text_strips_and_joins_blocks() -> None:
@@ -53,16 +55,15 @@ def test_reasoning_delta_reads_both_shapes() -> None:
     assert reasoning_delta(object()) == "", "任意对象都不能让本层抛异常"
 
 
-def test_usage_totals_sums_every_message_of_the_turn() -> None:
-    """一轮多条 AI 消息（工具循环）逐条累加；一条都没上报时返回 ``None`` 而不是三个 0。"""
-    result = {
-        "messages": [
-            HumanMessage(content="问题"),
-            AIMessage(content="", usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}),
-            AIMessage(content="", usage_metadata={"input_tokens": 15, "output_tokens": 5, "total_tokens": 20}),
-        ]
-    }
+def test_usage_counts_reads_one_message() -> None:
+    """单条消息的用量：正常值原样给出；没上报、字段缺失、非整数都算 0，不猜一个数。"""
+    reported = AIMessageChunk(content="", usage_metadata={"input_tokens": 11, "output_tokens": 22, "total_tokens": 33})
 
-    assert usage_totals(result) == {"input_tokens": 25, "output_tokens": 7, "total_tokens": 32}
-    assert usage_totals({"messages": [SystemMessage(content="无用量")]}) is None
-    assert usage_totals("不是图结果") is None
+    assert usage_counts(reported) == (11, 22)
+    assert usage_counts(AIMessage(content="无用量")) == (0, 0)
+    assert usage_counts(SimpleNamespace(usage_metadata={"output_tokens": 5})) == (0, 5), "字段缺失的一方算 0"
+    assert usage_counts(object()) == (0, 0), "任意对象都不能让本层抛异常"
+    assert usage_counts(SimpleNamespace(usage_metadata={"input_tokens": True, "output_tokens": 7})) == (
+        0,
+        7,
+    ), "布尔不算数量"

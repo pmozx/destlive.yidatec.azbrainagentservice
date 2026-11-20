@@ -23,6 +23,9 @@ from app.config.setting import settings
 from ..chat_message.schema import MESSAGE_ASSISTANT
 from .schema import ChatEvidence
 
+#: 本轮 user 正文里问题段的起点：证据块在它之前（:func:`turn_text` 拼出来的就是这个形状）
+QUESTION_MARKER = "问题："
+
 
 def recall_block(evidences: Sequence[ChatEvidence]) -> str:
     """参考资料块：``[n] 标题`` + 切片正文，累计到字符上限即停。
@@ -46,6 +49,23 @@ def recall_block(evidences: Sequence[ChatEvidence]) -> str:
     return "参考资料：\n" + "\n\n".join(parts) + "\n\n"
 
 
+def asked_text(text: str) -> str:
+    """从一条 human 正文里取出问题本身，丢掉前面的参考资料块。
+
+    线程预算按「对话正文」计：证据块是每轮独立的上下文，不是历史。按整条 user 消息算，
+    一条 6000 字的证据就能让每一轮都判超预算，thread 于是永远在开新的（且每条都要多一次
+    ``aget_state`` 探测）。
+
+    Args:
+        text: 线程或历史里的一条 human 正文。
+
+    Returns:
+        str: 问题段；没有标记（例如播种进来的纯问题）时原样返回。
+    """
+    _, marker, tail = text.rpartition(QUESTION_MARKER)
+    return tail if marker else text
+
+
 def turn_text(evidences: Sequence[ChatEvidence], question: str) -> str:
     """本轮 user 正文：资料块 + ``问题：xxx``。
 
@@ -59,7 +79,7 @@ def turn_text(evidences: Sequence[ChatEvidence], question: str) -> str:
     Returns:
         str: 拼好的 user 正文。
     """
-    return f"{recall_block(evidences)}问题：{question.strip()}"
+    return f"{recall_block(evidences)}{QUESTION_MARKER}{question.strip()}"
 
 
 def history_messages(records: Sequence[tuple[str, str]]) -> list[BaseMessage]:

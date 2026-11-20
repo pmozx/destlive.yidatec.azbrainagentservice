@@ -17,7 +17,7 @@
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.core.database import async_session_factory
@@ -39,11 +39,35 @@ class PromptTemplateError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class RenderedPrompt:
-    """一份可直接塞进系统消息的发布版提示词。"""
+    """一份可直接塞进系统消息的发布版提示词。
+
+    ``text`` 是按**模板默认值**渲染的结果（装配期算指纹、没有覆盖时直接用）；``template`` 与
+    ``variables`` 留着原文与默认值，供每轮带变量的重渲染——当前只有语言：契约 #14 的
+    ``options.language`` 就靠它进提示词，否则装配期一渲染，请求里的语言永远进不去。
+    """
 
     name: str
     version: int
     text: str
+    template: str = ""
+    variables: dict[str, Any] = field(default_factory=dict)
+
+    def render(self, overrides: Mapping[str, Any] | None = None) -> str:
+        """按「模板默认值 + 本轮覆盖」渲染正文。
+
+        只采纳模板声明过的变量：多传的键不会触发「未使用变量」告警，也不会凭空造出新变量。
+        没有原文（手工构造的提示词）或没有覆盖时，返回装配期渲染好的 ``text``。
+
+        Args:
+            overrides: 本轮的变量取值（例如请求带来的语言）。
+
+        Returns:
+            str: 渲染后的正文。
+        """
+        accepted = {key: value for key, value in (overrides or {}).items() if key in self.variables}
+        if not accepted or not self.template:
+            return self.text
+        return render_template(self.template, {**self.variables, **accepted}, source=f"{self.name}@v{self.version}")
 
 
 def select_published(rows: Sequence[SystemPromptTemplateModel]) -> SystemPromptTemplateModel | None:
@@ -148,6 +172,8 @@ async def load_version(name: str, *, version: int = 0) -> RenderedPrompt:
         name=row.name,
         version=row.version,
         text=render_template(row.template, row.variables, source=f"{row.name}@v{row.version}"),
+        template=row.template or "",
+        variables=dict(row.variables or {}),
     )
 
 

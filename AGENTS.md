@@ -22,9 +22,9 @@ docstring 规格与 `Any` 政策见 `docs/coding-standards.md`。改完代码跑
 
 问答的「模型生成」只有一个实现：`backend/app/modules/kb/chat/generation.py` 的 `AgentAnswerGenerator`（取已装配的图执行）。编排层只通过 `get_answer_generator()` 拿生成实现——它是测试替换生成侧的唯一接缝，不是第二条实现路径。
 
-- thread 由 `thread_id_for_session(session_id, epoch)` 从会话 ID 派生；超历史字符预算时开新 thread，并用裁剪后的业务历史播种。
+- thread 由 `thread_id_for_session(session_id, epoch)` 从会话 ID 派生；超历史字符预算时开新 thread，并用裁剪后的业务历史播种。预算只算对话正文（AI 回答全文 + human 消息里 `问题：` 之后的部分），证据块不计入。
 - 业务消息表是接口真源，checkpointer 只承载模型上下文，分工见 `docs/adr/0007-dual-source-of-truth-and-thread-budget.md`。
-- 格式与安全边界（引用标注 / 无证据怎么办 / 语言）只存在于提示词模板的发布版（`backend/sql/sbp_ai_system_prompt_template.json`），代码里不再有第二份；契约 #14 的 `options.language` 只作透传。
+- 格式与安全边界（引用标注 / 无证据怎么办 / 语言）只存在于提示词模板的发布版（`backend/sql/sbp_ai_system_prompt_template.json`），代码里不再有第二份；契约 #14 的 `options.language` 写进本轮状态，由装配层按模板的 `{{language}}` 每轮重渲染（`RenderedPrompt.render()`）。
 
 ### 闸门
 

@@ -16,8 +16,8 @@
 ``ModelProfile`` 承载「用途 → 模型 + 连接方式 + 默认参数 + 超时」，让灰度、成本归集与故障
 切换能按用途单独执行。本包**只回答「用哪个模型、怎么连、参数与预算是多少」**，不决定调用方式：
 
-- 问答生成（当前形态）：启动期按配置行装配智能体（``get_agent_runtime``），生成阶段取图执行；
-  一次性直出路径仍保留为回退实现（见 ``app.modules.kb.chat.generation``）；
+- 问答生成（唯一路径）：启动期按配置行装配智能体（``get_agent_runtime``），生成阶段取图执行；
+  没有直出回退实现（唯一定义在 ``app.modules.kb.chat.generation``）；
 - 业务侧**不得**直接 ``from langchain.agents import create_agent``（装配集中在 ``assembly``），
   也**不得**使用已被取代的入口——``langgraph.prebuilt.create_react_agent``、``AgentExecutor``、
   ``LLMChain``（及旧 chain），更不得自己维护 ``messages.append(...)`` 的 ReAct 循环。

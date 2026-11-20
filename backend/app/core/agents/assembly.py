@@ -28,10 +28,11 @@ from typing import TYPE_CHECKING, Any, NotRequired, Protocol
 
 from fastapi import status
 from langchain.agents import AgentState
-from langchain.agents.middleware import ModelRequest, dynamic_prompt, wrap_model_call
+from langchain.agents.middleware import AgentMiddleware, ModelRequest, dynamic_prompt, wrap_model_call
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from app.core.exceptions import CustomException
@@ -46,14 +47,22 @@ if TYPE_CHECKING:  # 只有取模板时才需要，装配层其余部分不依�
 
 
 class AnswerAgentState(AgentState):
-    """问答智能体状态：框架自带 ``messages`` 之外，多两点「只在本轮生效」的输入。
+    """问答智能体状态：框架自带 ``messages`` 之外，多三点「只在本轮生效」的输入。
 
-    ``business_prompt`` 是本轮业务约束（进 system），``max_tokens`` 是本轮输出上限
-    （进模型调用参数）——两者都由编排层每轮写入，不靠改配置或重建图。
+    ``business_prompt`` 是本轮业务约束（进 system），``language`` 是本轮回答语言（由模板的
+    ``{{language}}`` 变量渲染进 system），``max_tokens`` 是本轮输出上限（进模型调用参数）——
+    三者都由编排层每轮写入，不靠改配置或重建图。
     """
 
     business_prompt: NotRequired[str]
+    language: NotRequired[str]
     max_tokens: NotRequired[int]
+
+
+class AgentStateView(Protocol):
+    """读线程状态的最小面：问答只关心图状态里的 ``values``（消息就在那里）。"""
+
+    values: dict[str, Any]
 
 
 class AgentGraph(Protocol):
@@ -84,11 +93,14 @@ class AgentGraph(Protocol):
             stream_mode: 流式模式，问答只取 ``messages``。
         """
 
-    async def aget_state(self, config: RunnableConfig) -> Any:
+    async def aget_state(self, config: RunnableConfig) -> AgentStateView:
         """读某个 thread 的当前状态（含已累积的消息）。
 
         Args:
             config: 运行配置（``thread_id`` 在这里）。
+
+        Returns:
+            AgentStateView: 状态视图，``values`` 为空字典即空线程。
         """
 
 
@@ -262,7 +274,7 @@ class AgentRuntime:
         middleware = [resolve_middleware(name) for name in row.middleware]
         # 业务约束中间件总是挂在最后：先让配置里的中间件就位，再让本轮约束覆盖 system 文案；
         # 模型参数中间件也要在最后一层，否则它改的 ``model_settings`` 会被外层忽略
-        middleware.append(dynamic_prompt(inject_business_prompt))
+        middleware.append(dynamic_prompt(build_prompt_injector(template)))
         middleware.append(apply_model_settings)
         graph = self._agent_factory(
             model=model,
@@ -295,20 +307,28 @@ def compose_system_prompt(bone: str, business: str) -> str:
     return f"{business}\n\n{bone}" if bone else business
 
 
-def inject_business_prompt(request: ModelRequest) -> SystemMessage:
-    """动态提示词中间件：把本轮 ``business_prompt`` 拼进 system（模型调用前执行）。
+def build_prompt_injector(template: "RenderedPrompt") -> Callable[[ModelRequest], SystemMessage]:
+    """生成本轮的 system 注入器：骨架按本轮变量（语言）重渲染，再拼本轮业务约束。
+
+    语言不能只在装配期渲染：骨架是按模板默认值定型的，而契约 #14 的语言是**每轮**的。
+    这里把模板原文与默认值带进闭包，每轮按同一套渲染规则取值——不在装配层另开一条
+    字符串替换逻辑，也就没有第二份格式边界。
 
     Args:
-        request: 中间件收到的模型请求，``state`` 里带着本轮 ``business_prompt``。
+        template: 模板发布版（含原文与变量默认值；手工构造的空原文只能用已渲染的正文）。
 
     Returns:
-        合成后的 system 消息。
+        Callable[[ModelRequest], SystemMessage]: 可交给 ``dynamic_prompt`` 的中间件函数。
     """
-    state = request.state or {}
-    business = str(state.get("business_prompt") or "")
-    base = request.system_prompt
-    bone = base if isinstance(base, str) else str(getattr(base, "content", "") or "")
-    return SystemMessage(content=compose_system_prompt(bone, business))
+
+    def inject_business_prompt(request: ModelRequest) -> SystemMessage:
+        state = request.state or {}
+        business = str(state.get("business_prompt") or "")
+        language = str(state.get("language") or "")
+        bone = template.render({"language": language} if language else None)
+        return SystemMessage(content=compose_system_prompt(bone, business))
+
+    return inject_business_prompt
 
 
 @wrap_model_call
@@ -334,11 +354,14 @@ async def apply_model_settings(request: ModelRequest, handler: Any) -> Any:
     return await handler(request.override(model_settings={**request.model_settings, "max_tokens": int(max_tokens)}))
 
 
-def resolve_tool(name: str) -> Any:
+def resolve_tool(name: str) -> BaseTool:
     """按名字取工具；注册表当前为空（工具接入点预留），未注册即失败并指明名字。
 
     Args:
         name: 配置行 ``tools_json`` 里的工具名。
+
+    Returns:
+        BaseTool: 已注册的工具对象。
 
     Raises:
         LookupError: 该名字没有注册——报错而不是跳过，避免「配了工具却没生效」。
@@ -349,11 +372,14 @@ def resolve_tool(name: str) -> Any:
     return tool
 
 
-def resolve_middleware(name: str) -> Any:
+def resolve_middleware(name: str) -> AgentMiddleware[Any, Any]:
     """按名字取附加中间件；注册表当前为空，未注册即失败并指明名字。
 
     Args:
         name: 配置行 ``middleware_json`` 里的中间件名。
+
+    Returns:
+        AgentMiddleware[Any, Any]: 已注册的中间件实例。
 
     Raises:
         LookupError: 该名字没有注册。
@@ -458,8 +484,8 @@ def _current_checkpointer() -> BaseCheckpointSaver:
 
 
 #: 工具与附加中间件的注册表：当前为空（工具接入点预留），接入时在这里登记即可
-_TOOLS: dict[str, Any] = {}
-_MIDDLEWARES: dict[str, Any] = {}
+_TOOLS: dict[str, BaseTool] = {}
+_MIDDLEWARES: dict[str, AgentMiddleware[Any, Any]] = {}
 
 
 _runtime = AgentRuntime()
@@ -481,11 +507,12 @@ __all__ = [
     "AgentConfigRow",
     "AgentGraph",
     "AgentRuntime",
+    "AgentStateView",
     "AnswerAgentState",
     "apply_model_settings",
+    "build_prompt_injector",
     "compose_system_prompt",
     "get_agent_runtime",
-    "inject_business_prompt",
     "reset_agent_runtime",
     "resolve_middleware",
     "resolve_tool",

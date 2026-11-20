@@ -24,7 +24,7 @@
 历史字符预算沿用现有常量 `KB_HISTORY_MAX_CHARS`（只按条数裁时，一条超长回答就能把本轮证据挤出上下文）。
 
 - thread 命名：`thread_id_for_session(session_id, epoch)`，`epoch=1` 是会话 ID 本身，之后是 `<session_id>:2` / `:3`……上限 `MAX_THREAD_EPOCHS=32`；
-- 每轮先算 thread 里已累积的正文字符数（`content_text` 求和）：**空 thread 就用它**（并用裁剪后的业务历史播种）；**装得下就用它**（历史已在 checkpointer 里，不再重复注入）；**装不下就试下一条**；
+- 每轮先算 thread 里已累积的**对话正文字符数**：AI 回答全文 + human 消息里 `问题：` 之后的部分。证据块是每轮独立的上下文（自己另有 `KB_CONTEXT_MAX_CHARS` 上限），不计入历史预算——否则带证据的轮次恒超预算，每轮都开新 thread。然后：**空 thread 就用它**（并用裁剪后的业务历史播种）；**装得下就用它**（历史已在 checkpointer 里，不再重复注入）；**装不下就试下一条**；
 - 代号用尽仍超预算时复用最后一条，宁可再长也不再开新 thread——避免长会话无上限地产生 thread；
 - 清理走同一个命名函数并逐个探测到空 thread 为止，所以重开的 thread 一定清得掉。
 
@@ -43,5 +43,5 @@
 - 预算重开会多一次 `aget_state` 探测（通常是 1 次），代价落在生成前，与一次模型调用不在同一量级。
 - 会话删除/清空的清理发生在业务事务内、尽力而为：若该事务随后回滚，多清了一轮模型上下文（下一轮从业务表重新播种），方向是「少记」而不是「多记」，不产生泄漏。
 - 生成只有一条路径：`AgentAnswerGenerator` 取已装配的图执行，直出实现与它的开关已删除；`get_answer_generator()` 仍作为测试替换生成侧的接缝存在。
-- 提示词的「格式与安全边界」（引用标注、无证据怎么办、语言）由提示词模板的发布版承担（`backend/sql/sbp_ai_system_prompt_template.json` 的 `{{language}}` 变量），代码里不再有第二份。代价：契约 #14 的 `options.language` 不再单独下发给模型，它只作透传——语言口径改模板，不改请求。
+- 提示词的「格式与安全边界」（引用标注、无证据怎么办、语言）由提示词模板的发布版承担（`backend/sql/sbp_ai_system_prompt_template.json` 的 `{{language}}` 变量），代码里不再有第二份。契约 #14 的 `options.language` 经状态进入装配层，每轮按模板的 `{{language}}` 重新渲染（`RenderedPrompt.render()`）——模板原文与默认值在装配期一起带进闭包，不在别处另开字符串替换。代价：语言口径改模板，不改请求；模板没声明 `{{language}}` 时请求里的语言不生效。
 - 计数口径：`checkpoint*` 四张表不计入「AI 表 `sbp_ai_`」的计数（ADR-0006）；智能体配置表 `sbp_ai_system_agent_config` 已落地并计入（全量 AI 表 27 张 ORM）。

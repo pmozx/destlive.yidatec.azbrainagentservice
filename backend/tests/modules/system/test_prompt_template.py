@@ -29,6 +29,7 @@ from app.modules.system.prompt_template.model import (
 )
 from app.modules.system.prompt_template.service import (
     PromptTemplateError,
+    RenderedPrompt,
     load_published,
     render_template,
     select_published,
@@ -98,6 +99,24 @@ def test_render_substitutes_only_template_defaults() -> None:
     """变量只从模板默认值取：渲染后占位符消失，默认值原样落位。"""
     assert render_template("回答使用{{language}}。", {"language": "中文"}) == "回答使用中文。"
     assert render_template("没有占位符", {"language": "中文"}) == "没有占位符"
+
+
+def test_rendered_prompt_rerenders_with_the_turn_language() -> None:
+    """装配后仍能按本轮变量重渲染：语言来自请求，未声明的变量不会被塞进模板。"""
+    prompt = RenderedPrompt(
+        name="kb_answer_system",
+        version=2,
+        text="回答使用中文。",
+        template="回答使用{{language}}。",
+        variables={"language": "中文"},
+    )
+
+    assert prompt.render() == "回答使用中文。"
+    assert prompt.render({"language": "English"}) == "回答使用English。", "契约 #14 的语言要真能进提示词"
+    assert prompt.render({"language": "English", "tone": "简洁"}) == "回答使用English。", "只采纳模板声明过的变量"
+    assert RenderedPrompt(name="bone", version=1, text="BONE").render({"language": "English"}) == "BONE", (
+        "没有原文时用装配期渲染好的正文"
+    )
 
 
 def test_render_fails_when_a_variable_has_no_default() -> None:

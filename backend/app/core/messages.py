@@ -14,17 +14,14 @@
   Anthropic / OpenAI Responses 系走 ``content`` 里 ``type`` 为 ``reasoning`` / ``thinking``
   的块，两种都要认。推理属于「过程」，与答案分开上报，前端才能折叠。
 
-``usage_totals`` 按轮次求和：带工具循环的一轮有多条 AI 消息，每条各自上报用量，只读最后
-一条会漏掉前面几步；一个字段都没收到时返回 ``None`` 而不是三个 0。
+``usage_counts`` 是 token 用量的唯一解析点：流式只在末片上报，所以调用方应「有值就覆盖、
+无值就沿用」；一个字段都没收到时给 ``(0, 0)``，不把缺失当成真的零。
 """
 
 from collections.abc import Mapping
 
 #: 推理块的内容类型：各家 SDK 的叫法不一致，两种都要认
 _REASONING_BLOCK_TYPES: tuple[str, ...] = ("reasoning", "thinking")
-
-#: 模型上报的用量字段：三家厂商的字段名在 LangChain 里已统一成这三个
-_USAGE_FIELDS: tuple[str, ...] = ("input_tokens", "output_tokens", "total_tokens")
 
 
 def _block_texts(content: object) -> list[str]:
@@ -96,26 +93,27 @@ def reasoning_delta(message: object) -> str:
     return "".join(parts)
 
 
-def usage_totals(result: object) -> dict[str, int] | None:
-    """汇总一轮结果里所有消息的 token 用量。
+def usage_counts(message: object) -> tuple[int, int]:
+    """单条消息（或流式分片）的 ``(输入, 输出)`` token 数。
+
+    LangChain 已把各家厂商的用量字段统一到 ``usage_metadata``，本函数是全仓唯一的读取点；
+    没上报（或不是正整数）时给 0，不把「没收到」猜成一个数。
 
     Args:
-        result: 图执行结果（含 ``messages`` 的映射）或任意对象；不认识的形状按「没上报」处理。
+        message: 任意 LangChain 消息或分片，只读 ``usage_metadata``。
 
     Returns:
-        dict[str, int] | None: 各字段求和；一个字段都没收到时为 ``None``。
+        tuple[int, int]: ``(tokens_in, tokens_out)``。
     """
-    messages = result.get("messages") if isinstance(result, Mapping) else None
-    totals: dict[str, int] = {}
-    for message in messages or []:
-        usage = getattr(message, "usage_metadata", None)
-        if not isinstance(usage, Mapping):
-            continue
-        for field in _USAGE_FIELDS:
-            value = usage.get(field)
-            if isinstance(value, int) and not isinstance(value, bool):
-                totals[field] = totals.get(field, 0) + value
-    return totals or None
+    usage = getattr(message, "usage_metadata", None)
+    if not isinstance(usage, Mapping):
+        return (0, 0)
+    return (_count(usage.get("input_tokens")), _count(usage.get("output_tokens")))
 
 
-__all__ = ["content_delta", "content_text", "reasoning_delta", "usage_totals"]
+def _count(value: object) -> int:
+    """用量字段 → 非负整数（bool 不算数，它不是 token 数）。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+__all__ = ["content_delta", "content_text", "reasoning_delta", "usage_counts"]
