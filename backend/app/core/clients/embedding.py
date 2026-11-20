@@ -5,7 +5,7 @@
    （openai / azure_openai / cohere / ollama…）；本地部署的 vLLM / TEI / llama.cpp / SGLang
    与 OpenAI 的差别只在地址、不在协议，统一归一成 openai（见 :func:`embedding_provider`）；
 2. 调用方只拿 ``list[list[float]]``，顺序与入参一一对应；分批由本层负责，业务侧不用关心 batch；
-3. 维度不一致只告警不阻断：本层是通用客户端，真正落库前的强校验在 ``app.core.rag.vector_store``；
+3. 维度不一致只告警不阻断：本层是通用客户端，真正落库前的强校验在 ``app.core.rag.pipeline.validate_embedding``；
 4. 空文本直接拒绝——Ollama 对空输入返回 400，静默过滤会让向量与分片错位；
 5. 内网/回环目标不读代理环境变量（见 :func:`app.core.clients.base.trust_env_for_url`），
    自建 bge-m3 在局域网里，走代理只会变成 502；

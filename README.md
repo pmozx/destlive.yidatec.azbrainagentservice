@@ -126,12 +126,10 @@ DATABASE_PORT=39990              # 自建编排的宿主发布端口；容器内
 DATABASE_USER=postgres
 DATABASE_PASSWORD=Yidatec@2026!
 DATABASE_NAME=service_brain
-VECTOR_ENABLE=true
 VECTOR_DIM=1024                  # 须与 embedding 模型输出一致（bge-m3=1024）
-VECTOR_AUTO_CREATE=true          # 启动时只建 vector 扩展；分片表由 kb 域 bootstrap 建
 ```
 
-向量落点：契约 #03 写入时由 `EmbeddingClient` 批量生成向量，直接落 `sbp_ai_kb_chunk.embedding`（`KbEntryService._build_chunk_rows`），维度不符整批拒绝、不入库。`core/rag/vector_store.py` 另有一套通用向量层（表 `sbp_ai_kb_vector_collection` / `sbp_ai_kb_vector_embedding`，SQLAlchemy Core 直接写 SQL，表名与索引名自持），当前**仅 `validate_embedding` 被调用**，`upsert_documents` / `search_documents` 等无真实消费方。解析链路（`contract/parse.py`）只做「解析 → 分片」（`core/rag/parse_and_chunk`），不负责向量化。
+向量落点：契约 #03 写入时由 `EmbeddingClient` 批量生成向量，直接落 `sbp_ai_kb_chunk.embedding`（`KbEntryService._build_chunk_rows`），维度不符整批拒绝、不入库；检索由 `app/modules/kb/retrieval` 的原生 SQL 读同一列。维度强校验是 `core/rag/pipeline.py` 的 `validate_embedding`——`core/rag` 不再另设通用向量层（历史那套 `sbp_ai_kb_vector_collection` / `sbp_ai_kb_vector_embedding` 与 `vector_store.py` 已移除）。解析链路（`contract/parse.py`）只做「解析 → 分片」（`core/rag/parse_and_chunk`），不负责向量化。
 
 ### 对象存储（解析页图）
 
@@ -304,7 +302,7 @@ MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片�
 ## 后端要点
 
 - 路由注册：`register_routers()` 只挂载 `backend/app/api/v1/routers.py` 的 `api_v1`；新增业务模块时在 `backend/app/modules/<域>/<功能>/controller.py` 定义 Router，GSI 只读模块在 `backend/app/modules_gsi/<模块>/<业务>/controller.py` 定义 Router，再到 `DOMAIN_CONTROLLERS` 登记（GSI 统一挂 `/gsi` 域），不做包扫描自动注册
-- 命名口径：AI 表名 `sbp_ai_[域缩写]_[业务名]`（`system` / `kb` / `voice`），与目录、模型类一一对应，详见 `backend/app/modules/__init__.py`。当前共 **24 张**：kb 8（`chunk`/`publication`/`revision`/`parse_job`/`parse_result`/`dup_group`/`chat_session`/`chat_message`）、system 6（`api_log`/`nonce`/`idempotency`/`request_log`/`auth_cache`/`prompt_template`）、voice 8、通用向量层 2（`kb_vector_collection`/`kb_vector_embedding`，由 `core/rag/vector_store.py` 懒建，非 ORM 模型）。GSI 侧 `sbp_*` 表为外部只读表，不占 AI 模块码，按「模块名/业务名」放在 `app/modules_gsi/`，类名统一 `Sbp` 前缀（如 `SbpSysOrgModel`），共 12 张且**不计入**上述 24 张
+- 命名口径：AI 表名 `sbp_ai_[域缩写]_[业务名]`（`system` / `kb` / `voice`），与目录、模型类一一对应，详见 `backend/app/modules/__init__.py`。当前共 **22 张**：kb 8（`chunk`/`publication`/`revision`/`parse_job`/`parse_result`/`dup_group`/`chat_session`/`chat_message`）、system 6（`api_log`/`nonce`/`idempotency`/`request_log`/`auth_cache`/`prompt_template`）、voice 8。GSI 侧 `sbp_*` 表为外部只读表，不占 AI 模块码，按「模块名/业务名」放在 `app/modules_gsi/`，类名统一 `Sbp` 前缀（如 `SbpSysOrgModel`），共 12 张且**不计入**上述 22 张
 - 域收敛：`app/modules/` 只有 `kb` / `system` / `voice` 三个正式域，无过渡域；`app/modules_gsi/` 是 GSI 外部只读包，不属于正式域、不参与 `bootstrap.py` 建表。`bootstrap.py` 按 `kb → system → voice` 顺序建表（kb 在前，因分片表含 pgvector 列，须待 vector 扩展就绪）
 - 表结构初始化：启动期 `create_missing_tables` 按「**缺表才建，已存在的表一律跳过**」——不补列、不加索引、不补默认值、不改类型。因此：**新建库**由模型定义一切（含 `__table_args__` 里的表达式索引）；**存量库**的加列/加索引/改类型必须由提交者写出 `ALTER` 并随 PR 交付、在目标环境执行。删列属破坏性变更，人工确认 + 备份后手动做，没有任何脚本会自动删（早期曾有 `upgrade_schema` 对齐脚本，v2.2 已移除）。`modules_gsi` 的模型使用独立 metadata，**完全不进入**这条建表链路；GSI 表结构由 GSI 侧 Flyway 维护
 - 删除语义：基座**不做软删**（`ModelMixin` 无 `is_deleted`/`deleted_time`，`CRUDBase.delete()` 一律物理删，无 `restore()`）。需要留痕迹由领域自己用 `status` 表达（`kb_revision` 留 `archived` 墓碑、`kb_chunk` 必须物理删否则向量仍会被召回）

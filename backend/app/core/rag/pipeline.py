@@ -3,10 +3,13 @@
 口径：
 1. 解析与分片都是同步阻塞调用，统一丢进线程池（``asyncio.to_thread``），事件循环只留编排与网络 IO；
 2. 分片文本与向量按同一顺序对齐后再落库，条数不一致立即失败——错位比失败更难排查；
-3. 向量写入通过 ``writer`` 回调注入，core 不绑定具体业务表；业务侧传入自己的
-   ``upsert_chunks`` 封装（内部调用 :func:`app.core.rag.vector_store.upsert_documents`）即可复用整条链路；
+3. 向量写入通过 ``writer`` 回调注入，core 不绑定具体业务表；业务侧传入自己的写入封装
+   （直接落业务分片表的 ``embedding`` 列）即可复用整条链路；
 4. 标识列（如 ``record_id`` / ``revision`` 或 ``space_id`` / ``doc_id``）由调用方给出，
-   core 不假设任何表结构。
+   core 不假设任何表结构；
+5. 维度强校验在落库前做（:func:`validate_embedding`），与 ``clients.embedding`` 的维度告警是两档：
+   客户端层只告警不阻断（换模型的中间态不该整条链路瘫掉），写库前必须拒绝——
+   维度错位写进 vector 列是「写入成功但检索不到」这类最难排查的故障。
 """
 
 import asyncio
@@ -19,6 +22,7 @@ from typing import Any
 
 from fastapi import status
 
+from app.config.setting import settings
 from app.core.clients import EmbeddingClient, get_embedding_client
 from app.core.exceptions import CustomException
 from app.utils.page_locator import PageLocator
@@ -159,6 +163,26 @@ async def embed_chunks(
         return []
     client = embedding_client or get_embedding_client()
     return await client.embed_texts([chunk.embed_text for chunk in chunks])
+
+
+def validate_embedding(embedding: Sequence[float]) -> list[float]:
+    """校验单个向量维度与 ``VECTOR_DIM`` 一致，返回可写入的 float 列表。
+
+    维度不符抛 400 并带上期望值与实际值，便于定位模型配置问题；写库前拒绝，
+    而不是让 PostgreSQL 在 ``vector`` 列上报类型错。
+
+    Args:
+        embedding: 单条向量；元素可能是 int / Decimal，统一转成 float。
+
+    Returns:
+        与 ``VECTOR_DIM`` 等长、元素全为 float 的列表。
+    """
+    if len(embedding) != settings.VECTOR_DIM:
+        raise CustomException(
+            msg=f"向量维度不匹配：期望 {settings.VECTOR_DIM}，实际 {len(embedding)}（请核对 embedding 模型与 VECTOR_DIM）",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return [float(value) for value in embedding]
 
 
 async def process_document(

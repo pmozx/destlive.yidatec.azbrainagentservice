@@ -256,8 +256,8 @@ docker compose -f devops/common-server/docker-compose-agent.yml up -d      # 向
 > ```
 
 镜像 `pgvector/pgvector:pg17` 自带 pgvector 扩展（实测 0.8.7）。`initdb/00-init.sql` 在数据目录**首次**初始化时执行
-`CREATE EXTENSION IF NOT EXISTS vector`；数据卷已存在时会跳过 initdb，此时由应用启动阶段按 `VECTOR_AUTO_CREATE`
-幂等补建（实现在 `app/core/table_bootstrap.py` 的 `ensure_pgvector_extension()`，lifespan 第一顺位执行）。两条路径均幂等，重复执行无副作用。
+`CREATE EXTENSION IF NOT EXISTS vector`；数据卷已存在时会跳过 initdb，此时由应用启动阶段无条件幂等补建
+（实现在 `app/core/table_bootstrap.py` 的 `ensure_pgvector_extension()`，lifespan 第一顺位执行）。两条路径均幂等，重复执行无副作用。
 扩展就绪后才轮到各域建表（`kb → system → voice`），否则 `sbp_ai_kb_chunk` 的 `vector` 列与 HNSW 索引会建失败。
 
 自建后把 `backend/env/.env.<env>` 指向容器名即可（与中间件同在 `service-brain-agent` 网络）：
@@ -269,9 +269,7 @@ DATABASE_PORT=5432                    # 容器内直连服务端口；宿主发�
 DATABASE_NAME=service_brain           # 须与编排里的 POSTGRES_DB 一致
 DATABASE_USER=postgres
 DATABASE_PASSWORD=Yidatec@2026!       # 须与编排里的 POSTGRES_PASSWORD 一致
-VECTOR_ENABLE=true
 VECTOR_DIM=1024                      # 须与 embedding 模型输出一致（bge-m3=1024）
-VECTOR_AUTO_CREATE=true
 ```
 
 > - 口令两边必须一致：编排里内联的 `POSTGRES_PASSWORD` 与 `backend/env/.env.<env>` 的 `DATABASE_PASSWORD` 必须相同；
@@ -291,24 +289,22 @@ VECTOR_AUTO_CREATE=true
 写入链路：契约 #03/#05 → `KbEntryService._build_chunk_rows` → `EmbeddingClient.embed_texts` 批量向量化 →
 `validate_embedding` 校验维度 → `KbChunkCRUD.insert_many` 落库。**维度不符或条数不一致整批拒绝，不留半截数据**。
 
-> **两套向量表的分工**（务必分清，不要两套并存写同一份数据）：
+> **只有一套向量表**：`sbp_ai_kb_chunk` 是契约 #03/#05 的唯一写入落点，检索由
+> `app/modules/kb/retrieval` 的原生 SQL 直接读它的 `embedding` 列。
 >
-> | 表 | 归属 | 现状 |
-> | --- | --- | --- |
-> | `sbp_ai_kb_chunk` | kb 域业务表 | 契约 #03/#05 的**唯一写入落点**，带完整业务字段（`publication_id`/`revision`/`seq` 等） |
-> | `sbp_ai_kb_vector_collection`<br>`sbp_ai_kb_vector_embedding` | `app/core/rag/vector_store.py` 的通用向量层 | **无消费方**，仅 `validate_embedding` 被 `kb/publication/service.py` 复用；表由首次读写懒建，也可显式调 `ensure_vector_store(collection)` 预建 |
+> 历史上另有一套「通用向量层」（`sbp_ai_kb_vector_collection` / `sbp_ai_kb_vector_embedding`，
+> 表名与索引名自持、业务字段落在 `cmetadata`），但它从未接入任何链路，唯一实际用途是 `validate_embedding`
+> 的维度校验——该函数已迁到 `app/core/rag/pipeline.py`，整套通用向量层连同 `psycopg` 依赖一并移除。
+> 库中若残留这两张表可手工 `DROP TABLE`，代码不再访问它们。
 >
-> 通用向量层不 import 任何业务模型：一套表 + 按 collection 名逻辑隔离，业务字段全部落在 `cmetadata`（JSONB，
-> `jsonb_path_ops` GIN 索引），向量索引为 HNSW + `vector_cosine_ops`（m=16, ef_construction=64）。
->
-> **为什么不用 langchain-postgres 的 `PGVector`**：它把表名硬编码成 `langchain_pg_collection` /
-> `langchain_pg_embedding`，构造参数无法覆盖，与「表名必须 `sbp_ai_` 开头」的强规范冲突。2026-11-02 起该依赖已移除，
-> 改为 SQLAlchemy Core 直接写 SQL（表名、索引名、维度全部本模块自持），库里原 `langchain_pg_*` 两张表已删除。
+> **为什么不引入 langchain-postgres 的 `PGVector`**：它把表名硬编码成 `langchain_pg_collection` /
+> `langchain_pg_embedding`，构造参数无法覆盖，与「表名必须 `sbp_ai_` 开头」的强规范冲突。
+> 2026-11-02 起该依赖已移除；当前分片表由 kb 域自己的 ORM 模型建，不需要任何向量库封装。
 
 - **分数口径**：`score = 1 - cosine_distance`，越大越相似；阈值需按实际 embedding 模型重标，不要跨模型复用；
 - **embedding 由服务端生成**：本工程只做维度校验与存取，不绑定模型供应商；自建模型服务见 6.5；
-- **维度不可原地变更**：`sbp_ai_kb_chunk.embedding` 与 `sbp_ai_kb_vector_embedding.embedding` 的列类型在进程导入期定型，
-  `VECTOR_DIM` 改动后启动时会检测到维度不一致并报错，需新建表/库并重新灌入（与第 9 节限制一致）；
+- **维度不可原地变更**：`sbp_ai_kb_chunk.embedding` 的列类型在进程导入期按 `VECTOR_DIM` 定型，
+  改动后旧表维度不符、写入会被 `validate_embedding` 拒绝，需新建表/库并重新灌入（与第 9 节限制一致）；
 - **审计口径**：向量写入属高频批量路径，批量写入函数不挂 `ApiLogRoute`；只有契约入口的请求级审计。
 - **表结构变更**：本工程不使用迁移工具，`bootstrap.py` 只 `create` 不 `alter`；改列需手工 DDL + 发布评审。
 
@@ -656,5 +652,5 @@ bash devops/scripts/manual/deploy.sh prod <image_tag>
 | 健康检查不探 DB                        | `/healthz` 只反映进程存活，数据库不可用时仍报健康        | 需要就绪探针时，新增 `/readyz` 校验 `get_db_version()`          |
 | 单机 bind 挂载日志                     | 日志随宿主目录增长，需宿主侧轮转                         | 已启用 loguru 按日轮转（保留 30 天），必要时接入集中日志采集     |
 | 向量维度不可原地变更                   | 改 `VECTOR_DIM` 后旧表维度不符，启动时告警、写入报错      | 新建表/库并重新灌入向量；或引入独立向量表版本号                |
-| `CREATE EXTENSION` 需超级用户           | 托管数据库的普通应用账号无权建扩展                       | DBA 在实例初始化时执行一次 `CREATE EXTENSION vector`，或关闭 `VECTOR_AUTO_CREATE` |
-| 向量索引构建会锁表                      | 大表上 `CREATE INDEX` 期间写入受影响                     | 数据量大时改为人工维护（`VECTOR_AUTO_CREATE=false`），按需 `CREATE INDEX CONCURRENTLY` |
+| `CREATE EXTENSION` 需超级用户           | 托管数据库的普通应用账号无权建扩展                       | DBA 在实例初始化时执行一次 `CREATE EXTENSION vector`；应用启动时的补建失败只告警不阻断 |
+| 向量索引构建会锁表                      | 大表上 `CREATE INDEX` 期间写入受影响                     | 索引随 `create_all` 只在缺表时建；已有大表加索引需人工执行 `CREATE INDEX CONCURRENTLY` |

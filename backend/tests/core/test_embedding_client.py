@@ -16,7 +16,7 @@ from app.core.clients import embedding as embedding_module
 from app.core.clients.embedding import EmbeddingClient, embedding_provider
 from app.core.exceptions import CustomException
 
-DIM = 8  # 用小维度：本用例只关心批次与顺序，维度告警由 vector_store 负责
+DIM = 8  # 用小维度：本用例只关心批次与顺序，维度强校验由 pipeline.validate_embedding 负责
 
 
 class _StubEmbeddings:

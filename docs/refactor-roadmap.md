@@ -27,7 +27,7 @@
 | C4 | GSI 只读资源：从「复制 6 个文件」到「声明 1 条」 | Strong | ✅ **已完成** | `backend/app/modules_gsi/resources.py` |
 | C5 | 解析流水线：跨步可变状态收进一个对象 | Strong | ✅ **已完成** | `backend/app/modules/kb/parse_job/step.py` |
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/**` |
-| C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | 待裁决（前提未核实） | `backend/app/core/rag/vector_store.py` |
+| C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | ✅ **已完成** | `backend/app/core/rag/pipeline.py` |
 
 ---
 
@@ -220,20 +220,42 @@
 
 **已知红（既有，非本条引入）**：`tests/modules/kb/test_keyword_search.py` 6 条与 `test_natural_language_search.py` 同类空召回——`7b653321` 给检索授权加了 `sbp_km_doc` / `sbp_km_doc_record` 两个 JOIN，而 `search_support.gsi_publication()` 只插 `sbp_km_doc_publication` 一行。已用 HEAD 对照定性（stash 后同版本代码同样 6 红），夹具补齐另开一笔。
 
+### C10：`vector_store` 去留——删掉备用向量层
+
+**解决了什么**：`core/rag/vector_store.py`（635 行）是一套自持表名与索引名的通用向量层，但它从未接入任何链路——`ensure_vector_store` / `upsert_documents` / `search_documents` / `delete_documents` / `count_documents` / `page_documents` / `close_vector_store` / `vector_store_ready` 全部零调用方。唯一有真实消费方的只有 `validate_embedding`（8 行）。而 kb 域早有一条完整路径：写入 `sbp_ai_kb_chunk.embedding`，检索由 `modules/kb/retrieval` 的原生 SQL 读同一列。两条路径只活了一条，另一条是「文档里写着待收敛、代码里早已停摆」。
+
+**前提核实结论**（路线图原先标注「未核实」）：`pipeline.py` 与 `rag/__init__.py` 里的引用全是 docstring，其中 `pipeline.py` 提到的 `upsert_chunks` 在仓库里零定义。所以「约 570 行无调用方」成立。
+
+**判据**：`validate_embedding` 有真实调用方，其余全部零调用；删除后 kb 的写入与检索链路一行未动。
+
+**做了什么**：
+
+- `validate_embedding` 迁到 `core/rag/pipeline.py`（编排层同时掌握「向量化」与「写库前校验」），由 `app.core.rag` 门面导出；测试迁到 `tests/core/test_pipeline.py`
+- 删除 `vector_store.py` 与其 20 条单测
+- 连带删除零消费者配置：`VECTOR_ENABLE`、`VECTOR_AUTO_CREATE`、`Settings.psycopg_url`（docstring 写「LangGraph PostgresSaver 专用」，而 `PostgresSaver` 全仓零引用）、`psycopg[binary]` 依赖；四个 `env/.env.<env>` 里的 `VECTOR_ENABLE` / `VECTOR_AUTO_CREATE` 一并删（`Settings` 是 `extra="forbid"`，留着启动即失败）
+- `VECTOR_DIM` 保留：`sbp_ai_kb_chunk.embedding` 列宽、`clients.embedding` 维度告警、多处测试都以它为准
+- 文档校正：`rag/__init__.py`、`pipeline.py`、`retrieval/crud.py`、`clients/embedding.py`、根 `README.md`、`devops/README.md`、`initdb/00-init.sql`、`docker-compose-postgres.yml`（原先「按 `VECTOR_AUTO_CREATE` 补建扩展」的描述是错的——`ensure_pgvector_extension()` 一直是无条件幂等执行）
+- AI 表数 24 → 22
+
+**四个决策**：① `validate_embedding` 落 `pipeline.py`（不是 `clients/embedding.py`——那里的 `_warn_dimension` 只告警不阻断，是另一档语义）；② 连带删掉三个零消费者配置与 `psycopg`，但**不碰** `loops.py`（它的理由是 psycopg **异步**，与同步连接池无关，理由在 `PostgresSaver` 删除时就已过期，另开一笔）；③ 库中孤儿表不写 DDL（无法判断哪个环境建过，一个可能删错表的脚本比两张空表危险）；④ 记 ADR-0005。
+
+**行为变化**：无。`#03/#05` 的写入与 `#07` 的检索链路未动；`validate_embedding` 的错误码与文案逐字保留。唯一可见变化是启动不再接受 `VECTOR_ENABLE` / `VECTOR_AUTO_CREATE` 两个 env 键（`extra="forbid"`）。
+
+**遗留**：`loops.py` 的 Selector 循环理由已过期（为已删的 LangGraph `PostgresSaver` 服务），但删除要动 `main.py` 的 loop factory 与 Windows 路径，与本条无关，需单独裁决。
+
 ---
 
 ## 四、待办候选的证据摘要
 
-**C10 — `vector_store` 去留**
-评审报告称 635 行里约 570 行没有调用方，唯一确证的外部消费者是 `validate_embedding`（`backend/app/modules/kb/publication/entry_service.py:26`）。**前提未核实**：`app/core/rag/pipeline.py` 与 `app/core/rag/__init__.py` 里还有引用，需要先确认哪些是活路径。这条不是工作项，是一个**需要你拍板的问题**：留着当备用向量层，还是删掉只保 `validate_embedding`。
+空。C10 是最后一个候选，已完成（见第三节）。新的候选从 `/improve-codebase-architecture` 重新产出，加进第二节。
 
 ---
 
 ## 五、建议顺序
 
-只剩 **C10** —— 等你裁决，不是排期项。
+状态表已全部完成，没有下一条。
 
-C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就能锁死）；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你做设计决策。
+C7 / C10 那种**纯删除**不需要完整 grilling（调用面用 grep 加导入冒烟就能锁死），但「前提是否成立」必须先核实完再动手；其余的**不建议跳过 grilling 直接写 spec**：`to-spec` 只做综合、不做访谈，跳过去等于让 agent 替你设计决策。
 
 ---
 
@@ -263,6 +285,7 @@ C7 那种**纯删除**不需要 grilling（调用面用 grep 加导入冒烟就�
 | docstring 规格与 `Any` 政策（正文） | [`docs/coding-standards.md`](coding-standards.md) |
 | docstring 规格的取舍 | [`docs/adr/0003`](adr/0003-docstring-standard-and-args-header.md) |
 | 契约出参由响应模型承载 | [`docs/adr/0004`](adr/0004-contract-response-models-as-single-shape-declaration.md) |
+| 向量只落在业务分片表，不保通用向量层 | [`docs/adr/0005`](adr/0005-vector-only-in-chunk-table.md) |
 | 查询层那条线的 spec 与 8 张票 | `.scratch/query-layer-typing/`（**未入库**，仅本机；已完成的决策摘要见第三节，不要依赖此目录） |
 | `/v1` 响应形状快照（21 条端点 + 可达模型） | `backend/tests/stages/m1_contract/v1_response_shape.json` |
 | 原始评审报告（10 个候选的完整论证） | `%TEMP%\architecture-review-20261120.html`（**临时文件**，随时可能被清理） |

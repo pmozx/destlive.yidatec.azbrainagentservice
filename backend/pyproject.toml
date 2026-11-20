@@ -18,7 +18,6 @@ dependencies = [
     "loguru>=0.7.3,<1",
     "rich>=15.0.0,<16",
     "pgvector>=0.3.6,<0.4",                   # Vector 列类型（kb 分片表 embedding 列；向量存取走原生 SQL）
-    "psycopg[binary]>=3.2,<4",                # PostgreSQL 驱动：向量层连接池与原生 SQL（binary 自带 libpq）
     "langchain>=1.4,<2",                     # LangChain 1.4（init_chat_model / init_embeddings / 标准消息）
     "langgraph>=1.2.18,<2",                  # 随 langchain 传递引入；显式钉版本防漂移（当前无直接图编排代码）
     "langchain-openai>=1.7.3,<2",            # ChatOpenAI(DeepSeek 兼容模式) + init_embeddings(provider=openai)

@@ -9,8 +9,7 @@
 3. **两条通道共用一套投影与过滤**（:func:`_candidate_select` / :func:`_candidate_filters`），
    只在「文本 AND 命中」与「余弦距离排序」上分叉，避免两份 JOIN 各改一半；
 4. **向量参数按文本 CAST**：pgvector 的 ORM 类型会给参数挂 bind processor，而 asyncpg
-   不需要驱动侧编解码（与 ``core.rag.vector_store`` 同口径），显式 ``CAST(:p AS VECTOR)``
-   最稳，也不受连接池类型注册影响；
+   不需要驱动侧编解码，显式 ``CAST(:p AS VECTOR)`` 最稳，也不受连接池类型注册影响；
 5. **关键词打分与摘要截取放在应用层**（``service.py``）：不依赖 PG 专有的 ``similarity()``，
    也让两条通道共用同一套响应组装；
 6. 多关键词按 **AND** 命中（每个词都要出现在正文或标题里），召回精准且可解释；

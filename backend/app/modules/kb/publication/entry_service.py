@@ -22,8 +22,8 @@ from app.core.clients import get_embedding_client
 from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
 from app.core.logger import logger
+from app.core.rag import validate_embedding
 from app.core.rag.chunker import embedding_text
-from app.core.rag.vector_store import validate_embedding
 
 from ..chunk.crud import KbChunkCRUD
 from ..revision.crud import KbRevisionCRUD

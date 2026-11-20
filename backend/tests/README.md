@@ -80,7 +80,6 @@ cd backend && uv run python -m tests.contract.debug_signed_headers
 | `test_base_model_defaults.py` + `test_soft_delete_removed.py` | `core/test_base_model.py` |
 | `test_base_crud_conditions.py` | `core/test_base_crud.py` + `core/test_settings.py` |
 | `test_db_getter_transaction.py` | `core/test_db_getter.py` |
-| `test_vector_store_sql.py` | `core/test_vector_store.py` |
 | `test_security_signature.py` + `test_v1_contract.py` 的签名节 | 曾为 `contract/test_signature.py`（已删除） |
 | `test_idempotent_guard_release.py` + `test_v1_contract.py` 的幂等/nonce 节 | 曾为 `contract/test_idempotency.py`（已删除） |
 | `test_v1_contract.py` 的错误码 / 审计 / 路由节 | 曾为 `contract/test_error_codes.py` / `test_audit.py` / `test_routes.py`（已删除） |
@@ -93,12 +92,15 @@ cd backend && uv run python -m tests.contract.debug_signed_headers
 ## 七、当前基线
 
 ```bash
-cd backend && uv run pytest -q     # 482 collected
+cd backend && uv run pytest -q     # 499 collected
 ```
 
 | 包 | 用例数 | 文件 |
 |---|---|---|
-| `core/` | 198 | query 38 / base_model 9 / base_crud 5 / settings 3 / db_getter 3 / request_body 5 / chat_cite 3 / chat_judge 5 / chat_rerank 8 / chat_streaming 10 / sse 6 / vector_store 20 / embedding_client 9 / llm_client 6 / model_registry 14 / s3_client 30 / idempotent_guard_verify 6 / time_util 5 / audit_payload 4 / observability 9 |
+| `core/` | 186 | query 38 / base_model 9 / base_crud 5 / settings 3 / db_getter 3 / request_body 5 / chat_cite 3 / chat_judge 5 / chat_rerank 8 / chat_streaming 10 / sse 6 / pipeline 2 / embedding_client 9 / llm_client 6 / model_registry 14 / s3_client 30 / idempotent_guard_verify 6 / time_util 5 / audit_payload 4 / observability 9 |
 | `contract/` | 0 | 无 pytest 用例：`run_parse_tests.py` / `run_knowledge_tests.py` / `run_search_tests.py` 是对已启动服务发签名请求的回归脚本，pytest 不收集；`debug_signed_headers.py` 是手工调试脚本 |
-| `modules/` | 281 | kb 193（parse_job 22 / parse_job_admin 15 / publication 10 / publication_entry 10 / publication_source 5 / entry_write 12 / keyword_search 11 / natural_language_search 12 / knowledge_admin 3 / retrieval_admin 4 / document_preprocess 26 / normalized_pdf 6 / dup_chunk_check 12 / dup_payload 6 / dup_group_admin 4 / chat_admin 6 / chat_stream 7 / chat_grade 3 / chat_metric 7 / chat_metric_admin 5 / chat_prompt 7）；system 58（access_trace 11 / api_log_query 2 / storage 19 / model_config_admin 26）；gsi 30（test_gsi_read） |
-| `stages/` | 3 | m1_contract：路由清单 / 错误响应声明（501 骨架断言已于 #07 上线时删除） |
+| `modules/` | 290 | kb 193（parse_job 22 / parse_job_admin 15 / publication 10 / publication_entry 10 / publication_source 5 / entry_write 12 / keyword_search 11 / natural_language_search 12 / knowledge_admin 3 / retrieval_admin 4 / document_preprocess 26 / normalized_pdf 6 / dup_chunk_check 12 / dup_payload 6 / dup_group_admin 4 / chat_admin 6 / chat_stream 7 / chat_grade 3 / chat_metric 7 / chat_metric_admin 5 / chat_prompt 7）；system 58（access_trace 11 / api_log_query 2 / storage 19 / model_config_admin 26）；gsi 39（test_gsi_read + OpenAPI 快照） |
+| `modules_api/` | 19 | kb：chat_projection 12 / duplicate_projection 3 / parse_projection 4 |
+| `stages/` | 4 | m1_contract：路由清单 / 错误响应声明 / `/v1` 响应形状快照（501 骨架断言已于 #07 上线时删除） |
+
+> `collected` 总数以 `pytest --collect-only -q` 的输出为准；分项为最近一次逐项统计，新增用例后可能滞后。
