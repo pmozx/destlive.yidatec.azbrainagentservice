@@ -44,6 +44,9 @@ nbdist/
 ### workbuddy ###
 .workbuddy
 
+# Ignore worktrees and scratch directories
+.scratch/
+.worktrees/
 
 ######################################################################
 # Others

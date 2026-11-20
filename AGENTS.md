@@ -1,0 +1,15 @@
+# Agent 指南
+
+## Agent skills
+
+### Issue tracker
+
+Issues、spec 与 ticket 以本地 markdown 形式存放在 `.scratch/<feature-slug>/` 下。详见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+五个标准 triage 角色，标签字符串与角色名一致（`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`），以 issue 文件顶部的 `Status:` 行记录。详见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+领域文档为单上下文布局：根目录 `GLOSSARY.md` + `docs/adr/`。详见 `docs/agents/domain.md`。
