@@ -330,3 +330,154 @@ class MergePreviewRequest(_ScopedRequest):
         if len(set(targets)) != len(targets):
             raise ValueError("actions 内 target_hit_id 重复，每个成员只能有一个处置动作。")
         return value
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 响应结构（D01 / D06 / D02 / D03 / D04）
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# 投影仍由领域层的 ``to_payload`` 产出（字段口径只在 ``dup_result.schema`` 定义一次），
+# 这里只声明契约形状，并用 ``model_validate`` 当闸门：领域层多带的内部键不会漏进响应，
+# 少带必填键则当场报错，而不是把残缺结果发给 GSI。
+#
+# ``subtitle`` / ``full_text`` / ``chunk_id`` / ``source_seq`` 是条件字段，路由按
+# ``response_model_exclude_unset`` 序列化：投影里没有的键就不出现在响应里。与之相对，
+# ``next_cursor`` 这类「显式给 null」的字段仍会保留——契约靠 null 告知分页结束，
+# 「缺键」与「null」是两种含义，不能混。
+
+
+class GovernanceResourceOutput(BaseModel):
+    """治理对象的内容身份：与请求侧 ``GovernanceResourceInput`` 同构。"""
+
+    resource_type: str
+    resource_id: str
+    record_id: str
+    content_hash: str
+    publication_ids: list[str]
+    entry_mode: str
+
+
+class DuplicateHitItem(BaseModel):
+    """检测项：``matches[]`` 与 ``groups[].items[]`` 同构。"""
+
+    hit_id: str
+    hit_kind: str = Field(description="doc=整篇，faq=问答，chunk=单切片")
+    resource: GovernanceResourceOutput
+    chunk_id: str | None = Field(default=None, description="hit_kind=chunk 时必返；草稿切片是本次检测的临时 ID")
+    title: str
+    subtitle: str | None = Field(default=None, description="版本 / 负责人 / 团队等展示信息，查不到时整键省略")
+    snippet: str
+    full_text: str | None = Field(default=None, description="详情与预览必返完整比较文本；列表省略")
+    similarity: float
+    reason: str
+    source_seq: int | None = Field(default=None, description="未入库草稿的切片命中必返，等于 drafts[].chunks[].seq")
+
+
+class DuplicateCheckResponse(BaseModel):
+    """#16 响应：只报命中项，``is_duplicate`` 表示是否达到当前策略阈值。"""
+
+    request_id: str
+    is_duplicate: bool
+    similarity: float
+    score_profile: str
+    matches: list[DuplicateHitItem]
+
+
+class ChunkCheckMatch(BaseModel):
+    """D06 一对切片命中：两侧正文原样回传，不截断、不摘要。"""
+
+    source_seq: int
+    target_resource: GovernanceResourceOutput
+    target_seq: int
+    source_content: str
+    target_content: str
+    similarity: float
+
+
+class ChunkCheckResponse(BaseModel):
+    """D06 响应：``complete`` 恒为 true，超限与依赖故障一律报错。"""
+
+    request_id: str
+    candidate_resource: GovernanceResourceOutput
+    complete: bool
+    evaluated_resources: int
+    total_chunks: int
+    duplicate_chunks: int
+    duplicate_ratio: float = Field(description="duplicate_chunks / total_chunks，0–1，不做四舍五入")
+    matches: list[ChunkCheckMatch]
+
+
+class DuplicateGroupItem(BaseModel):
+    """一个重复分组：``items`` 至少两项，``suggested_keep_id`` 只是建议。"""
+
+    group_id: str
+    kind: str
+    title: str
+    similarity: float
+    score_method: str
+    reason: str
+    items: list[DuplicateHitItem]
+    suggested_keep_id: str
+
+
+class DuplicateCoverage(BaseModel):
+    """覆盖度：只代表指定范围完整，不能声称全库无重复。"""
+
+    requested_resources: int
+    evaluated_resources: int
+    complete: bool
+
+
+class DuplicateGroupsResponse(BaseModel):
+    """#17 响应：``expires_at`` 为 ISO 8601；``next_cursor`` 结束时为 null，不是缺键。"""
+
+    request_id: str
+    result_id: str
+    expires_at: str
+    score_profile: str
+    groups: list[DuplicateGroupItem]
+    next_cursor: str | None
+    total_groups: int
+    coverage: DuplicateCoverage
+
+
+class GroupEvidenceItem(BaseModel):
+    """成对原文依据：两侧引用必须能在成员 ``full_text`` 里找到。"""
+
+    left_hit_id: str
+    right_hit_id: str
+    basis: str = Field(description="title_exact / title_similarity / content_exact / semantic / answer_overlap")
+    left_quote: str
+    right_quote: str
+    explanation: str
+
+
+class DuplicateGroupDetailResponse(BaseModel):
+    """#18 响应：成员带 ``full_text``，``evidence`` 给成对依据。"""
+
+    request_id: str
+    result_id: str
+    group: DuplicateGroupItem
+    evidence: list[GroupEvidenceItem]
+
+
+class MergeConflictItem(BaseModel):
+    """未能自动解决的事实矛盾，必须人工处理后才能提交最终审批。"""
+
+    field: str
+    description: str
+    hit_ids: list[str]
+
+
+class MergePreviewResponse(BaseModel):
+    """#19 响应：草稿态预览，``preview_hash`` 由 GSI 保存以绑定来源与处置方案。"""
+
+    request_id: str
+    preview_id: str
+    preview_hash: str
+    title: str
+    answer_html: str = Field(description="FAQ 合并后的安全 HTML；非 FAQ 为空字符串")
+    summary: str
+    source_hit_ids: list[str]
+    conflicts: list[MergeConflictItem]
+    warnings: list[str]

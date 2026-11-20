@@ -7,7 +7,8 @@
 1. **错误码映射**：领域异常 → 契约码（400/403/404/409/413），领域层不感知 HTTP；
 2. **业务数据补齐**：``items[].subtitle`` 需要 GSI 的受众团队（``modules_gsi``），
    两个领域包不互相 import，只在契约层汇合；
-3. **响应投影**：``to_payload`` 与 ``subtitle`` 的插入位置。
+3. **响应投影**：``to_payload`` 与 ``subtitle`` 的插入位置，最后用契约层的响应模型
+   ``model_validate`` 收口——领域层的内部键漏不出去，缺必填键则当场报错。
 
 ``subtitle`` 是可选的展示字段：GSI 表读失败只丢副标题并记日志，**不能让治理请求失败**——
 治理范围与内容一致性已经由领域层保证，展示信息缺失不影响“有没有重复”的结论。
@@ -56,10 +57,15 @@ from ...base.errors import (
 )
 from .schema import (
     ChunkCheckRequest,
+    ChunkCheckResponse,
     DuplicateCheckRequest,
+    DuplicateCheckResponse,
+    DuplicateGroupDetailResponse,
     DuplicateGroupQueryRequest,
     DuplicateGroupsQueryRequest,
+    DuplicateGroupsResponse,
     MergePreviewRequest,
+    MergePreviewResponse,
 )
 
 _SERVICE = KbDupResultService()
@@ -181,8 +187,15 @@ def _group_payload(
 # ── #16 保存前查重 ───────────────────────────────────────────────────
 
 
-async def check_duplicates(payload: DuplicateCheckRequest) -> dict[str, Any]:
-    """D01：候选内容 vs 授权范围，只报命中，不写任何表、不阻止保存。"""
+async def check_duplicates(payload: DuplicateCheckRequest) -> DuplicateCheckResponse:
+    """D01：候选内容 vs 授权范围，只报命中，不写任何表、不阻止保存。
+
+    Args:
+        payload: #16 请求体；候选只参与本次比较，不落正式索引。
+
+    Returns:
+        命中项已补齐 ``subtitle`` 的响应；阈值判定与相似度由领域层给出。
+    """
     try:
         data = DuplicateCheckData(
             request_id=payload.request_id,
@@ -197,19 +210,21 @@ async def check_duplicates(payload: DuplicateCheckRequest) -> dict[str, Any]:
     except Exception as exc:
         raise _map_domain_error(exc) from exc
     briefs = await _briefs(outcome.matches)
-    return {
-        "request_id": outcome.request_id,
-        "is_duplicate": outcome.is_duplicate,
-        "similarity": outcome.similarity,
-        "score_profile": outcome.score_profile,
-        "matches": [_hit_payload(item, briefs, with_full_text=False) for item in outcome.matches],
-    }
+    return DuplicateCheckResponse.model_validate(
+        {
+            "request_id": outcome.request_id,
+            "is_duplicate": outcome.is_duplicate,
+            "similarity": outcome.similarity,
+            "score_profile": outcome.score_profile,
+            "matches": [_hit_payload(item, briefs, with_full_text=False) for item in outcome.matches],
+        }
+    )
 
 
 # ── D06 单篇知识切片查重 ──────────────────────────────────
 
 
-async def check_chunk_duplicates(payload: ChunkCheckRequest) -> dict[str, Any]:
+async def check_chunk_duplicates(payload: ChunkCheckRequest) -> ChunkCheckResponse:
     """D06：当前知识 vs 授权范围内其余知识，按切片给出命中证据与重复占比。
 
     与 D01 的差异是「比什么」：D01 看整篇是否重复、只报命中项；这里逐对切片算相似度，
@@ -219,6 +234,12 @@ async def check_chunk_duplicates(payload: ChunkCheckRequest) -> dict[str, Any]:
     不写任何表：结果只对本次 scope 成立，scope 时限 120 秒，没有可复用的快照。
     同样也不占幂等键：纯读计算，同 request_id + 同正文天然得到同一结果，
     存一份大体积回执进幂等台账没有收益（与 D01 一致）。
+
+    Args:
+        payload: D06 请求体；``candidate_resource`` 必须与 ``scope.resources`` 中一项完全一致。
+
+    Returns:
+        命中证据与重复切片占比；``complete`` 恒为 true，失败一律走错误码。
     """
     try:
         data = ChunkCheckData(
@@ -231,24 +252,33 @@ async def check_chunk_duplicates(payload: ChunkCheckRequest) -> dict[str, Any]:
         outcome = await _SERVICE.chunk_check(data)
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": outcome.request_id,
-        "candidate_resource": outcome.candidate.to_payload(),
-        # complete 只有 true：失败一律报错（403/409/413），不用空数组伪装「查完了没重复」
-        "complete": True,
-        "evaluated_resources": outcome.evaluated_resources,
-        "total_chunks": outcome.total_chunks,
-        "duplicate_chunks": outcome.duplicate_chunks,
-        "duplicate_ratio": outcome.duplicate_ratio,
-        "matches": [match.to_payload() for match in outcome.matches],
-    }
+    return ChunkCheckResponse.model_validate(
+        {
+            "request_id": outcome.request_id,
+            "candidate_resource": outcome.candidate.to_payload(),
+            # complete 只有 true：失败一律报错（403/409/413），不用空数组伪装「查完了没重复」
+            "complete": True,
+            "evaluated_resources": outcome.evaluated_resources,
+            "total_chunks": outcome.total_chunks,
+            "duplicate_chunks": outcome.duplicate_chunks,
+            "duplicate_ratio": outcome.duplicate_ratio,
+            "matches": [match.to_payload() for match in outcome.matches],
+        }
+    )
 
 
 # ── #17 查询重复分组 ─────────────────────────────────────────────────
 
 
-async def query_duplicate_groups(payload: DuplicateGroupsQueryRequest) -> dict[str, Any]:
-    """D02：首查全量检测并落 30 分钟只读快照，翻页只读同一份快照。"""
+async def query_duplicate_groups(payload: DuplicateGroupsQueryRequest) -> DuplicateGroupsResponse:
+    """D02：首查全量检测并落 30 分钟只读快照，翻页只读同一份快照。
+
+    Args:
+        payload: #17 请求体；``cursor`` 是本侧签发的偏移量，首次省略。
+
+    Returns:
+        一页分组与全量分组数；``next_cursor`` 结束时为 null（不是缺键）。
+    """
     cursor = _after_cursor(payload.cursor)
     try:
         data = DuplicateGroupsQuery(
@@ -266,23 +296,33 @@ async def query_duplicate_groups(payload: DuplicateGroupsQueryRequest) -> dict[s
     except Exception as exc:
         raise _map_domain_error(exc) from exc
     briefs = await _briefs([item for group in page.groups for item in group.items])
-    return {
-        "request_id": page.request_id,
-        "result_id": page.result_id,
-        "expires_at": page.expires_at.isoformat(),
-        "score_profile": page.score_profile,
-        "groups": [_group_payload(group, briefs, with_full_text=False) for group in page.groups],
-        "next_cursor": page.next_cursor,
-        "total_groups": page.total_groups,
-        "coverage": page.coverage.to_payload(),
-    }
+    return DuplicateGroupsResponse.model_validate(
+        {
+            "request_id": page.request_id,
+            "result_id": page.result_id,
+            "expires_at": page.expires_at.isoformat(),
+            "score_profile": page.score_profile,
+            "groups": [_group_payload(group, briefs, with_full_text=False) for group in page.groups],
+            "next_cursor": page.next_cursor,
+            "total_groups": page.total_groups,
+            "coverage": page.coverage.to_payload(),
+        }
+    )
 
 
 # ── #18 分组详情与对比依据 ───────────────────────────────────────────
 
 
-async def query_duplicate_group_detail(group_id: str, payload: DuplicateGroupQueryRequest) -> dict[str, Any]:
-    """D03：快照分组 + 实时来源补齐全文与证据；成员被修订则 409，不回旧缓存正文。"""
+async def query_duplicate_group_detail(group_id: str, payload: DuplicateGroupQueryRequest) -> DuplicateGroupDetailResponse:
+    """D03：快照分组 + 实时来源补齐全文与证据；成员被修订则 409，不回旧缓存正文。
+
+    Args:
+        group_id: 路径里的分组标识，必须属于 ``payload.result_id`` 那份快照。
+        payload: #18 请求体；``scope`` 是本次重新签发的治理范围。
+
+    Returns:
+        组内成员全文与成对证据；``full_text`` 在这里必返，列表接口才省略。
+    """
     data = DuplicateGroupQuery(
         request_id=payload.request_id,
         tenant_id=payload.tenant_id,
@@ -296,19 +336,28 @@ async def query_duplicate_group_detail(group_id: str, payload: DuplicateGroupQue
     except Exception as exc:
         raise _map_domain_error(exc) from exc
     briefs = await _briefs(detail.group.items)
-    return {
-        "request_id": detail.request_id,
-        "result_id": detail.result_id,
-        "group": _group_payload(detail.group, briefs, with_full_text=True),
-        "evidence": [evidence.to_payload() for evidence in detail.evidence],
-    }
+    return DuplicateGroupDetailResponse.model_validate(
+        {
+            "request_id": detail.request_id,
+            "result_id": detail.result_id,
+            "group": _group_payload(detail.group, briefs, with_full_text=True),
+            "evidence": [evidence.to_payload() for evidence in detail.evidence],
+        }
+    )
 
 
 # ── #19 合并预览 ─────────────────────────────────────────────────────
 
 
-async def generate_merge_preview(payload: MergePreviewRequest) -> dict[str, Any]:
-    """D04：按人工指定的主项与处置动作生成草稿态预览，不写正式索引。"""
+async def generate_merge_preview(payload: MergePreviewRequest) -> MergePreviewResponse:
+    """D04：按人工指定的主项与处置动作生成草稿态预览，不写正式索引。
+
+    Args:
+        payload: #19 请求体；``actions`` 覆盖组内每个成员且每个成员只有一个处置动作。
+
+    Returns:
+        预览标识与处置摘要；``conflicts`` 保持领域层给出的顺序，等人工处理。
+    """
     data = MergePreviewData(
         request_id=payload.request_id,
         tenant_id=payload.tenant_id,
@@ -332,18 +381,20 @@ async def generate_merge_preview(payload: MergePreviewRequest) -> dict[str, Any]
         outcome = await _SERVICE.preview(data)
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return {
-        "request_id": outcome.request_id,
-        "preview_id": outcome.preview_id,
-        "preview_hash": outcome.preview_hash,
-        "title": outcome.title,
-        # 非 FAQ 组没有「答案」概念：领域层已按空串返回，这里原样透传，由调用方按 kind 解释
-        "answer_html": outcome.answer_html,
-        "summary": outcome.summary,
-        "source_hit_ids": list(outcome.source_hit_ids),
-        "conflicts": [conflict.to_payload() for conflict in outcome.conflicts],
-        "warnings": list(outcome.warnings),
-    }
+    return MergePreviewResponse.model_validate(
+        {
+            "request_id": outcome.request_id,
+            "preview_id": outcome.preview_id,
+            "preview_hash": outcome.preview_hash,
+            "title": outcome.title,
+            # 非 FAQ 组没有「答案」概念：领域层已按空串返回，这里原样透传，由调用方按 kind 解释
+            "answer_html": outcome.answer_html,
+            "summary": outcome.summary,
+            "source_hit_ids": list(outcome.source_hit_ids),
+            "conflicts": [conflict.to_payload() for conflict in outcome.conflicts],
+            "warnings": list(outcome.warnings),
+        }
+    )
 
 
 __all__ = [

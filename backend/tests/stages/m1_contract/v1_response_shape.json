@@ -60,35 +60,35 @@
       "method": "POST",
       "path": "/v1/knowledge/duplicates/check",
       "responses": {
-        "200": "type=object,additionalProperties=true"
+        "200": "DuplicateCheckResponse"
       }
     },
     {
       "method": "POST",
       "path": "/v1/knowledge/duplicates/chunk-check",
       "responses": {
-        "200": "type=object,additionalProperties=true"
+        "200": "ChunkCheckResponse"
       }
     },
     {
       "method": "POST",
       "path": "/v1/knowledge/duplicates/groups/query",
       "responses": {
-        "200": "type=object,additionalProperties=true"
+        "200": "DuplicateGroupsResponse"
       }
     },
     {
       "method": "POST",
       "path": "/v1/knowledge/duplicates/groups/{group_id}/query",
       "responses": {
-        "200": "type=object,additionalProperties=true"
+        "200": "DuplicateGroupDetailResponse"
       }
     },
     {
       "method": "POST",
       "path": "/v1/knowledge/duplicates/merge-preview",
       "responses": {
-        "200": "type=object,additionalProperties=true"
+        "200": "MergePreviewResponse"
       }
     },
     {
@@ -350,6 +350,156 @@
         "version_id": "type=string"
       }
     },
+    "ChunkCheckMatch": {
+      "required": [
+        "similarity",
+        "source_content",
+        "source_seq",
+        "target_content",
+        "target_resource",
+        "target_seq"
+      ],
+      "properties": {
+        "similarity": "type=number",
+        "source_content": "type=string",
+        "source_seq": "type=integer",
+        "target_content": "type=string",
+        "target_resource": "GovernanceResourceOutput",
+        "target_seq": "type=integer"
+      }
+    },
+    "ChunkCheckResponse": {
+      "required": [
+        "candidate_resource",
+        "complete",
+        "duplicate_chunks",
+        "duplicate_ratio",
+        "evaluated_resources",
+        "matches",
+        "request_id",
+        "total_chunks"
+      ],
+      "properties": {
+        "candidate_resource": "GovernanceResourceOutput",
+        "complete": "type=boolean",
+        "duplicate_chunks": "type=integer",
+        "duplicate_ratio": "type=number",
+        "evaluated_resources": "type=integer",
+        "matches": "type=array,items=ChunkCheckMatch",
+        "request_id": "type=string",
+        "total_chunks": "type=integer"
+      }
+    },
+    "DuplicateCheckResponse": {
+      "required": [
+        "is_duplicate",
+        "matches",
+        "request_id",
+        "score_profile",
+        "similarity"
+      ],
+      "properties": {
+        "is_duplicate": "type=boolean",
+        "matches": "type=array,items=DuplicateHitItem",
+        "request_id": "type=string",
+        "score_profile": "type=string",
+        "similarity": "type=number"
+      }
+    },
+    "DuplicateCoverage": {
+      "required": [
+        "complete",
+        "evaluated_resources",
+        "requested_resources"
+      ],
+      "properties": {
+        "complete": "type=boolean",
+        "evaluated_resources": "type=integer",
+        "requested_resources": "type=integer"
+      }
+    },
+    "DuplicateGroupDetailResponse": {
+      "required": [
+        "evidence",
+        "group",
+        "request_id",
+        "result_id"
+      ],
+      "properties": {
+        "evidence": "type=array,items=GroupEvidenceItem",
+        "group": "DuplicateGroupItem",
+        "request_id": "type=string",
+        "result_id": "type=string"
+      }
+    },
+    "DuplicateGroupItem": {
+      "required": [
+        "group_id",
+        "items",
+        "kind",
+        "reason",
+        "score_method",
+        "similarity",
+        "suggested_keep_id",
+        "title"
+      ],
+      "properties": {
+        "group_id": "type=string",
+        "items": "type=array,items=DuplicateHitItem",
+        "kind": "type=string",
+        "reason": "type=string",
+        "score_method": "type=string",
+        "similarity": "type=number",
+        "suggested_keep_id": "type=string",
+        "title": "type=string"
+      }
+    },
+    "DuplicateGroupsResponse": {
+      "required": [
+        "coverage",
+        "expires_at",
+        "groups",
+        "next_cursor",
+        "request_id",
+        "result_id",
+        "score_profile",
+        "total_groups"
+      ],
+      "properties": {
+        "coverage": "DuplicateCoverage",
+        "expires_at": "type=string",
+        "groups": "type=array,items=DuplicateGroupItem",
+        "next_cursor": "anyOf=type=string|type=null",
+        "request_id": "type=string",
+        "result_id": "type=string",
+        "score_profile": "type=string",
+        "total_groups": "type=integer"
+      }
+    },
+    "DuplicateHitItem": {
+      "required": [
+        "hit_id",
+        "hit_kind",
+        "reason",
+        "resource",
+        "similarity",
+        "snippet",
+        "title"
+      ],
+      "properties": {
+        "chunk_id": "anyOf=type=string|type=null",
+        "full_text": "anyOf=type=string|type=null",
+        "hit_id": "type=string",
+        "hit_kind": "type=string",
+        "reason": "type=string",
+        "resource": "GovernanceResourceOutput",
+        "similarity": "type=number",
+        "snippet": "type=string",
+        "source_seq": "anyOf=type=integer|type=null",
+        "subtitle": "anyOf=type=string|type=null",
+        "title": "type=string"
+      }
+    },
     "EntryBaselineChunk": {
       "required": [
         "chunk_id",
@@ -468,9 +618,81 @@
         "version_id": "type=string"
       }
     },
+    "GovernanceResourceOutput": {
+      "required": [
+        "content_hash",
+        "entry_mode",
+        "publication_ids",
+        "record_id",
+        "resource_id",
+        "resource_type"
+      ],
+      "properties": {
+        "content_hash": "type=string",
+        "entry_mode": "type=string",
+        "publication_ids": "type=array,items=type=string",
+        "record_id": "type=string",
+        "resource_id": "type=string",
+        "resource_type": "type=string"
+      }
+    },
+    "GroupEvidenceItem": {
+      "required": [
+        "basis",
+        "explanation",
+        "left_hit_id",
+        "left_quote",
+        "right_hit_id",
+        "right_quote"
+      ],
+      "properties": {
+        "basis": "type=string",
+        "explanation": "type=string",
+        "left_hit_id": "type=string",
+        "left_quote": "type=string",
+        "right_hit_id": "type=string",
+        "right_quote": "type=string"
+      }
+    },
     "JsonValue": {
       "required": [],
       "properties": {}
+    },
+    "MergeConflictItem": {
+      "required": [
+        "description",
+        "field",
+        "hit_ids"
+      ],
+      "properties": {
+        "description": "type=string",
+        "field": "type=string",
+        "hit_ids": "type=array,items=type=string"
+      }
+    },
+    "MergePreviewResponse": {
+      "required": [
+        "answer_html",
+        "conflicts",
+        "preview_hash",
+        "preview_id",
+        "request_id",
+        "source_hit_ids",
+        "summary",
+        "title",
+        "warnings"
+      ],
+      "properties": {
+        "answer_html": "type=string",
+        "conflicts": "type=array,items=MergeConflictItem",
+        "preview_hash": "type=string",
+        "preview_id": "type=string",
+        "request_id": "type=string",
+        "source_hit_ids": "type=array,items=type=string",
+        "summary": "type=string",
+        "title": "type=string",
+        "warnings": "type=array,items=type=string"
+      }
     },
     "ParseJobReceipt": {
       "required": [
