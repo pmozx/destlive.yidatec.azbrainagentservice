@@ -139,7 +139,7 @@ VECTOR_DIM=1024                  # 须与 embedding 模型输出一致（bge-m3=
 
 ### 知识库域现状（模型就绪，无 controller）
 
-kb 域 8 张表（`sbp_ai_kb_*`）由 `app/modules/kb/bootstrap.py` 在启动时幂等建好，CRUD 与服务层也在各功能目录内，但**没有任何 controller**，因此不存在 `/api/v1/kb/*` 端点。知识能力的唯一入口是 `/v1` 契约面（见下节）。
+kb 域 11 张表（`sbp_ai_kb_*`）由 `app/modules/kb/bootstrap.py` 在启动时幂等建好，CRUD 与服务层也在各功能目录内，但**没有任何 controller**，因此不存在 `/api/v1/kb/*` 端点。知识能力的唯一入口是 `/v1` 契约面（见下节）。
 
 原 `/api/v1/integration/space/*`（知识空间、文档上传/解析、产物预览）与 `/api/v1/integration/chunk/*`（分片 CRUD、相似度检索）**全部随模块删除**；`ensure_space_tables()`、`reset_interrupted_documents()`、`space/task.py` 任务登记表均不再存在。
 
@@ -302,7 +302,7 @@ MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片�
 ## 后端要点
 
 - 路由注册：`register_routers()` 只挂载 `backend/app/api/v1/routers.py` 的 `api_v1`；新增业务模块时在 `backend/app/modules/<域>/<功能>/controller.py` 定义 Router，GSI 只读模块在 `backend/app/modules_gsi/<模块>/<业务>/controller.py` 定义 Router，再到 `DOMAIN_CONTROLLERS` 登记（GSI 统一挂 `/gsi` 域），不做包扫描自动注册
-- 命名口径：AI 表名 `sbp_ai_[域缩写]_[业务名]`（`system` / `kb` / `voice`），与目录、模型类一一对应，详见 `backend/app/modules/__init__.py`。当前共 **22 张**：kb 8（`chunk`/`publication`/`revision`/`parse_job`/`parse_result`/`dup_group`/`chat_session`/`chat_message`）、system 6（`api_log`/`nonce`/`idempotency`/`request_log`/`auth_cache`/`prompt_template`）、voice 8。GSI 侧 `sbp_*` 表为外部只读表，不占 AI 模块码，按「模块名/业务名」放在 `app/modules_gsi/`，类名统一 `Sbp` 前缀（如 `SbpSysOrgModel`），共 12 张且**不计入**上述 22 张
+- 命名口径：AI 表名 `sbp_ai_[域缩写]_[业务名]`（`system` / `kb` / `voice`），与目录、模型类一一对应，详见 `backend/app/modules/__init__.py`。当前共 **26 张**（以各域 `bootstrap.py` 为唯一事实来源）：kb 11（`chunk`/`publication`/`revision`/`parse_job`/`parse_result`/`parse_step`/`dup_group`/`dup_result`/`chat_session`/`chat_message`/`chat_turn_metric`）、system 7（`api_log`/`nonce`/`idempotency`/`request_log`/`auth_cache`/`prompt_template`/`model_config`）、voice 8。GSI 侧 `sbp_*` 表为外部只读表，不占 AI 模块码，按「模块名/业务名」放在 `app/modules_gsi/`，类名统一 `Sbp` 前缀（如 `SbpSysOrgModel`），共 12 张且**不计入**上述 26 张
 - 域收敛：`app/modules/` 只有 `kb` / `system` / `voice` 三个正式域，无过渡域；`app/modules_gsi/` 是 GSI 外部只读包，不属于正式域、不参与 `bootstrap.py` 建表。`bootstrap.py` 按 `kb → system → voice` 顺序建表（kb 在前，因分片表含 pgvector 列，须待 vector 扩展就绪）
 - 表结构初始化：启动期 `create_missing_tables` 按「**缺表才建，已存在的表一律跳过**」——不补列、不加索引、不补默认值、不改类型。因此：**新建库**由模型定义一切（含 `__table_args__` 里的表达式索引）；**存量库**的加列/加索引/改类型必须由提交者写出 `ALTER` 并随 PR 交付、在目标环境执行。删列属破坏性变更，人工确认 + 备份后手动做，没有任何脚本会自动删（早期曾有 `upgrade_schema` 对齐脚本，v2.2 已移除）。`modules_gsi` 的模型使用独立 metadata，**完全不进入**这条建表链路；GSI 表结构由 GSI 侧 Flyway 维护
 - 删除语义：基座**不做软删**（`ModelMixin` 无 `is_deleted`/`deleted_time`，`CRUDBase.delete()` 一律物理删，无 `restore()`）。需要留痕迹由领域自己用 `status` 表达（`kb_revision` 留 `archived` 墓碑、`kb_chunk` 必须物理删否则向量仍会被召回）
