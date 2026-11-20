@@ -12,9 +12,10 @@
 而不是回一个 `null` 或空串（手册对 `content` / `citations` / `reason` 的要求）。
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, Request, status
+from fastapi.responses import JSONResponse
 
 from ...base.common import make_contract_router
 from ...base.deps import idempotent_event, idempotent_request, record_receipt, replay_response
@@ -63,7 +64,7 @@ async def create_chat_session(
     request: Request,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: ChatSessionCreateRequest,
-):
+) -> dict[str, Any] | JSONResponse:
     """`session_id` 由 AI 分配；不传标题时用默认「新对话」，首轮提问后自动改写。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -78,7 +79,7 @@ async def create_chat_session(
     summary="#09 分页查询我的会话",
     response_model=ChatSessionListResponse,
 )
-async def query_chat_sessions(payload: ChatSessionQueryRequest):
+async def query_chat_sessions(payload: ChatSessionQueryRequest) -> dict[str, Any]:
     """游标不透明（`next_cursor` 不能自行拼接）；只返回签名身份自己的会话。"""
     return await query_sessions(payload)
 
@@ -89,7 +90,9 @@ async def query_chat_sessions(payload: ChatSessionQueryRequest):
     response_model=ChatSessionDetailResponse,
     response_model_exclude_none=True,
 )
-async def query_chat_session_detail(session_id: str, payload: ChatSessionDetailRequest):
+async def query_chat_session_detail(
+    session_id: str, payload: ChatSessionDetailRequest
+) -> dict[str, Any]:
     """`include_messages=false` 只回会话字段；历史消息逐条按最新知识授权判定可见性。"""
     return await query_session_detail(session_id, payload)
 
@@ -104,7 +107,7 @@ async def rename_chat_session(
     session_id: str,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: ChatSessionRenameRequest,
-):
+) -> dict[str, Any] | JSONResponse:
     """标题最多 100 字符；他人会话按 404 隐藏存在性。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -124,7 +127,7 @@ async def delete_chat_session(
     session_id: str,
     reservation: Annotated[Reservation, Depends(idempotent_event)],
     payload: ChatSessionDeleteRequest,
-):
+) -> dict[str, Any] | JSONResponse:
     """DELETE 带 JSON 正文；生成中的迟到回答会被行锁判定丢弃，不会把会话写活。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -144,7 +147,7 @@ async def clear_chat_messages(
     session_id: str,
     reservation: Annotated[Reservation, Depends(idempotent_event)],
     payload: ChatSessionClearRequest,
-):
+) -> dict[str, Any] | JSONResponse:
     """保留会话壳；清空后迟到的生成结果直接丢弃，旧回答不再可见。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -166,7 +169,7 @@ async def create_chat_completion(
     request: Request,
     reservation: Annotated[Reservation, Depends(idempotent_request)],
     payload: ChatCompletionRequest,
-):
+) -> dict[str, Any] | JSONResponse:
     """`stream=true` → 400 `UNSUPPORTED_STREAM`；检索、生成、落库与结果台账都在 service 内完成。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -182,6 +185,8 @@ async def create_chat_completion(
     response_model=ChatRequestResultResponse,
     response_model_exclude_none=True,
 )
-async def query_chat_request(target_request_id: str, payload: ChatRequestResultRequest):
+async def query_chat_request(
+    target_request_id: str, payload: ChatRequestResultRequest
+) -> dict[str, Any]:
     """正文 `request_id` 是本次查询的新 ID，路径 `target_request_id` 是原操作 ID。"""
     return await query_request_result(target_request_id, payload)

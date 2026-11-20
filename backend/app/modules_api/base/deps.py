@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 from fastapi import Header, Request
 from fastapi.responses import JSONResponse
+from pydantic import JsonValue
 
 from app.config.setting import settings
 from app.core.logger import logger
@@ -253,7 +254,7 @@ async def _reserve_with_verify(
 _IDEMPOTENCY_VOLATILE_AUTH_FIELDS = ("issued_at", "expires_at")
 
 
-def idempotency_payload(payload: Any) -> Any:
+def idempotency_payload(payload: JsonValue) -> JsonValue:
     """幂等摘要用的正文：剔除 ``authorization`` 的时效字段。
 
     ``issued_at`` / ``expires_at`` 是「本次调用时刻」的映射：GSI 重试时必须重新签发
@@ -262,6 +263,12 @@ def idempotency_payload(payload: Any) -> Any:
     解决的场景（首次成功但响应丢失后的重发）里失效。
 
     ``scope_id`` 保留在摘要里：不同授权范围仍视为不同正文。非 dict 正文原样返回。
+
+    Args:
+        payload: 已解析的请求正文，可能是任意 JSON 形状。
+
+    Returns:
+        JsonValue: 去掉授权块时效字段后的浅拷贝；非 dict 正文原样返回。
     """
     if not isinstance(payload, dict):
         return payload
@@ -274,7 +281,9 @@ def idempotency_payload(payload: Any) -> Any:
     return out
 
 
-def idempotent_guard(scope: str, *, verify_existing: VerifyExisting | None = None):
+def idempotent_guard(
+    scope: str, *, verify_existing: VerifyExisting | None = None
+) -> Callable[[Request], AsyncGenerator[Reservation, None]]:
     """按幂等域生成依赖：预约 → 交给路由 → 成功登记结果 / 失败释放。
 
     ``verify_existing`` 是可选的业务存活校验：台账保留 90 天，而业务行可能被清库/迁库
@@ -289,6 +298,13 @@ def idempotent_guard(scope: str, *, verify_existing: VerifyExisting | None = Non
     2. **异常被抛进生成器**：客户端断连（GeneratorExit）、请求任务被取消（CancelledError）、
        或路由类没接住的异常（如响应序列化失败）——此时 yield 之后的代码不会执行，
        只有 except 分支能释放（见 except 分支）。
+
+    Args:
+        scope: 幂等域标识，决定从正文哪个字段取幂等键。
+        verify_existing: 可选的回放前存活校验；返回 False 时作废台账、按首次请求重新受理。
+
+    Returns:
+        Callable[[Request], AsyncGenerator[Reservation, None]]: 可直接交给 ``Depends()`` 的依赖。
     """
 
     async def dependency(request: Request) -> AsyncGenerator[Reservation, None]:

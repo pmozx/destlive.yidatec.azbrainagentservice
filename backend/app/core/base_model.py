@@ -1,4 +1,5 @@
 from datetime import datetime, UTC
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, declared_attr
@@ -37,7 +38,7 @@ class MappedBase(AsyncAttrs, DeclarativeBase):
                 parts.append(f"{key}={value}")
         return f"<{self.__class__.__name__}({', '.join(parts)})>"
 
-    def to_dict(self):
+    def to_dict(self) -> dict[str, Any]:
         """转为字典"""
         return {c.key: getattr(self, c.key) for c in inspect(self).mapper.column_attrs}
 

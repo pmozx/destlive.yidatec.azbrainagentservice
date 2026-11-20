@@ -13,7 +13,7 @@
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import wraps
-from typing import Any, TypeVar, cast, overload
+from typing import Any, Concatenate, TypeVar, cast, overload
 
 from fastapi import status
 from pydantic import BaseModel
@@ -38,15 +38,27 @@ OutSchemaType = TypeVar("OutSchemaType", bound=BaseModel)
 RelationSpec = str | LoaderOption
 
 
-def _sql_errors(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+def _sql_errors[**P, R](
+    method: Callable[Concatenate[Any, P], Awaitable[R]],
+) -> Callable[Concatenate[Any, P], Awaitable[R]]:
     """DB 异常统一出口：记日志后原样上抛，**不**包 CustomException。
 
     包起来会把唯一约束冲突压成同一个 500；全局 handler 要按异常类型映射
     （IntegrityError → 409 等）。方法名取自函数本身，避免手写字面量错配。
+
+    ``ParamSpec`` 让被装饰方法的签名原样透出：``@wraps`` 只改运行时属性，没有它
+    ``page()`` / ``get()`` / ``get_or_404()`` 在外层看全是 ``Any``，IDE 与类型检查器
+    都提示不出参数。
+
+    Args:
+        method: 被装饰的 CRUD 方法，第一个参数是 CRUD 实例。
+
+    Returns:
+        Callable[Concatenate[Any, P], Awaitable[R]]: 签名不变、只在异常时补日志的包装函数。
     """
 
     @wraps(method)
-    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+    async def wrapper(self: Any, *args: P.args, **kwargs: P.kwargs) -> R:
         try:
             return await method(self, *args, **kwargs)
         except SQLAlchemyError:

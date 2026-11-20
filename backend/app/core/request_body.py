@@ -12,15 +12,22 @@ Starlette 的 ``request.body()`` 自带字节缓存（重复 await 不会重复�
 """
 
 import json
-from typing import Any
 
 from fastapi import Request
+from pydantic import JsonValue
 
 _CACHE_KEY = "json_body"
 
 
-def parse_json_bytes(body: bytes) -> Any:
-    """把原始字节解析成 JSON，失败返回 ``None``（不区分空正文与坏正文）。"""
+def parse_json_bytes(body: bytes) -> JsonValue | None:
+    """把原始字节解析成 JSON，失败返回 ``None``（不区分空正文与坏正文）。
+
+    Args:
+        body: 原始请求正文字节。
+
+    Returns:
+        JsonValue | None: 解析结果；空正文或坏正文为 ``None``。
+    """
     if not body:
         return None
     try:
@@ -29,8 +36,15 @@ def parse_json_bytes(body: bytes) -> Any:
         return None
 
 
-async def get_json_body(request: Request) -> Any:
-    """取本次请求的 JSON 正文（首次调用解析并缓存，后续直接命中缓存）。"""
+async def get_json_body(request: Request) -> JsonValue | None:
+    """取本次请求的 JSON 正文（首次调用解析并缓存，后续直接命中缓存）。
+
+    Args:
+        request: 当前请求；缓存挂在 ``request.state.json_body`` 上。
+
+    Returns:
+        JsonValue | None: 解析后的正文；非 JSON 正文或读取失败时为 ``None``。
+    """
     if hasattr(request.state, _CACHE_KEY):
         return getattr(request.state, _CACHE_KEY)
     try:
@@ -43,6 +57,13 @@ async def get_json_body(request: Request) -> Any:
     return payload
 
 
-def peek_json_body(request: Request) -> Any:
-    """只看缓存、不触发解析：给同步代码（如错误响应回带 request_id）用。"""
+def peek_json_body(request: Request) -> JsonValue | None:
+    """只看缓存、不触发解析：给同步代码（如错误响应回带 request_id）用。
+
+    Args:
+        request: 当前请求。
+
+    Returns:
+        JsonValue | None: 已缓存的正文；本次请求尚未解析过时为 ``None``。
+    """
     return getattr(request.state, _CACHE_KEY, None)

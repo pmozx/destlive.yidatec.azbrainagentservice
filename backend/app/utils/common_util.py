@@ -18,15 +18,15 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 
 
-def import_module(module: str, desc: str) -> Any:
-    """动态导入模块
+def import_module(module: str, desc: str) -> type[Any]:
+    """按 ``包.类名`` 取模块里的属性，取不到就记日志并抛出。
 
-    参数:
-    - module (str): 模块名称。
-    - desc (str): 模块描述。
+    Args:
+        module: 形如 ``app.modules.kb.entry.crud.EntryCRUD`` 的完整路径。
+        desc: 日志里用的中文名，说明在导入什么。
 
-    返回:
-    - Any: 模块对象。
+    Returns:
+        type[Any]: 被导入的类；本函数不做类型校验，按调用方约定使用。
     """
     try:
         module_path, module_class = module.rsplit(".", 1)
@@ -310,15 +310,15 @@ class SqlalchemyUtil:
         cls,
         obj: DeclarativeBase | dict[str, Any],
         transform_case: Literal["no_case", "snake_to_camel", "camel_to_snake"] = "no_case",
-    ):
+    ) -> dict[str, Any]:
         """将 SQLAlchemy 模型或字典转为普通 dict，并可做键名大小写转换。
 
-        参数:
-        - obj (DeclarativeBase | dict[str, Any]): 模型实例或字典。
-        - transform_case (Literal[...]): no_case / snake_to_camel / camel_to_snake。
+        Args:
+            obj: 模型实例或普通字典；模型的关联集合会先递归序列化。
+            transform_case: 键名转换策略，``no_case`` 时原样返回。
 
-        返回:
-        - dict[str, Any]: 扁平字典结果。
+        Returns:
+            dict[str, Any]: 新字典，不修改入参。
         """
         if isinstance(obj, DeclarativeBase):
             base_dict = obj.__dict__.copy()
@@ -340,15 +340,15 @@ class SqlalchemyUtil:
         cls,
         result: Any,
         transform_case: Literal["no_case", "snake_to_camel", "camel_to_snake"] = "no_case",
-    ):
+    ) -> object:
         """将 SQLAlchemy 查询结果（模型、列表、Row 等）递归序列化为可 JSON 化结构。
 
-        参数:
-        - result (Any): ORM 对象、列表、Row 等。
-        - transform_case (Literal[...]): 键名转换策略。
+        Args:
+            result: ORM 对象、列表、Row 或标量；不认识的原样返回。
+            transform_case: 键名转换策略。
 
-        返回:
-        - Any: 序列化后的 Python 内置类型或嵌套结构。
+        Returns:
+            object: 字典、列表或入参本身——形状随入参变化，故不细化成具体类型。
         """
         if isinstance(result, (DeclarativeBase, dict)):
             return cls.base_to_dict(result, transform_case)
@@ -388,27 +388,27 @@ class CamelCaseUtil:
     """
 
     @classmethod
-    def snake_to_camel(cls, snake_str: str):
-        """下划线形式 (snake_case) 转为大驼峰形式 (PascalCase)。
+    def snake_to_camel(cls, snake_str: str) -> str:
+        """下划线形式转为首字母大写的驼峰形式（实际输出 PascalCase 而非 camelCase）。
 
-        参数:
-        - snake_str (str): 下划线分隔字符串。
+        Args:
+            snake_str: 下划线分隔字符串。
 
-        返回:
-        - str: 合并首字母大写后的驼峰字符串。
+        Returns:
+            str: 各段首字母大写后直接拼接，无分隔符。
         """
         words = snake_str.split("_")
         return "".join(word.capitalize() for word in words)
 
     @classmethod
-    def transform_result(cls, result: Any):
-        """将查询结果递归序列化并将键名转为小驼峰。
+    def transform_result(cls, result: Any) -> object:
+        """将查询结果递归序列化，并把键名转为首字母大写的驼峰形式。
 
-        参数:
-        - result (Any): ORM 查询结果或嵌套结构。
+        Args:
+            result: ORM 查询结果或嵌套结构。
 
-        返回:
-        - Any: 小驼峰键名的序列化结果。
+        Returns:
+            object: 与 ``serialize_result`` 同形状。
         """
         return SqlalchemyUtil.serialize_result(result=result, transform_case="snake_to_camel")
 
@@ -418,27 +418,27 @@ class SnakeCaseUtil:
     """
 
     @classmethod
-    def camel_to_snake(cls, camel_str: str):
-        """小驼峰形式 (camelCase) 转为下划线形式 (snake_case)。
+    def camel_to_snake(cls, camel_str: str) -> str:
+        """小驼峰形式转为下划线形式。
 
-        参数:
-        - camel_str (str): 驼峰字符串。
+        Args:
+            camel_str: 驼峰字符串。
 
-        返回:
-        - str: 下划线分隔且全小写。
+        Returns:
+            str: 下划线分隔且全小写。
         """
         # 在大写字母前添加一个下划线，然后将整个字符串转为小写
         words = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", camel_str)
         return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", words).lower()
 
     @classmethod
-    def transform_result(cls, result: Any):
-        """将查询结果递归序列化并将键名转为下划线形式。
+    def transform_result(cls, result: Any) -> object:
+        """将查询结果递归序列化，并把键名转为下划线形式。
 
-        参数:
-        - result (Any): ORM 查询结果或嵌套结构。
+        Args:
+            result: ORM 查询结果或嵌套结构。
 
-        返回:
-        - Any: 下划线键名的序列化结果。
+        Returns:
+            object: 与 ``serialize_result`` 同形状。
         """
         return SqlalchemyUtil.serialize_result(result=result, transform_case="camel_to_snake")

@@ -16,6 +16,7 @@
 """
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import Request, Response, status
@@ -261,7 +262,8 @@ def _failed(request: Request, error: ContractApiError) -> Response:
 class ContractApiRoute(ApiLogRoute):
     """`/v1` 路由类：内层继承审计（含被拒请求留痕），外层把异常统一换成契约错误体。"""
 
-    def get_route_handler(self):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        """把路由抛出的异常统一换成契约错误体（异常先由内层审计路由留痕）。"""
         # 内层已是 ApiLogRoute 的包装：异常先在那里落审计，再抛到本层换成错误体
         original_route_handler = super().get_route_handler()
 

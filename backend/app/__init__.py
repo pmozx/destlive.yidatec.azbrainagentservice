@@ -198,6 +198,11 @@ def _access_base_url() -> str:
 
 
 def create_app() -> FastAPI:
+    """创建并装配应用：异常出口、两套路由（`/api/v1` 与契约 `/v1`）、健康检查与前端挂载。
+
+    Returns:
+        FastAPI: 可直接交给 ASGI 服务器的应用实例。
+    """
     app = FastAPI(
         title="service_brain_agent",
         description="服务大脑智能体应用",
@@ -219,7 +224,7 @@ def create_app() -> FastAPI:
     logger.info('==== openapi 地址：{}/openapi.json ====', base_url)
 
     @app.get("/healthz", include_in_schema=False)
-    async def healthz():
+    async def healthz() -> dict[str, str]:
         """容器健康检查探针：仅验证进程与 HTTP 栈可用，不探测数据库等外部依赖"""
         return {"status": "ok"}
 

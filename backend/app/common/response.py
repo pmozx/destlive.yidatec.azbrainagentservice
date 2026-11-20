@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
 from app.common.constant import DATE_DISPLAY_FMT, DATETIME_DISPLAY_FMT, TIME_DISPLAY_FMT
 from app.common.enums import RET
@@ -19,7 +19,15 @@ _JSON_DATETIME_CUSTOM_ENCODER: dict[type[Any], Any] = {
 }
 
 
-def jsonable_response_content(content: Any) -> Any:
+def jsonable_response_content(content: Any) -> JsonValue:
+    """把任意响应内容编码成可 JSON 序列化的值，时间类按展示格式转换。
+
+    Args:
+        content: 响应内容，通常是 ``model_dump()`` 出来的字典，也可以是列表或标量。
+
+    Returns:
+        JsonValue: 只含 JSON 原生类型的结构；datetime 已换成本地展示字符串。
+    """
     return jsonable_encoder(content, custom_encoder=_JSON_DATETIME_CUSTOM_ENCODER)
 
 

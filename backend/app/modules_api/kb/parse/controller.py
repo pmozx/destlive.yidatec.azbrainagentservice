@@ -4,9 +4,10 @@
 ``app.modules.kb.parse_job.pipeline``，任务状态机与落库在 ``app.modules.kb.parse_job.service``。
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, Depends, Request, status
+from fastapi.responses import JSONResponse
 
 from ...base.common import make_contract_router
 from ...base.deps import idempotent_guard, record_receipt, replay_response
@@ -46,7 +47,7 @@ async def create_parse_job(
     background: BackgroundTasks,
     reservation: Annotated[Reservation, Depends(parse_idempotent_job)],
     payload: ParseJobRequest,
-):
+) -> dict[str, Any] | JSONResponse:
     """T2.1：202 受理 + `job_id` 幂等 + `file_url` 拉取与 10MB/类型校验。"""
     replayed = replay_response(reservation)
     if replayed is not None:
@@ -70,7 +71,7 @@ async def create_parse_job(
     response_model=ParseJobStatus,
     response_model_exclude_none=True,
 )
-async def get_parse_job(job_id: str):
+async def get_parse_job(job_id: str) -> dict[str, Any]:
     """T2.2：四态状态机 + progress；`failed` 走 200 + `error_code`（任务失败 ≠ 请求失败）。"""
     snapshot = await get_parse_job_snapshot(job_id)
     if snapshot is None:
