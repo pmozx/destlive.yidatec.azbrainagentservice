@@ -98,6 +98,50 @@ async def test_retry_exhausted_raises_502() -> None:
     assert "已重试 1 次" in excinfo.value.msg
 
 
+class _HttpStatusError(Exception):
+    """模拟带 status_code 的 SDK 异常（``openai.NotFoundError`` 就是这个形状）。"""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _FailingEmbeddings:
+    """桩：每次调用都抛同一个异常。"""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def aembed_documents(self, batch: list[str]) -> list[list[float]]:
+        raise self.error
+
+
+async def test_not_found_hint_names_the_missing_v1() -> None:
+    """404 只回一句 ``Error code: 404`` 没法排查：要指出 base_url 少了 /v1 与 Ollama 原生地址的填法。"""
+    client = EmbeddingClient(base_url="http://localhost:11434", provider="openai", model="bge-m3", max_retries=0)
+    client._model_client = _FailingEmbeddings(_HttpStatusError("Error code: 404", 404))
+
+    with pytest.raises(CustomException) as excinfo:
+        await client.embed_texts(["连通性测试"])
+
+    message = excinfo.value.msg
+    assert "HttpStatusError" in message, "保留异常类名，便于区分超时 / 鉴权 / 连不上"
+    assert "base_url 少了 /v1" in message
+    assert "http://localhost:11434" in message
+    assert "供应商填 ollama" in message
+
+
+async def test_not_found_hint_is_skipped_for_ollama() -> None:
+    """ollama 走的是原生 /api/embed：它的 404 不是「少了 /v1」，不能再推那个排查方向。"""
+    client = EmbeddingClient(base_url="http://localhost:11434", provider="ollama", model="bge-m3", max_retries=0)
+    client._model_client = _FailingEmbeddings(_HttpStatusError("Error code: 404", 404))
+
+    with pytest.raises(CustomException) as excinfo:
+        await client.embed_texts(["连通性测试"])
+
+    assert "base_url 少了 /v1" not in excinfo.value.msg
+
+
 async def test_empty_text_is_rejected_before_calling_model() -> None:
     """空文本直接 400：静默过滤会让向量与分片错位。"""
     stub = _StubEmbeddings()

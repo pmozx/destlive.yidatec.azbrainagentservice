@@ -235,26 +235,58 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="testVisible" title="连通性测试" width="560px">
+    <el-dialog v-model="testVisible" :title="testDialogTitle" width="560px">
       <div v-loading="testing" class="model-test">
+        <el-form v-if="testType === 'embedding'" size="small" label-width="74px" @submit.prevent>
+          <el-form-item label="测试文本">
+            <el-input
+              v-model="testText"
+              type="textarea"
+              :rows="3"
+              maxlength="2000"
+              show-word-limit
+              placeholder="填一段想向量化的文本；留空用默认短句「连通性测试」"
+            />
+            <p class="model-form__tip">
+              拿这段文本算一条向量：回报维度、前 8 维，并当场比对 VECTOR_DIM（维度不一致写库前会被拒绝）
+            </p>
+          </el-form-item>
+        </el-form>
         <template v-if="testResult">
           <el-result
             :icon="testResult.ok ? 'success' : 'error'"
             :title="testResult.ok ? '连通正常' : '连通失败'"
             :sub-title="`${testResult.model || '-'} · ${testResult.latency_ms} ms`"
           />
+          <div v-if="testResult.text" class="model-test__block">
+            <p class="model-test__label">测试文本</p>
+            <p class="model-test__value">{{ testResult.text }}</p>
+          </div>
           <div v-if="testResult.reply" class="model-test__block">
             <p class="model-test__label">{{ testReplyLabel }}</p>
             <p class="model-test__value">{{ testResult.reply }}</p>
+          </div>
+          <div v-if="testPreview" class="model-test__block">
+            <p class="model-test__label">向量前 {{ testResult.vector_preview.length }} 维</p>
+            <p class="model-test__value model-test__value--mono">{{ testPreview }}</p>
           </div>
           <div v-if="testResult.error" class="model-test__block">
             <p class="model-test__label">失败原因</p>
             <p class="model-test__value model-test__value--error">{{ testResult.error }}</p>
           </div>
         </template>
-        <el-empty v-else description="正在按该模型的配置发起一次最小请求…" :image-size="70" />
+        <el-empty v-else :description="testEmptyText" :image-size="70" />
       </div>
       <template #footer>
+        <el-button
+          v-if="testType === 'embedding'"
+          size="small"
+          type="primary"
+          :loading="testing"
+          @click="fireTest"
+        >
+          发起测试
+        </el-button>
         <el-button size="small" @click="testVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -580,6 +612,22 @@ const testing = ref(false)
 const testResult = ref(null)
 /** 本次测试的类型：三类模型的探测方式不同，结果标签也跟着变 */
 const testType = ref('chat')
+/** 当前测试的那一行：嵌入模型可以改文本后重测，不用关掉弹窗再回表格点一次 */
+const testRow = ref(null)
+/** 嵌入测试的探测文本：默认一句短句，可改成任意想试的内容 */
+const testText = ref('连通性测试')
+
+const testDialogTitle = computed(() => (testType.value === 'embedding' ? '向量化测试' : '连通性测试'))
+
+const testEmptyText = computed(() =>
+  testing.value ? '正在按该模型的配置发起一次最小请求…' : '填好测试文本后点「发起测试」',
+)
+
+/** 向量前几维拼成一行：只做肉眼确认，不在这里做任何相似度计算 */
+const testPreview = computed(() => {
+  const values = testResult.value?.vector_preview || []
+  return values.map((value) => Number(value).toFixed(6)).join(', ')
+})
 
 const testReplyLabel = computed(() => {
   if (testType.value === 'embedding') return '向量维度'
@@ -588,12 +636,23 @@ const testReplyLabel = computed(() => {
 })
 
 async function runTest(row) {
-  testResult.value = null
+  testRow.value = row
   testType.value = row.model_type || 'chat'
+  testText.value = '连通性测试'
+  testResult.value = null
   testVisible.value = true
+  await fireTest()
+}
+
+/** 发起一次测试：嵌入模型把当前输入框里的文本带上（空串则后端用默认短句） */
+async function fireTest() {
+  const row = testRow.value
+  if (!row) return
+  testResult.value = null
   testing.value = true
   try {
-    testResult.value = await testModelConfig(row.id)
+    const text = testType.value === 'embedding' ? testText.value.trim() : ''
+    testResult.value = await testModelConfig(row.id, text)
   } catch (error) {
     // 网络层失败（超时 / 网关 502）也要给出可读结论，不能停在「正在测试…」
     testResult.value = {
@@ -683,6 +742,12 @@ async function runTest(row) {
 
     &--error {
       color: var(--el-color-danger);
+    }
+
+    &--mono {
+      font-family: 'JetBrains Mono', Consolas, monospace;
+      font-size: 12px;
+      color: var(--app-text-secondary);
     }
   }
 }

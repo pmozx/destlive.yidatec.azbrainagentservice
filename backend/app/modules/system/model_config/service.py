@@ -10,7 +10,8 @@
 3. **默认参数按类型兜底**：新建时 ``default_config_json`` 留空就填该类型的推荐值，
    空 ``{}`` 会让页面看不到任何可调项，新人以为「没东西可配」；
 4. **连通性测试不落库**：按类型发一次最小请求（对话问一句 / 嵌入算一条 / 重排序排两条），
-   用于改完配置当场验证；真实业务的失败仍然只从业务日志里看。
+   用于改完配置当场验证；嵌入模型允许把探测文本换成本次想试的内容（页面上的
+   「用这段文本测一下向量化」），返回维度与前几维；真实业务的失败仍然只从业务日志里看。
 
 空密钥的语义：更新时 ``api_key`` 传空串 = 沿用原值（页面只回显掩码，不能要求运维
 每次粘贴完整密钥）；新增时空串 = 沿用同类 env（LLM / EMBEDDING / RERANK 各自的 API_KEY）。
@@ -23,6 +24,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config.setting import settings
 from app.core.agents import PURPOSE_KB_ANSWER, build_profile
 from app.core.agents.registry import invalidate_model_config_cache
 from app.core.base_schema import PageResultSchema
@@ -53,6 +55,8 @@ _TEST_OVERRIDES = {"temperature": 0.0, "max_tokens": 32}
 _TEST_PROMPT = "连通性测试：请只回复「ok」。"
 #: 嵌入 / 重排序的探测输入：短、无歧义，失败只可能是配置或服务问题
 _TEST_INPUT = "连通性测试"
+#: 嵌入测试回传的向量前缀长度：够看出「算出来的是真向量」，又不把弹窗撑爆
+_VECTOR_PREVIEW_DIMS = 8
 #: 回复截断长度：够确认它不是空答，又不会把页面撑开
 _REPLY_LIMIT = 200
 
@@ -170,15 +174,20 @@ class SystemModelConfigService:
 
     # ── 连通性测试 ────────────────────────────────────────────────────
 
-    async def test_connection(self, id: int) -> SystemModelConfigTestOutSchema:
+    async def test_connection(self, id: int, *, text: str = "") -> SystemModelConfigTestOutSchema:
         """按该行配置发一次最小请求（对话 / 嵌入 / 重排序各走各的探测方式）。
 
         为什么不抛异常：页面点「测试」要的是「通/不通 + 为什么」，抛 5xx 只会得到一句
         「服务器错误」；真正的配置错误（地址空、模型名为空、协议不支持）也在这里变成可读文案。
+
+Args:
+            id: 模型配置主键。
+            text: 嵌入模型的探测文本；留空或全空白时用默认短句，维度与前几维一并回传。
+                对话 / 重排序忽略它（它们的探测输入由服务固定）。
         """
         row = await self.crud.get_or_404(id=id, msg="模型配置不存在")
         if row.model_type == MODEL_TYPE_EMBEDDING:
-            return await self._test_embedding(row)
+            return await self._test_embedding(row, text)
         if row.model_type == MODEL_TYPE_RERANK:
             return await self._test_rerank(row)
         return await self._test_chat(row)
@@ -223,9 +232,12 @@ class SystemModelConfigService:
             reply=reply[:_REPLY_LIMIT],
         )
 
-    async def _test_embedding(self, row: SystemModelConfigModel) -> SystemModelConfigTestOutSchema:
-        """嵌入探测：算一条短文本，成功时回报维度——维度与 VECTOR_DIM 不一致能当场看出来。"""
+    async def _test_embedding(
+        self, row: SystemModelConfigModel, text: str = ""
+    ) -> SystemModelConfigTestOutSchema:
+        """嵌入探测：算一条文本，成功时回报维度与前几维——维度与 VECTOR_DIM 不一致能当场看出来。"""
         label = row.model_name or row.model_config_key
+        probe = (text or "").strip() or _TEST_INPUT
         started = perf_counter()
         client: EmbeddingClient | None = None
         try:
@@ -240,23 +252,31 @@ class SystemModelConfigService:
                 concurrency=1,
                 max_retries=0,
             )
-            vectors = await asyncio.wait_for(client.embed_texts([_TEST_INPUT]), timeout=TEST_TIMEOUT_SECONDS)
+            vectors = await asyncio.wait_for(client.embed_texts([probe]), timeout=TEST_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001 测试失败是结果，不是服务故障
             elapsed = int((perf_counter() - started) * 1000)
             logger.warning("嵌入模型连通性测试失败：key={} 耗时={}ms {}", row.model_config_key, elapsed, exc)
             return SystemModelConfigTestOutSchema(
-                ok=False, model=label, latency_ms=elapsed, error=_readable_error(exc)
+                ok=False, model=label, latency_ms=elapsed, text=probe, error=_readable_error(exc)
             )
         finally:
             if client is not None:
                 await client.aclose()
         elapsed = int((perf_counter() - started) * 1000)
         logger.info("嵌入模型连通性测试成功：key={} 耗时={}ms", row.model_config_key, elapsed)
+        vector = vectors[0]
+        dimension = len(vector)
+        reply = f"向量维度 {dimension}"
+        if dimension != settings.VECTOR_DIM:
+            reply += f"（与 VECTOR_DIM={settings.VECTOR_DIM} 不一致，写入 pgvector 前会被拒绝）"
         return SystemModelConfigTestOutSchema(
             ok=True,
             model=label,
             latency_ms=elapsed,
-            reply=f"向量维度 {len(vectors[0])}",
+            reply=reply,
+            text=probe,
+            dimension=dimension,
+            vector_preview=[round(value, 6) for value in vector[:_VECTOR_PREVIEW_DIMS]],
         )
 
     async def _test_rerank(self, row: SystemModelConfigModel) -> SystemModelConfigTestOutSchema:

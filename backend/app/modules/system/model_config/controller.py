@@ -16,6 +16,7 @@ from .schema import (
     SystemModelConfigCreateSchema,
     SystemModelConfigOutSchema,
     SystemModelConfigQueryParam,
+    SystemModelConfigTestInSchema,
     SystemModelConfigTestOutSchema,
     SystemModelConfigUpdateSchema,
 )
@@ -97,6 +98,8 @@ async def delete_system_model_config_controller(
 async def test_system_model_config_controller(
         db: Annotated[AsyncSession, Depends(db_getter)],
         id: Annotated[int, Path(description="模型配置ID", ge=1)],
+        data: Annotated[SystemModelConfigTestInSchema | None, Body(description="测试入参（嵌入模型可传文本）")] = None,
 ) -> JSONResponse:
-    result_dict = await SystemModelConfigService(db).test_connection(id=id)
+    """连通性测试：嵌入模型可传 ``{"text": "..."}`` 用自己的文本算一条向量（不传用默认短句）。"""
+    result_dict = await SystemModelConfigService(db).test_connection(id=id, text=data.text if data else "")
     return SuccessResponse(data=result_dict, msg="已发起模型连通性测试")

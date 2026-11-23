@@ -461,6 +461,7 @@ async def test_update_rejects_config_key_not_allowed_for_type(fake_crud: _FakeCR
 
 async def test_embedding_probe_reports_vector_dim(fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch) -> None:
     """嵌入模型测试：按行配置建临时客户端、算一条，回报维度（维度不对能当场看出来）。"""
+    monkeypatch.setattr(service_module.settings, "VECTOR_DIM", 3)
     fake_crud.rows[1] = _model(
         model_type="embedding",
         model_config_name="嵌入模型",
@@ -485,6 +486,61 @@ async def test_embedding_probe_reports_vector_dim(fake_crud: _FakeCRUD, monkeypa
     assert (client.kwargs["batch_size"], client.kwargs["max_retries"]) == (1, 0), "测试只算一条，不重试"
     assert client.kwargs["timeout"] == 30.0
     assert client.closed is True, "探测用的临时客户端必须关掉"
+
+
+async def test_embedding_probe_uses_text_from_the_page(
+    fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """嵌入测试可以用自己的文本：原样传给模型（只去两端空白），并把维度 / 前几维 / 文本回给页面。"""
+    monkeypatch.setattr(service_module.settings, "VECTOR_DIM", 3)
+    fake_crud.rows[1] = _model(
+        model_type="embedding",
+        model_config_key="bge-m3",
+        model_name="bge-m3",
+        model_provider="ollama",
+        base_url="http://localhost:11434",
+        api_key="",
+        default_config_json={"timeout": 30},
+    )
+    monkeypatch.setattr(service_module, "EmbeddingClient", _FakeEmbeddingClient)
+
+    result = await SystemModelConfigService(db=object()).test_connection(id=1, text="  服务大脑的质检规则 ")
+
+    assert result.ok is True
+    assert result.text == "服务大脑的质检规则"
+    assert result.dimension == 3
+    assert result.vector_preview == [0.1, 0.2, 0.3]
+    assert _FakeEmbeddingClient.last.texts == ["服务大脑的质检规则"], "探测文本必须真正发给模型"
+    assert _FakeEmbeddingClient.last.kwargs["provider"] == "ollama"
+
+
+async def test_embedding_probe_falls_back_to_default_text(
+    fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """文本留空（或全是空白）时用默认短句：空文本会被客户端直接 400，不是配置问题。"""
+    fake_crud.rows[1] = _model(model_type="embedding", model_config_key="bge-m3", model_name="bge-m3")
+    monkeypatch.setattr(service_module, "EmbeddingClient", _FakeEmbeddingClient)
+
+    result = await SystemModelConfigService(db=object()).test_connection(id=1, text="   ")
+
+    assert result.ok is True
+    assert result.text == service_module._TEST_INPUT
+    assert _FakeEmbeddingClient.last.texts == [service_module._TEST_INPUT]
+
+
+async def test_embedding_probe_flags_dimension_mismatch(
+    fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """维度与 VECTOR_DIM 不一致要当场写在结论里：否则直到写 pgvector 才报错，很难定位到模型。"""
+    monkeypatch.setattr(service_module.settings, "VECTOR_DIM", 1024)
+    fake_crud.rows[1] = _model(model_type="embedding", model_config_key="bge-m3", model_name="bge-m3")
+    monkeypatch.setattr(service_module, "EmbeddingClient", _FakeEmbeddingClient)
+
+    result = await SystemModelConfigService(db=object()).test_connection(id=1)
+
+    assert result.ok is True
+    assert result.dimension == 3
+    assert "VECTOR_DIM=1024" in result.reply
 
 
 async def test_rerank_probe_reports_top_score(fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch) -> None:

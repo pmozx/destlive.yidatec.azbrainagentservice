@@ -170,6 +170,22 @@ class EmbeddingClient:
             self._http = httpx.AsyncClient(timeout=self.timeout, trust_env=trust_env)
         return self._http
 
+    def _failure_reason(self, exc: Exception) -> str:
+        """失败原因：404 单独补一句排查方向。
+
+        OpenAI 兼容入口的 404 几乎只有两种成因：``base_url`` 少了 ``/v1``（打到了
+        ``/embeddings`` 而不是 ``/v1/embeddings``），或模型名在该服务上不存在。只回一句
+        ``Error code: 404`` 时，排查者看不到自己填的地址，只能靠猜。
+        """
+        reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+        if getattr(exc, "status_code", None) == 404 and self.provider != "ollama":
+            reason += (
+                f"；404 通常是 base_url 少了 /v1 或模型名不存在（当前 {self.base_url}，"
+                f"provider={self.provider}）。Ollama 原生地址（…:11434）请把供应商填 ollama，"
+                "或改用 …:11434/v1"
+            )
+        return reason
+
     async def _embed_batch(
         self, client: Embeddings, batch: list[str], semaphore: asyncio.Semaphore
     ) -> list[list[float]]:
@@ -188,7 +204,7 @@ class EmbeddingClient:
                     raise CustomException(
                         msg=(
                             f"{self.service_name} 调用失败（已重试 {self.max_retries} 次）："
-                            f"{type(exc).__name__}: {str(exc)[:200]}"
+                            f"{self._failure_reason(exc)}"
                         ),
                         status_code=status.HTTP_502_BAD_GATEWAY,
                     ) from exc
@@ -199,7 +215,10 @@ class EmbeddingClient:
                     )
                 return [[float(value) for value in vector] for vector in batch_vectors]
         # 理论不可达：循环内要么 return 要么 raise
-        raise CustomException(msg=f"{self.service_name} 调用失败：{last_exc!r}", status_code=status.HTTP_502_BAD_GATEWAY)
+        raise CustomException(
+            msg=f"{self.service_name} 调用失败：{self._failure_reason(last_exc) if last_exc else '未知原因'}",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
 
     async def embed_texts(self, texts: Sequence[str], *, batch_size: int | None = None) -> list[list[float]]:
         """批量向量化，返回顺序与入参一致（分批并发提交，结果按批次顺序回填）。"""

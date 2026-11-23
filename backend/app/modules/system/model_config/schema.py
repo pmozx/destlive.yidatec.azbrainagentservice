@@ -161,6 +161,16 @@ class SystemModelConfigQueryParam(BaseQueryParam):
     enabled: bool | None = q_field("eq", description="是否启用")
 
 
+class SystemModelConfigTestInSchema(BaseModel):
+    """连通性测试入参：只有嵌入模型用得上 ``text``（对话 / 重排序的探测输入由服务固定）。"""
+
+    text: str = Field(
+        default="",
+        max_length=2000,
+        description="嵌入模型的探测文本；留空用默认短句（一条分片量级，够看出维度与向量长什么样）",
+    )
+
+
 class SystemModelConfigTestOutSchema(BaseModel):
     """连通性测试结果：页面直接展示，不需要再去翻日志。"""
 
@@ -169,3 +179,8 @@ class SystemModelConfigTestOutSchema(BaseModel):
     latency_ms: int = Field(default=0, description="从发起到拿回首个完整响应的耗时（毫秒）")
     reply: str = Field(default="", description="模型回复（截断，仅用于确认它能正常说话）")
     error: str = Field(default="", description="失败原因（可读文案，不含密钥）")
+    text: str = Field(default="", description="本次探测用的文本（嵌入模型回显，对话 / 重排序为空）")
+    dimension: int = Field(default=0, description="嵌入向量维度（其它类型为 0）")
+    vector_preview: list[float] = Field(
+        default_factory=list, description="向量前几维（嵌入模型用于肉眼确认它真的被算出来了）"
+    )
