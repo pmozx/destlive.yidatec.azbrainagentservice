@@ -18,7 +18,7 @@ export const constantRoutes = [
         path: 'dashboard',
         name: 'Dashboard',
         component: () => import('@/views/dashboard/index.vue'),
-        meta: { title: '运行总览', icon: 'Odometer', affix: true },
+        meta: { title: '首页', icon: 'HomeFilled', affix: true },
       },
     ],
   },

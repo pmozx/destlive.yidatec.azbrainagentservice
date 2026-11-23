@@ -14,6 +14,7 @@ from app.modules.kb.chat_message.controller import KbChatMessageRouter
 from app.modules.kb.chat_metric.controller import KbChatTurnMetricRouter
 from app.modules.kb.chat_session.controller import KbChatSessionRouter
 from app.modules.kb.dup_group.controller import KbDupGroupRouter
+from app.modules.kb.home_stats.controller import KbHomeStatsRouter
 from app.modules.kb.publication.controller import KbPublicationRouter
 from app.modules.kb.parse_job.admin_controller import KbParseJobRouter
 from app.modules.kb.retrieval.controller import KbRetrievalRouter
@@ -53,6 +54,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         KbChatMessageRouter,
         KbChatTurnMetricRouter,
         KbChatRouter,
+        KbHomeStatsRouter,
     ],
     "/gsi": [
         # 加工资源：有自己的 CRUD 方法（联表 / 反查 / 建树 / 规则解析），路由手写

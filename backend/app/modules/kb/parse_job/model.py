@@ -8,8 +8,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import ModelMixin
 
-# 解析任务四态（契约 #01 202 / #02 200）
-PARSE_JOB_STATUSES: tuple[str, ...] = ("queued", "running", "succeeded", "failed")
+# 解析任务四态（契约 #01 202 / #02 200）；常量化与 step / publication 一致，
+# 避免「待发布产物」「待重跑」一类跨表统计各自写一遍字面量
+PARSE_QUEUED = "queued"
+PARSE_RUNNING = "running"
+PARSE_SUCCEEDED = "succeeded"
+PARSE_FAILED = "failed"
+PARSE_JOB_STATUSES: tuple[str, ...] = (PARSE_QUEUED, PARSE_RUNNING, PARSE_SUCCEEDED, PARSE_FAILED)
 
 
 class KbParseJobModel(ModelMixin):

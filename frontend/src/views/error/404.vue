@@ -3,10 +3,10 @@
     <div class="not-found__code">404</div>
     <h2 class="not-found__title">页面不存在</h2>
     <p class="not-found__desc">
-      访问的地址未匹配到任何页面，请检查链接是否正确，或返回运行总览。
+      访问的地址未匹配到任何页面，请检查链接是否正确，或返回首页。
     </p>
     <div class="not-found__actions">
-      <el-button type="primary" @click="router.push('/dashboard')">返回运行总览</el-button>
+      <el-button type="primary" @click="router.push('/dashboard')">返回首页</el-button>
       <el-button plain @click="router.back()">返回上一页</el-button>
     </div>
   </div>
