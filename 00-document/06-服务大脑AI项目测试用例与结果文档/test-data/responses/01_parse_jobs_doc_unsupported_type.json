@@ -22,7 +22,7 @@
   "response_body": {
     "error": {
       "code": "INVALID_REQUEST",
-      "message": "暂不支持解析 .exe 文件；已接入：.bmp/.csv/.doc/.docx/.htm/.html/.jpeg/.jpg/.json/.log/.markdown/.md/.pdf/.png/.ppt/.pptx/.tif/.tiff/.txt/.webp/.xls/.xlsx/.yaml/.yml。",
+      "message": "暂不支持解析 .exe 文件；已接入：.bmp/.csv/.doc/.docm/.docx/.htm/.html/.jpeg/.jpg/.json/.log/.markdown/.md/.odp/.ods/.odt/.pdf/.png/.ppt/.pptm/.pptx/.rtf/.tif/.tiff/.txt/.webp/.xls/.xlsm/.xlsx/.yaml/.yml。",
       "retryable": false
     }
   }
