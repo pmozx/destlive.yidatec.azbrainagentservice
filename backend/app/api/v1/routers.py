@@ -18,8 +18,11 @@ from app.modules.kb.publication.controller import KbPublicationRouter
 from app.modules.kb.parse_job.admin_controller import KbParseJobRouter
 from app.modules.kb.retrieval.controller import KbRetrievalRouter
 from app.modules.system.access_trace.controller import AccessTraceRouter
+from app.modules.system.agent_config.controller import SystemAgentConfigRouter
+from app.modules.system.agent_runtime.controller import AgentRuntimeRouter
 from app.modules.system.api_log.controller import SystemApiLogRouter
 from app.modules.system.model_config.controller import SystemModelConfigRouter
+from app.modules.system.prompt_template.controller import SystemPromptTemplateRouter
 from app.modules.system.storage.controller import StorageRouter
 from app.modules_gsi.faq.faq_publication.controller import SbpFaqPublicationRouter
 from app.modules_gsi.km.doc_publication.controller import SbpKmDocPublicationRouter
@@ -37,6 +40,9 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         AccessTraceRouter,
         StorageRouter,
         SystemModelConfigRouter,
+        SystemPromptTemplateRouter,
+        SystemAgentConfigRouter,
+        AgentRuntimeRouter,
     ],
     "/kb": [
         KbPublicationRouter,

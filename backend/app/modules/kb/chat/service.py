@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import status as http_status
 
 from app.config.setting import settings
-from app.core.agents import PURPOSE_KB_ANSWER, ModelProfile, load_profile
+from app.core.agents import PURPOSE_KB_ANSWER, SCENE_KB_ANSWER, ModelProfile, get_agent_runtime, load_profile
 from app.core.chat.cite import sanitize_citations
 from app.core.chat.judge import judge_sufficiency
 from app.core.chat.streaming import (
@@ -73,6 +73,20 @@ from .schema import (
 def _elapsed_ms(started: float) -> int:
     """帧与出参里的耗时统一为毫秒整数（进度帧、``done`` 帧、非流式出参同一口径）。"""
     return round((perf_counter() - started) * 1000)
+
+
+async def _answer_profile() -> ModelProfile:
+    """本轮问答的模型档案：取 ``kb-answer`` 场景那一行，取不到再回落用途档案。
+
+    指标里的 ``model`` 标签、超时预算与图里的模型必须是同一份，所以首选场景资产——
+    它与装配图读的是同一行配置。场景不可用意味着那一行建不成图（本次问答最终仍会
+    503），此处回落只是不让「读档案」先于「取图」抛错，并留一条 warning 便于定位。
+    """
+    try:
+        return (await get_agent_runtime().scene(SCENE_KB_ANSWER)).profile
+    except Exception as exc:  # noqa: BLE001 取不到场景先按用途档案兜底，取图那一步仍会把失败抛出来
+        logger.warning("取 {} 场景失败，回落用途档案（本次问答大概率不可用）：{}", SCENE_KB_ANSWER, exc)
+        return await load_profile(PURPOSE_KB_ANSWER)
 
 
 class ChatTurnDiscardedError(Exception):
@@ -121,7 +135,7 @@ class KbChatService:
             ChatTurn: 答案、引用、来源快照与拒答标记。
         """
         # 本轮问答的模型档案：指标里的模型标识与生成调用取同一份，不两处各自读配置
-        profile = await load_profile(PURPOSE_KB_ANSWER)
+        profile = await _answer_profile()
         meter = TurnMeter(
             session_id=session_id,
             tenant_id=self.tenant_id,
@@ -222,7 +236,7 @@ class KbChatService:
         """
         loop = asyncio.get_running_loop()
         started = perf_counter()
-        profile = await load_profile(PURPOSE_KB_ANSWER)
+        profile = await _answer_profile()
         meter = TurnMeter(
             session_id=session_id,
             tenant_id=self.tenant_id,

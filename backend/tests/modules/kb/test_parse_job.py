@@ -13,12 +13,14 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app.config.setting import settings
+from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, profile_for
 from app.core.rag import embedding_text, split_text
 from app.core.rag.page_render import render_pdf_pages
 from app.core.security_signature import build_signed_headers
-from app.modules.kb.parse_job import pipeline
+from app.modules.kb.parse_job import pipeline, runner as runner_module
 from app.modules.kb.parse_job.pipeline import ParseFileTooLargeError, fetch_file
 from app.modules.kb.parse_result import preview
+from app.modules.system.prompt_template.service import RenderedPrompt
 from app.modules_api.base import errors as contract_errors
 from app.scripts.contract.mock_gsi import FileServer
 
@@ -72,8 +74,13 @@ async def _cleanup_parse_job(job_id: str) -> None:
 
 
 @requires_db
-async def test_parse_job_accepts_then_reaches_succeeded() -> None:
+async def test_parse_job_accepts_then_reaches_succeeded(monkeypatch) -> None:
     """#01 202 受理 → 后台解析 → #02 拿到 succeeded 与完整切片（无向量、pages=[]）。"""
+    _stub_scenes(monkeypatch, "parse-suggest")
+    _stub_chat_model(
+        monkeypatch,
+        suggest_answer='{"title": "VPN 申请操作手册", "summary": "开通说明", "tags": ["VPN"], "doc_type": "Runbook"}',
+    )
     job_id = f"parse-{uuid.uuid4().hex[:12]}"
     try:
         with FileServer() as server:
@@ -434,39 +441,97 @@ def test_faq_chunks_drops_unfinished_answers() -> None:
     assert skipped == 2
 
 
-def _stub_chat_model(monkeypatch: pytest.MonkeyPatch, *, answer: str = "[]", delay: float = 0.0) -> None:
-    """把「按档案取模型」换成固定回答的桩：FAQ 提取只验编排，不连真模型。"""
+def _stub_scenes(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
+    """把场景取用换成固定资产：解析用例只验编排与产物，不依赖集成库补过场景行。
+
+    骨架正文用可识别的短标记，方便断言「业务约束在前、骨架在后」也确实发生了。
+    """
+
+    assets = {
+        key: SceneAssets(
+            key=key,
+            purpose=SCENES[key].purpose,
+            graph=SCENES[key].graph,
+            template=RenderedPrompt(name=f"{key}_bone", version=1, text=f"{key} 骨架"),
+            profile=profile_for(SCENES[key].purpose),
+            model_key="default",
+        )
+        for key in keys
+    }
+
+    class _Runtime:
+        async def scene(self, scene_key: str) -> SceneAssets:
+            return assets[scene_key]
+
+    monkeypatch.setattr(runner_module, "get_agent_runtime", lambda: _Runtime())
+
+
+def _stub_chat_model(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    answer: str = "[]",
+    suggest_answer: str | None = None,
+    delay: float = 0.0,
+    seen: list[str] | None = None,
+) -> None:
+    """把「按档案取模型」换成固定回答的桩：FAQ 提取只验编排，不连真模型。
+
+    一次任务里 FAQ 与建议元数据走同一个客户端，``suggest_answer`` 按档案用途分流——
+    否则建议元数据会拿到 FAQ 的数组，白跑一条降级 warning。
+    """
 
     class _StubModel:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
         async def ainvoke(self, messages, **kwargs):  # noqa: ANN001, ANN003, ANN202 - 打桩
+            if seen is not None:
+                seen.append(str(messages[0].content))
             if delay:
                 await asyncio.sleep(delay)
-            return AIMessage(content=answer)
+            return AIMessage(content=self.reply)
 
-    monkeypatch.setattr("app.core.clients.llm.LlmClient.chat_model", lambda self, profile, **kw: _StubModel())
+    def _chat_model(self, profile, **kw):  # noqa: ANN001, ANN003, ANN202 - 打桩
+        if suggest_answer is not None and profile.purpose == PURPOSE_PARSE_SUGGESTED:
+            return _StubModel(suggest_answer)
+        return _StubModel(answer)
+
+    monkeypatch.setattr("app.core.clients.llm.LlmClient.chat_model", _chat_model)
 
 
 async def test_faq_extraction_times_out(monkeypatch) -> None:
     """FAQ 提取必须有整体预算：模型迟迟不返回时落成超时异常，不能永远停在 35%。"""
+    from app.core.agents import PURPOSE_PARSE_FAQ
     from app.core.exceptions import CustomException
 
     _stub_chat_model(monkeypatch, delay=5)
+    # 档案的预算在构造期取自用途配置，所以必须在 patch 之后再建档案
     monkeypatch.setattr(pipeline.settings, "PARSE_FAQ_TIMEOUT", 0.05)
 
     with pytest.raises(CustomException) as exc_info:
         await pipeline.build_faq_chunks(
-            "文档正文", prompt_text="从文档中提取 FAQ。", model_key="default", language="zh-CN", page_map=[]
+            "文档正文",
+            prompt_text="从文档中提取 FAQ。",
+            bone="FAQ 提取骨架",
+            profile=profile_for(PURPOSE_PARSE_FAQ),
+            language="zh-CN",
+            page_map=[],
         )
     assert "超时" in exc_info.value.msg
 
 
 @requires_db
 async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch) -> None:
-    """FAQ 分支：按 prompt_text 调模型，question 落 heading、answer 落 content。"""
+    """FAQ 分支：业务约束 + 骨架一起进 system，question 落 heading、answer 落 content。"""
+    seen: list[str] = []
+    _stub_scenes(monkeypatch, "parse-faq", "parse-suggest")
     _stub_chat_model(
         monkeypatch,
         answer='[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。"}]',
+        suggest_answer='{"title": "VPN 申请操作手册", "summary": "开通说明", "tags": ["VPN"], "doc_type": "Runbook"}',
+        seen=seen,
     )
+    prompt_text = "从文档中提取常见问题及对应答案，答案必须有原文依据。"
 
     job_id = f"parse-{uuid.uuid4().hex[:12]}"
     try:
@@ -475,7 +540,7 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch) -> None:
                 job_id,
                 server.url,
                 resource_type="faq",
-                prompt_text="从文档中提取常见问题及对应答案，答案必须有原文依据。",
+                prompt_text=prompt_text,
                 model_key="default",
             )
             created = await call(
@@ -491,6 +556,11 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch) -> None:
             chunk = payload["result"]["chunks"][0]
             assert chunk["heading"] == "如何申请 VPN？"
             assert "服务台" in chunk["content"]
+
+            system = seen[0]
+            assert prompt_text in system, "契约 prompt_text 仍是业务约束"
+            assert "parse-faq 骨架" in system, "骨架取自模板发布版"
+            assert system.index(prompt_text) < system.index("parse-faq 骨架"), "业务约束在前、骨架在后"
     finally:
         await _cleanup_parse_job(job_id)
 

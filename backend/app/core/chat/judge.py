@@ -21,7 +21,8 @@ import asyncio
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from app.core.agents import PURPOSE_GRADE_JUDGE, load_profile
+from app.config.setting import settings
+from app.core.agents import SCENE_GRADE_JUDGE, get_agent_runtime
 from app.core.clients import get_llm_client
 from app.core.logger import logger
 
@@ -33,24 +34,34 @@ class SufficiencyVerdict(BaseModel):
     missing: str = Field(default="", description="若资料不足，说明缺少哪类信息；资料足够时留空")
 
 
-_SYSTEM = """你是企业知识库问答的质检员。判断给定「参考资料」是否足以回答「问题」。
-判 false 的标准：参考资料只覆盖问题的边缘或部分条件，要答出来必须靠常识或推测补全；
-判 true 的标准：参考资料直接给出了回答问题所需的关键事实。只输出判定，不要回答问题。"""
-
-
 async def judge_sufficiency(question: str, recall: str) -> tuple[bool, str]:
     """判「资料够不够答」，返回 ``(是否足够, 缺什么)``。
 
-    判定本身失败时返回 ``(True, "")``：宁可按原样回答，也不要因为质检挂了而拒答。
+    判定标准只存在于模板发布版（``kb-grade-judge`` 场景的骨架），代码不再自带一份：
+    改判定标准就是改模板，不需要发版。判定本身失败（场景缺失、骨架未发布、超时、
+    上游异常、结构化解析失败）一律返回 ``(True, "")``：宁可按原样回答，也不要因为
+    质检挂了而拒答。
+
+    Args:
+        question: 本轮问题原文。
+        recall: 与生成阶段同一份证据块（``chat/prompt.recall_block`` 的产物）。
+
+    Returns:
+        ``(是否足以回答, 缺什么)``；``missing`` 只进日志与 trace，不进响应。
     """
+    try:
+        assets = await get_agent_runtime().scene(SCENE_GRADE_JUDGE)
+    except Exception as exc:  # noqa: BLE001 取不到判定标准就不判：失败不升级
+        logger.error("证据二判场景不可用，按「资料够答」处理（不影响本轮回答）：{}", exc)
+        return True, ""
     messages = [
-        SystemMessage(content=_SYSTEM),
+        SystemMessage(content=assets.template.render()),
         HumanMessage(content=f"{recall}问题：{question.strip()}"),
     ]
-    profile = await load_profile(PURPOSE_GRADE_JUDGE)
     try:
-        model = get_llm_client().chat_model(profile).with_structured_output(SufficiencyVerdict)
-        verdict = await asyncio.wait_for(model.ainvoke(messages), profile.timeout)
+        model = get_llm_client().chat_model(assets.profile).with_structured_output(SufficiencyVerdict)
+        # 判定预算仍读用途配置：既是「多一次调用」的硬上限，也便于运维单独收紧
+        verdict = await asyncio.wait_for(model.ainvoke(messages), settings.KB_GRADE_JUDGE_TIMEOUT)
     except Exception as exc:  # noqa: BLE001 质检失败不升级：判定是增强，不是门禁
         logger.warning("证据二判失败，按「资料够答」处理（不影响本轮回答）：{}", exc)
         return True, ""

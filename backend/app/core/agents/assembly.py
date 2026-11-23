@@ -11,6 +11,9 @@
    失败（503，复用既有错误码，不新增契约错误）。
 3. **指纹复用**：模型键、模板版本与正文、工具与中间件清单的摘要都没变时复用上一版实例，
    只重建受影响的条目——重载配置不该把所有图都重建一遍。
+4. **场景取用**：解析 FAQ、建议元数据、证据二判不装配成图，但也要吃「模板发布版 + 模型档案」，
+   走 :meth:`AgentRuntime.scene` 这一个只读口（登记表见 ``.scenes``）。它们与图场景同一批
+   装配、同一份快照、同一套失败口径，区别只是不建图。
 
 **业务约束的层级**：GSI 每轮的 ``prompt_text`` 由动态提示词中间件在模型调用前拼进 system，
 且排在骨架之前（与直出路径的顺序一致）。骨架（模板发布版）回答「你是谁、引用怎么标」，
@@ -39,8 +42,9 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 
 from .model_runtime import get_model_runtime
-from .profiles import PURPOSE_KB_ANSWER
+from .profiles import ModelProfile, PURPOSE_KB_ANSWER
 from .registry import load_profile
+from .scenes import SceneAssets, scene_spec, unavailable_error
 
 if TYPE_CHECKING:  # 只有取模板时才需要，装配层其余部分不依赖 modules 的包级导入
     from app.modules.system.prompt_template.service import RenderedPrompt
@@ -108,6 +112,8 @@ class AgentGraph(Protocol):
 RowsProvider = Callable[[], Awaitable[Sequence["AgentConfigRow"]]]
 #: 模型键 → 已装配模型（默认走 ``load_profile`` + 模型运行时）
 ModelLookup = Callable[[str], Awaitable[BaseChatModel]]
+#: (模型键, 用途) → 档案（场景取用口用；默认走 ``load_profile`` 并校验该行存在）
+ProfileLookup = Callable[[str, str], Awaitable[ModelProfile]]
 #: (模板名, 钉选版本) → 渲染后的发布版/指定版本模板
 TemplateLoader = Callable[[str, int], Awaitable["RenderedPrompt"]]
 #: 装配工厂（默认是 ``langchain.agents.create_agent``，测试注入假工厂）
@@ -154,16 +160,19 @@ class AgentRuntime:
         *,
         rows_provider: RowsProvider | None = None,
         model_lookup: ModelLookup | None = None,
+        profile_lookup: ProfileLookup | None = None,
         template_loader: TemplateLoader | None = None,
         agent_factory: AgentFactory | None = None,
         checkpointer: CheckpointerProvider | None = None,
     ) -> None:
         self._rows_provider = rows_provider or _load_rows
         self._model_lookup = model_lookup or _model_by_key
+        self._profile_lookup = profile_lookup or _profile_by_key
         self._template_loader = template_loader or _load_template
         self._agent_factory = agent_factory or _create_agent
         self._checkpointer = checkpointer or _current_checkpointer
         self._agents: dict[str, AgentGraph] = {}
+        self._assets: dict[str, SceneAssets] = {}
         self._fingerprints: dict[str, str] = {}
         self._report = AgentAssemblyReport()
         self._signature: tuple[Any, ...] | None = None
@@ -173,6 +182,15 @@ class AgentRuntime:
     def report(self) -> AgentAssemblyReport:
         """最近一次装配的结果（只读）。"""
         return self._report
+
+    @property
+    def stale(self) -> bool:
+        """装配快照是否已被标记过期：配置写入或模板发布后为真，直到下一次重建。
+
+        供管理端回显「运行时落后于库」：只看 :attr:`report` 分不出「刚保存完还没重载」
+        和「已经重载过」——两种情况的 ``agent_keys`` 往往一模一样。
+        """
+        return self._signature is None
 
     def invalidate(self) -> None:
         """标记装配结果过期：下一次 :meth:`ensure_loaded` 重新读行并重建。
@@ -194,11 +212,12 @@ class AgentRuntime:
         async with self._lock:
             if self._signature == signature:
                 return self._report
-            agents, failures, fingerprints = await self._build_all(rows)
+            agents, assets, failures, fingerprints = await self._build_all(rows)
             self._agents = agents
+            self._assets = assets
             self._fingerprints = fingerprints
             self._report = AgentAssemblyReport(
-                agent_keys=tuple(agents),
+                agent_keys=tuple(assets),
                 failures=failures,
                 default_key=_resolve_default_key(rows, agents),
                 loaded_at=datetime.now(UTC),
@@ -206,8 +225,8 @@ class AgentRuntime:
             )
             self._signature = signature
             logger.info(
-                "==== 智能体装配完成 | 可用={} | 默认={} | 失败={} ====",
-                list(agents) or "无",
+                "==== 智能体装配完成 | 场景={} | 默认={} | 失败={} ====",
+                {key: item.label for key, item in assets.items()} or "无",
                 self._report.default_key or "无",
                 list(failures) or "无",
             )
@@ -229,6 +248,11 @@ class AgentRuntime:
         chosen = (key or "").strip() or self._report.default_key
         graph = self._agents.get(chosen) if chosen else None
         if graph is None:
+            if chosen and chosen in self._assets:
+                raise CustomException(
+                    msg=f"场景 {chosen} 不装配成图：请用 AgentRuntime.scene() 取模板与模型档案",
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
             raise CustomException(
                 msg=(
                     f"当前没有可用智能体（{chosen or '未配置默认键'}）："
@@ -238,39 +262,84 @@ class AgentRuntime:
             )
         return graph
 
+    async def scene(self, key: str) -> SceneAssets:
+        """取一个场景的模板发布版与模型档案（只读快照，不建图）。
+
+        解析、二判这类非图场景走这里，而不是各自 ``load_profile`` + ``load_version``：
+        自己读库等于绕开 TTL 缓存、失败清单与失效标记，「模板改了没生效」会变成一场排查。
+
+        Args:
+            key: 场景键，见 ``app.core.agents.scenes.SCENES``。
+
+        Returns:
+            SceneAssets: 骨架、档案与 ``模板名@版本``（日志与解析步骤台账用）。
+
+        Raises:
+            SceneUnavailableError: 配置表缺这一行，或该行在装配期失败；文案指出缺什么与补数路径。
+        """
+        await self.ensure_loaded()
+        assets = self._assets.get(key)
+        if assets is not None:
+            # 取用留痕：出现「模板改了没生效」时，这条能直接说明本轮用的是哪一版
+            logger.info("场景取用：{} → 模板 {} / 模型 {}", key, assets.label, assets.profile.label)
+            return assets
+        raise unavailable_error(key, self._report.failures.get(key, ""))
+
     async def aclose(self) -> None:
         """清空智能体引用（关停时排在 checkpointer 连接池关闭之前）。"""
         self._agents.clear()
+        self._assets.clear()
         self._fingerprints.clear()
         self._signature = None
         logger.info("==== 智能体引用已清空 ====")
 
     async def _build_all(
         self, rows: Sequence[AgentConfigRow]
-    ) -> tuple[dict[str, AgentGraph], dict[str, str], dict[str, str]]:
-        """逐行装配：单行失败只进失败清单，不影响同批其它条目。"""
+    ) -> tuple[dict[str, AgentGraph], dict[str, SceneAssets], dict[str, str], dict[str, str]]:
+        """逐行装配：单行失败只进失败清单，不影响同批其它条目。
+
+        非图场景只解析模板与档案，不建图：调用方经 :meth:`scene` 直接用，多建一个图只会
+        白占一个 checkpointer 实例，还会让「场景不能问答」这件事变得模糊。
+        """
         agents: dict[str, AgentGraph] = {}
+        assets: dict[str, SceneAssets] = {}
         failures: dict[str, str] = {}
         fingerprints: dict[str, str] = {}
         for row in rows:
             try:
-                graph, fingerprint = await self._build_one(row)
+                built, fingerprint, graph = await self._build_one(row)
             except Exception as e:  # noqa: BLE001 单行配置写错不能拖垮整批装配
                 failures[row.key] = f"{type(e).__name__}: {e}"
                 logger.error("智能体 {} 装配失败，已跳过（其它智能体不受影响）: {}", row.key, e)
                 continue
-            agents[row.key] = graph
+            assets[row.key] = built
             fingerprints[row.key] = fingerprint
-        return agents, failures, fingerprints
+            if graph is not None:
+                agents[row.key] = graph
+        return agents, assets, failures, fingerprints
 
-    async def _build_one(self, row: AgentConfigRow) -> tuple[AgentGraph, str]:
-        """单行装配：取模板 → 取模型 → 算指纹 → 命中则复用，否则让工厂建图。"""
+    async def _build_one(self, row: AgentConfigRow) -> tuple[SceneAssets, str, AgentGraph | None]:
+        """单行装配：取模板 → 取档案 → 算指纹；图场景再取模型、命中指纹则复用实例。"""
+        spec = scene_spec(row.key)
+        purpose = spec.purpose if spec is not None else PURPOSE_KB_ANSWER
+        wants_graph = spec.graph if spec is not None else True
         template = await self._template_loader(row.template_name, row.template_version)
+        profile = await self._profile_lookup(row.model_key, purpose)
+        built = SceneAssets(
+            key=row.key,
+            purpose=purpose,
+            graph=wants_graph,
+            template=template,
+            profile=profile,
+            model_key=row.model_key,
+        )
+        if not wants_graph:
+            return built, _fingerprint(row, template, profile), None
         model = await self._model_lookup(row.model_key)
-        fingerprint = _fingerprint(row, model, template)
+        fingerprint = _fingerprint(row, template, profile, model)
         cached = self._agents.get(row.key)
         if cached is not None and self._fingerprints.get(row.key) == fingerprint:
-            return cached, fingerprint
+            return built, fingerprint, cached
         middleware = [resolve_middleware(name) for name in row.middleware]
         # 业务约束中间件总是挂在最后：先让配置里的中间件就位，再让本轮约束覆盖 system 文案；
         # 模型参数中间件也要在最后一层，否则它改的 ``model_settings`` 会被外层忽略
@@ -285,7 +354,7 @@ class AgentRuntime:
             checkpointer=self._checkpointer(),
             name=row.key,
         )
-        return graph, fingerprint
+        return built, fingerprint, graph
 
 
 def compose_system_prompt(bone: str, business: str) -> str:
@@ -404,13 +473,23 @@ def _row_signature(row: AgentConfigRow) -> tuple[Any, ...]:
     )
 
 
-def _fingerprint(row: AgentConfigRow, model: BaseChatModel, template: "RenderedPrompt") -> str:
-    """装配事实指纹：模型、模板（名称 + 版本 + 正文）、工具与中间件清单的摘要。"""
+def _fingerprint(
+    row: AgentConfigRow,
+    template: "RenderedPrompt",
+    profile: ModelProfile,
+    model: BaseChatModel | None = None,
+) -> str:
+    """装配事实指纹：模型、模板（名称 + 版本 + 正文）、工具与中间件清单的摘要。
+
+    ``model`` 为空表示这一行不建图（非图场景），此时用档案标识代替实例上的模型名——
+    同样能反映「换了模型」。
+    """
     digest = hashlib.sha1()
+    model_name = str(getattr(model, "model_name", "") or "") or profile.label
     parts = (
         row.key,
         row.model_key,
-        str(getattr(model, "model_name", "") or ""),
+        model_name,
         template.name,
         str(template.version),
         template.text,
@@ -452,6 +531,18 @@ async def _load_rows() -> Sequence[AgentConfigRow]:
         )
         for row in rows
     ]
+
+
+async def _profile_by_key(key: str, purpose: str) -> ModelProfile:
+    """模型键 + 用途 → 档案；键不在表里或该行装配期已判死都抛出可读原因。
+
+    非图场景也走这条判死：与图场景同一口径，存量库漏补种子时表现为「场景不可用」，
+    而不是带着一个注定失败的模型键去发请求。
+    """
+    profile = await load_profile(purpose, key=key)
+    if not profile.from_config:
+        raise LookupError(f"模型配置键 {key} 不存在或未启用（智能体配置引用了不存在的模型）")
+    return profile
 
 
 async def _model_by_key(key: str) -> BaseChatModel:
@@ -496,6 +587,16 @@ def get_agent_runtime() -> AgentRuntime:
     return _runtime
 
 
+def invalidate_agent_assembly() -> None:
+    """让装配快照过期：配置（智能体行 / 模板发布态）改完后由管理端调用。
+
+    只打标不重建：写接口此刻还在未提交事务里，而装配取数走独立 session，直接
+    ``ensure_loaded()`` 会读到旧行。真正重建发生在下一次取图（或显式调
+    ``POST /api/v1/system/agent-runtime/reload``）。
+    """
+    _runtime.invalidate()
+
+
 def reset_agent_runtime() -> None:
     """换一份全新的运行时（测试用：切桩配置行后不必等重载）。"""
     global _runtime
@@ -513,6 +614,7 @@ __all__ = [
     "build_prompt_injector",
     "compose_system_prompt",
     "get_agent_runtime",
+    "invalidate_agent_assembly",
     "reset_agent_runtime",
     "resolve_middleware",
     "resolve_tool",

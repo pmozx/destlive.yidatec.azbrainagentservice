@@ -1,0 +1,108 @@
+-- 提示词模板多场景：存量库补齐（幂等，可重复执行）
+--
+-- 背景：解析 FAQ 提取 / 建议元数据 / 证据二判三个场景改为从模板发布版取骨架，
+-- 每个场景需要「一条 active 模板 + 一行 agent_config 登记」，对照表见
+-- app/core/agents/scenes.py。新库由启动种子自动写入（sbp_ai_system_prompt_template.json /
+-- sbp_ai_system_agent_config.json）；存量库的种子是「表非空即整表跳过」，必须手动执行本脚本。
+--
+-- 执行后调用 POST /api/v1/system/agent-runtime/reload，装配快照才会看到新行。
+-- 未执行时：FAQ 解析以「场景未登记」失败（明确失败，不静默回落旧骨架）；
+-- 建议元数据降级为规则推导；证据二判 fail-open（按「资料够答」处理）。
+--
+-- 回滚（会删掉运维在该窗口内的手工改动，先备份）：
+--   DELETE FROM sbp_ai_system_agent_config WHERE agent_key IN ('parse-faq','parse-suggest','kb-grade-judge');
+--   DELETE FROM sbp_ai_system_prompt_template WHERE version = 1
+--     AND name IN ('parse_faq_extract','parse_suggested_meta','kb_grade_judge');
+--
+-- 正文含真实换行与中文，请确保客户端以 UTF-8 执行。
+
+BEGIN;
+
+-- 场景模板：只插缺失的 name@v1，不覆盖已存在的同名同版本行
+INSERT INTO sbp_ai_system_prompt_template
+    (uuid, name, module, version, template, variables, remark, status, created_time, updated_time)
+SELECT v.uuid, v.name, 'kb', 1, v.template, v.variables::jsonb, v.remark, 'active', now(), now()
+FROM (VALUES
+  (
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a71',
+    'parse_faq_extract',
+    '请从给定文档中提取常见问题（FAQ）。只依据原文作答，不得编造原文没有的事实。
+输出必须是严格的 JSON 数组，每项形如 {"question": "问题标题", "answer": "答案正文"}；不要输出 JSON 以外的任何解释文字。
+每条必须同时满足以下要求，不满足就整条不输出，不要交半成品：
+1. question 是完整、脱离原文也能看懂的独立问句：主语或对象要写具体（文档标题、系统名、研究方法、数据集等），不得用「该研究」「本文」「上述」「它」这类没有指代的说法，也不要输出「目的是什么？」这种缺少主语的泛问；
+2. answer 必须是完整的句子，能独立回答 question：不得停在「旨在」「来自」「包括」「如下」「以及」这类话没说完的地方，不得用省略号截断，不得只写「同上」「参见上文」；
+3. answer 要给出具体的结论、名称、数值或步骤，不能只是把问题换个说法复述一遍；
+4. 原文本身断句不完整或缺关键信息时，跳过该条，不要猜测，也不要用自己的解释去补全。
+问题与答案都使用{{language}}表述。',
+    '{"language":"中文"}',
+    '种子：FAQ 提取骨架（格式要求与条目自足性约束；业务约束仍由契约 prompt_text 每单传入）'
+  ),
+  (
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a72',
+    'parse_suggested_meta',
+    '你是企业知识库的文档编目助手：只依据给定原文，为这份文档生成建议元数据。
+输出必须是严格的 JSON 对象，形如 {"title": "标题", "summary": "摘要", "tags": ["标签"], "doc_type": "类型"}；不要输出 JSON 以外的任何解释文字。
+字段要求：
+1. title：不超过 100 字，概括文档主题；原文有明确标题就用原标题，不要另起风格；
+2. summary：不超过 200 字，写清文档解决什么问题、覆盖哪些范围，不要复述目录；
+3. tags：3 至 5 个短标签，取自原文出现的系统名、流程名、对象名，不要编造同义词；
+4. doc_type：只能取以下之一：{{doc_type_options}}；判断不了就输出 null，不要自造类别。
+原文没有写到的信息一律不要编造；无法判断的字段输出空字符串或 null，不要猜测补全。
+全部字段使用{{language}}表述。',
+    '{"language":"中文","doc_type_options":"Document/FAQ/Code/API/Test/Runbook/Handover"}',
+    '种子：建议元数据骨架（字段口径与 doc_type 枚举约束；模型失败由调用方回落规则推导）'
+  ),
+  (
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a73',
+    'kb_grade_judge',
+    '你是企业知识库问答的质检员：判断给定「参考资料」是否足以回答「问题」。
+判 false 的标准：参考资料只覆盖问题的边缘或部分条件，要答出来必须靠常识或推测补全。
+判 true 的标准：参考资料直接给出了回答问题所需的关键事实。
+拿不准时判 true：质检是增强而不是门禁，误判为「不足」会让本来能答的问题被拒答。
+只输出判定结果，不要回答问题；missing 只写缺少哪类信息，不要写答案内容。
+判定理由使用{{language}}表述。',
+    '{"language":"中文"}',
+    '种子：证据二判骨架（true/false 判定标准与「拿不准判 true」偏置；结构化 schema 留在代码）'
+  )
+) AS v(uuid, name, template, variables, remark)
+WHERE NOT EXISTS (
+    SELECT 1 FROM sbp_ai_system_prompt_template t WHERE t.name = v.name AND t.version = 1
+);
+
+-- 场景登记行：只插缺失的 agent_key，不动既有行的默认键与排序
+INSERT INTO sbp_ai_system_agent_config
+    (uuid, agent_key, agent_name, model_config_key, prompt_template_name, prompt_template_version,
+     tools_json, middleware_json, description, enabled, is_default, sort, created_time, updated_time)
+SELECT v.uuid, v.agent_key, v.agent_name, 'deepseek-v4-flash', v.prompt_template_name, 0,
+       '[]'::jsonb, '[]'::jsonb, v.description, true, false, v.sort, now(), now()
+FROM (VALUES
+  (
+    '9e2b5d3c8a4f5b61b0d7e92c3f4a5b84',
+    'parse-faq',
+    'FAQ 提取',
+    'parse_faq_extract',
+    10,
+    '解析 FAQ 提取：骨架 parse_faq_extract，业务约束仍由契约 prompt_text 每单传入；不装配成图，经 AgentRuntime.scene 取用。'
+  ),
+  (
+    '9e2b5d3c8a4f5b61b0d7e92c3f4a5b85',
+    'parse-suggest',
+    '建议元数据',
+    'parse_suggested_meta',
+    20,
+    '解析建议元数据：骨架 parse_suggested_meta，模型失败回落规则推导，不影响任务成功；不装配成图，经 AgentRuntime.scene 取用。'
+  ),
+  (
+    '9e2b5d3c8a4f5b61b0d7e92c3f4a5b86',
+    'kb-grade-judge',
+    '证据二判',
+    'kb_grade_judge',
+    30,
+    '灰区证据二判：骨架 kb_grade_judge，判定失败按「资料够答」处理；不装配成图，经 AgentRuntime.scene 取用。'
+  )
+) AS v(uuid, agent_key, agent_name, prompt_template_name, sort, description)
+WHERE NOT EXISTS (
+    SELECT 1 FROM sbp_ai_system_agent_config a WHERE a.agent_key = v.agent_key
+);
+
+COMMIT;

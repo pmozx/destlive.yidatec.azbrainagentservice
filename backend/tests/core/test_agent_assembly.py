@@ -19,6 +19,7 @@ from app.core.agents.assembly import (
     compose_system_prompt,
     resolve_tool,
 )
+from app.core.agents.profiles import ModelProfile
 from app.core.exceptions import CustomException
 from app.modules.system.prompt_template.service import PromptTemplateError, RenderedPrompt
 
@@ -72,6 +73,7 @@ class _Harness:
         self.runtime = AgentRuntime(
             rows_provider=self._rows,
             model_lookup=self._model,
+            profile_lookup=self._profile,
             template_loader=self._template,
             agent_factory=self._factory,
             checkpointer=lambda: self.checkpointer,
@@ -79,6 +81,11 @@ class _Harness:
 
     async def _rows(self) -> list[AgentConfigRow]:
         return self.rows
+
+    async def _profile(self, key: str, purpose: str) -> ModelProfile:
+        if key not in self.models:
+            raise LookupError(f"模型配置键 {key} 不存在或未启用")
+        return ModelProfile(purpose=purpose, key=key, model=key)
 
     async def _model(self, key: str) -> Any:
         if key not in self.models:

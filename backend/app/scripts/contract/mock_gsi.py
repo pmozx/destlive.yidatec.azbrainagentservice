@@ -120,7 +120,8 @@ class FileServer:
     def __init__(self) -> None:
         self._tmp = TemporaryDirectory(prefix="contract-file-")
         root = Path(self._tmp.name)
-        (root / "vpn-guide.md").write_text(SAMPLE_DOC, encoding="utf-8")
+        # newline="\n"：Windows 默认把 LF 写成 CRLF，解析侧会多出一条「编码已归一」warning
+        (root / "vpn-guide.md").write_text(SAMPLE_DOC, encoding="utf-8", newline="\n")
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietHandler, directory=str(root)))
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 

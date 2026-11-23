@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import status
 
 from app.config.setting import settings
+from app.core.agents import SCENE_PARSE_FAQ, SCENE_PARSE_SUGGEST, get_agent_runtime, scene_profile
 from app.core.clients.s3 import get_s3_client
 from app.core.document import PreprocessedDocument
 from app.core.exceptions import CustomException
@@ -465,7 +466,7 @@ async def _step_artifacts(state: ParseState) -> None:
 
 
 async def _step_faq(state: ParseState) -> None:
-    """FAQ 提取：用 ``prompt_text`` 调模型，产出「问题标题 + 答案正文」切片。"""
+    """FAQ 提取：骨架与档案取自 ``parse-faq`` 场景，契约 ``prompt_text`` 仍是业务约束。"""
     request = state.request
     async with _track_step(request, STEP_FAQ) as tracker:
         if not request.prompt_text:
@@ -473,17 +474,22 @@ async def _step_faq(state: ParseState) -> None:
                 msg="FAQ 解析缺少 prompt_text。",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+        assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
+        # 骨架按本轮语言重渲染：{{language}} 是模板变量，不是调用方拼进去的字符串
+        bone = assets.template.render({"language": request.language})
+        profile = await scene_profile(assets, request.model_key)
         chunks, faq_warnings = await pipeline.build_faq_chunks(
             state.text,
             prompt_text=request.prompt_text,
-            model_key=request.model_key,
+            bone=bone,
+            profile=profile,
             language=request.language,
             page_map=state.page_map,
         )
         state.chunks = chunks
         state.warnings.extend(faq_warnings)
         tracker.record(
-            detail={"chunks": len(chunks)},
+            detail={"chunks": len(chunks), "template": assets.label},
             output={"chunks": chunks, "warnings": state.warnings},
         )
 
@@ -568,16 +574,31 @@ async def _step_pages(state: ParseState) -> None:
 
 
 async def _step_suggest(state: ParseState) -> None:
-    """建议元数据：纯本地推导，不额外调模型。"""
+    """建议元数据：页面已填值优先，其次模型建议，失败回落规则；不影响任务成功。"""
     request = state.request
     async with _track_step(request, STEP_SUGGEST) as tracker:
-        suggested, doc_type = pipeline.build_suggested(
-            request.metadata, state.text, request.file_name
-        )
+        label = "rule"
+        suggest_warnings: list[str] = []
+        try:
+            assets = await get_agent_runtime().scene(SCENE_PARSE_SUGGEST)
+            profile = await scene_profile(assets, request.model_key)
+            suggested, doc_type, suggest_warnings = await pipeline.suggest_metadata(
+                request.metadata,
+                state.text,
+                request.file_name,
+                bone=assets.template.render({"language": request.language}),
+                profile=profile,
+            )
+            label = assets.label
+        except Exception as exc:  # noqa: BLE001 建议元数据只降级：整步从不失败
+            logger.warning("建议元数据场景不可用，回落规则推导：{}", exc)
+            suggested, doc_type = pipeline.build_suggested(request.metadata, state.text, request.file_name)
+            suggest_warnings = ["AI 建议元数据不可用，已按规则推导。"]
         state.suggested = suggested
         state.suggested_doc_type = doc_type
+        state.warnings.extend(suggest_warnings)
         tracker.record(
-            detail={"title": str((suggested or {}).get("title") or "")},
+            detail={"title": str((suggested or {}).get("title") or ""), "template": label},
             output={"suggested": suggested, "doc_type": doc_type},
         )
 

@@ -20,11 +20,29 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from fastapi import status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.base_schema import PageResultSchema
 from app.core.database import async_session_factory
+from app.core.exceptions import CustomException
 from app.core.logger import logger
+from app.core.query import PageRequest, Query
+from app.modules.system.agent_config.model import FOLLOW_PUBLISHED_VERSION, SystemAgentConfigModel
 
 from .crud import SystemPromptTemplateCRUD
-from .model import STATUS_ACTIVE, SystemPromptTemplateModel
+from .model import (
+    STATUS_ACTIVE,
+    STATUS_DRAFT,
+    STATUS_RETIRED,
+    SystemPromptTemplateModel,
+)
+from .schema import (
+    SystemPromptTemplateCreateSchema,
+    SystemPromptTemplateOutSchema,
+    SystemPromptTemplateQueryParam,
+    SystemPromptTemplateReferenceOutSchema,
+)
 
 #: 模板占位符：``{{var}}``（与 LangChain 的 ``{var}`` 区分开，模板正文里可以安全写花括号）
 _PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -192,11 +210,259 @@ async def load_published(name: str) -> RenderedPrompt:
     return await load_version(name)
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  管理端：版本追加、发布 / 下线、预览与引用查询
+# ══════════════════════════════════════════════════════════════════════
+
+
+def template_variables(template: str) -> set[str]:
+    """正文里用到的占位符名（去重）。
+
+    Args:
+        template: 模板正文。
+
+    Returns:
+        set[str]: 占位符名集合；没有占位符时为空集。
+    """
+    return {match.group(1) for match in _PLACEHOLDER.finditer(template or "")}
+
+
+def undeclared_variables(template: str, variables: Mapping[str, Any] | None) -> list[str]:
+    """正文用了却没在 ``variables`` 里声明的占位符。
+
+    这类模板能存进去、但装配期一定渲染失败（:func:`render_template` 拒绝静默替换空串），
+    所以在保存前就要拦下。
+
+    Args:
+        template: 模板正文。
+        variables: 声明的变量默认值。
+
+    Returns:
+        list[str]: 未声明的占位符名，升序。
+    """
+    return sorted(template_variables(template) - set(variables or {}))
+
+
+def preview_template(
+    template: str,
+    variables: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """预览一份还没存库的模板：渲染正文，并把三类问题分开列出。
+
+    不抛异常：页面拿到的应该是「哪里不对」，不是一句 500。有硬错误
+    （未声明占位符、必填缺默认值）时 ``rendered`` 为空串——不给出半个渲染结果误导人。
+
+    Args:
+        template: 模板正文。
+        variables: 变量默认值（``None`` 值表示必填）。
+
+    Returns:
+        dict[str, Any]: ``rendered`` / ``undeclared`` / ``missing_values`` / ``unused``。
+    """
+    declared = dict(variables or {})
+    used = template_variables(template)
+    undeclared = sorted(used - set(declared))
+    missing_values = sorted(name for name in used if declared.get(name) is None)
+    unused = sorted(set(declared) - used)
+    if undeclared or missing_values:
+        return {"rendered": "", "undeclared": undeclared, "missing_values": missing_values, "unused": unused}
+    # 只把用到的变量交给渲染器：未使用的由上面单独报告，不必再触发一次 warning
+    rendered = render_template(template, {name: declared[name] for name in used}, source="preview")
+    return {"rendered": rendered, "undeclared": [], "missing_values": [], "unused": unused}
+
+
+class SystemPromptTemplateService:
+    """提示词模板的页面侧服务（版本追加 + 发布 / 下线 + 预览 + 引用查询）。
+
+    四条只有本层做：
+
+    1. **版本号在这里分配**（``max(version) + 1``）：让页面填版本号，两次并发新建就会
+       撞上 ``uq(name, version)``，报出来的是数据库错而不是「再点一次」；
+    2. **状态只走动作**：发布 = 本行 active + 同 name 其余 active 降 retired；下线 = 两条硬
+       拦截（被钉住 / 最后一个 active 且有跟随者），而不是等人到装配失败里去找原因；
+    3. **保存前校验占位符**：未声明的占位符一定会让装配失败，没必要先存再炸；
+    4. **写完成功就让装配快照过期**：模板一改，用它装配的智能体必须重建；真正重建由
+       页面紧接着调的 ``POST /system/agent-runtime/reload`` 完成——本层此刻还在未提交
+       事务里，直接 ``ensure_loaded()`` 只会读到旧行。
+    """
+
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+        self.crud = SystemPromptTemplateCRUD(db)
+
+    # ── 查询 ──────────────────────────────────────────────────────────
+
+    async def page(
+        self,
+        page: PageRequest,
+        search: SystemPromptTemplateQueryParam | None = None,
+    ) -> PageResultSchema[SystemPromptTemplateOutSchema]:
+        """分页查询：同 name 下版本大的在前（页面直接当版本时间线用）。
+
+        Args:
+            page: 分页与排序请求；没传排序时用版本时间线顺序。
+            search: 名称 / 模块 / 状态筛选，三者可叠加。
+        """
+        return await self.crud.page(
+            page.with_default_order([("name", "asc"), ("version", "desc")]),
+            query=Query.of(search),
+            out_schema=SystemPromptTemplateOutSchema,
+        )
+
+    async def detail(self, id: int) -> SystemPromptTemplateOutSchema:
+        """单条详情（一个版本）。
+
+        Args:
+            id: 模板版本的主键。
+        """
+        return await self.crud.get_or_404(
+            id=id,
+            msg="模板版本不存在",
+            out_schema=SystemPromptTemplateOutSchema,
+        )
+
+    async def references(self, name: str) -> list[SystemPromptTemplateReferenceOutSchema]:
+        """哪些智能体引用了这个模板名（含停用行：页面要能解释「下线会影响谁」）。
+
+        Args:
+            name: 模板名；同名的所有版本共一组引用。
+        """
+        return [
+            SystemPromptTemplateReferenceOutSchema(
+                agent_key=row.agent_key,
+                agent_name=row.agent_name or "",
+                prompt_template_version=row.prompt_template_version or 0,
+                enabled=row.enabled,
+            )
+            for row in await self._agent_rows()
+            if row.prompt_template_name == name
+        ]
+
+    # ── 版本动作 ──────────────────────────────────────────────────────
+
+    async def create_version(self, data: SystemPromptTemplateCreateSchema) -> SystemPromptTemplateOutSchema:
+        """新增一版（落库即 draft，版本号 ``max + 1``）。
+
+        Args:
+            data: 模板名、正文与变量默认值；模块决定页面分组。
+
+        Raises:
+            CustomException: 正文里的占位符没在 ``variables`` 里声明，400。
+        """
+        undeclared = undeclared_variables(data.template, data.variables)
+        if undeclared:
+            raise CustomException(
+                msg=f"模板正文里的占位符没有在 variables 中声明：{'、'.join(undeclared)}；"
+                "声明后才能渲染（值为 null 表示必填，渲染时由调用方覆盖）",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        versions = await self._versions(data.name)
+        # default=0：全新的模板名没有历史版本，这里是第一个版本而不是报错
+        version = max(((row.version or 0) for row in versions), default=0) + 1
+        obj = await self.crud.create(
+            {
+                "name": data.name,
+                "module": data.module,
+                "version": version,
+                "template": data.template,
+                "variables": data.variables,
+                "remark": data.remark,
+                "status": STATUS_DRAFT,
+            }
+        )
+        logger.info("新增提示词模板版本：{}@v{} module={}", obj.name, obj.version, obj.module)
+        return SystemPromptTemplateOutSchema.model_validate(obj)
+
+    async def publish(self, id: int) -> SystemPromptTemplateOutSchema:
+        """发布一个版本：本行 active，同 name 其余 active 降 retired。
+
+        Args:
+            id: 要发布的模板版本主键。
+
+        Raises:
+            CustomException: 已下线的版本不能重新发布（要改就新建一版），400。
+        """
+        row = await self.crud.get_or_404(id=id, msg="模板版本不存在")
+        if row.status == STATUS_RETIRED:
+            raise CustomException(
+                msg=f"{row.name}@v{row.version} 已下线，不能再发布；要恢复话术请基于它新建一个版本",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if row.status != STATUS_ACTIVE:
+            siblings = [item for item in await self._versions(row.name) if item.id != row.id and item.status == STATUS_ACTIVE]
+            if siblings:
+                await self.crud.set([item.id for item in siblings], status=STATUS_RETIRED)
+            row = await self.crud.update(row.id, {"status": STATUS_ACTIVE})
+        self._invalidate_assembly()
+        logger.info("发布提示词模板：{}@v{}（同名的其它 active 版本已降为 retired）", row.name, row.version)
+        return SystemPromptTemplateOutSchema.model_validate(row)
+
+    async def retire(self, id: int) -> SystemPromptTemplateOutSchema:
+        """下线一个 active 版本：被钉住或断了跟随者退路都拒绝。
+
+        Args:
+            id: 要下线的模板版本主键。
+
+        Raises:
+            CustomException: 非 active 行、被智能体钉住、或是最后一个发布版且有跟随者，400。
+        """
+        row = await self.crud.get_or_404(id=id, msg="模板版本不存在")
+        if row.status != STATUS_ACTIVE:
+            raise CustomException(
+                msg=f"{row.name}@v{row.version} 当前是 {row.status}，只有已发布的版本可以下线",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        usages = [item for item in await self._agent_rows() if item.prompt_template_name == row.name and item.enabled]
+        pinned = [item for item in usages if (item.prompt_template_version or 0) == row.version]
+        if pinned:
+            keys = "、".join(item.agent_key for item in pinned)
+            raise CustomException(
+                msg=f"{row.name}@v{row.version} 被智能体 {keys} 钉住，不能下线；"
+                "先把它们的模板版本改回 0（跟随发布版）或改钉别的版本",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        followers = [item.agent_key for item in usages if (item.prompt_template_version or 0) == FOLLOW_PUBLISHED_VERSION]
+        remaining = [item for item in await self._versions(row.name) if item.id != row.id and item.status == STATUS_ACTIVE]
+        if followers and not remaining:
+            raise CustomException(
+                msg=f"{row.name}@v{row.version} 是唯一的发布版，智能体 {'、'.join(followers)} 跟随发布版，"
+                "下线会让它们没有模板可用；先发布另一个版本再下线",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        obj = await self.crud.update(row.id, {"status": STATUS_RETIRED})
+        self._invalidate_assembly()
+        logger.info("下线提示词模板：{}@v{}", obj.name, obj.version)
+        return SystemPromptTemplateOutSchema.model_validate(obj)
+
+    # ── 内部辅助 ──────────────────────────────────────────────────────
+
+    async def _versions(self, name: str) -> Sequence[SystemPromptTemplateModel]:
+        """该名字下的全部版本（含 draft / retired）。"""
+        return await self.crud.get_list(name=name)
+
+    async def _agent_rows(self) -> Sequence[SystemAgentConfigModel]:
+        """全部智能体配置行（含停用）：引用关系要完整，否则下线时看不见停用行。"""
+        from app.modules.system.agent_config.crud import SystemAgentConfigCRUD  # 跨纵切引用，按需导入
+
+        return await SystemAgentConfigCRUD(self.db).get_list()
+
+    @staticmethod
+    def _invalidate_assembly() -> None:
+        """让装配快照过期（延迟导入：``app.core.agents.assembly`` 反向依赖本模块）。"""
+        from app.core.agents.assembly import invalidate_agent_assembly
+
+        invalidate_agent_assembly()
+
+
 __all__ = [
     "PromptTemplateError",
     "RenderedPrompt",
+    "SystemPromptTemplateService",
     "load_published",
     "load_version",
+    "preview_template",
     "render_template",
     "select_published",
+    "template_variables",
+    "undeclared_variables",
 ]

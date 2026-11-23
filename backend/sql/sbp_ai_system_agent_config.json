@@ -11,5 +11,44 @@
     "enabled": true,
     "is_default": true,
     "sort": 0
+  },
+  {
+    "agent_key": "parse-faq",
+    "agent_name": "FAQ 提取",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "parse_faq_extract",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "解析 FAQ 提取：骨架 parse_faq_extract，业务约束仍由契约 prompt_text 每单传入；不装配成图，经 AgentRuntime.scene 取用。",
+    "enabled": true,
+    "is_default": false,
+    "sort": 10
+  },
+  {
+    "agent_key": "parse-suggest",
+    "agent_name": "建议元数据",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "parse_suggested_meta",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "解析建议元数据：骨架 parse_suggested_meta，模型失败回落规则推导，不影响任务成功；不装配成图，经 AgentRuntime.scene 取用。",
+    "enabled": true,
+    "is_default": false,
+    "sort": 20
+  },
+  {
+    "agent_key": "kb-grade-judge",
+    "agent_name": "证据二判",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "kb_grade_judge",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "灰区证据二判：骨架 kb_grade_judge，判定失败按「资料够答」处理；不装配成图，经 AgentRuntime.scene 取用。",
+    "enabled": true,
+    "is_default": false,
+    "sort": 30
   }
 ]

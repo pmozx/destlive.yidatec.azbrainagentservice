@@ -22,8 +22,9 @@
    不可读要能回 400，把文件留到后台任务再拉，调用方只会看到一个永远 queued 的任务；
 2. 解析失败属于**任务结果**：``#02`` 仍返回 HTTP 200 + 失败码，不能把异常抛给 #01 的
    调用方（那时 202 早已返回）；
-3. 文档与 FAQ 共用结果结构：文档走「解析 → 分片」，FAQ 用 ``prompt_text`` 调模型提取
-   「问题标题 + 答案正文」；建议元数据与告警都只做非致命降级，不影响任务成功；
+3. 文档与 FAQ 共用结果结构：文档走「解析 → 分片」，FAQ 用「业务约束 + 骨架」调模型提取
+   「问题标题 + 答案正文」；建议元数据先让模型给候选、失败回落规则。后两步都只做非致命降级，
+   不影响任务成功；
 4. 解析/分片复用 ``app.core.rag``（解析 → 分片 → 向量化唯一实现），不在本层另写解析器。
 """
 
@@ -38,7 +39,8 @@ from fastapi import status
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.config.setting import settings
-from app.core.agents import PURPOSE_PARSE_FAQ, load_profile
+from app.core.agents import ModelProfile
+from app.core.agents.assembly import compose_system_prompt
 from app.core.clients import get_llm_client
 from app.core.clients.download import DOWNLOAD_TIMEOUT_SECONDS, DownloadError, download_bytes
 from app.core.clients.llm import empty_answer, model_failure
@@ -61,27 +63,20 @@ STEP_SERVICE = KbParseStepService()
 # 预处理器的信号量是进程级共享的，因此整条流水线复用同一个实例即可（无状态）
 PREPROCESSOR = DocumentPreprocessor()
 
-# FAQ 提取的质量与格式约束（prompt_text 由 GSI 提供，这里补「输出形状 + 条目自足」的硬约束）。
-# 两类噪声必须堵住：问题脱离原文就看不懂（「它有哪些特点？」）、答案是半句话（「该研究旨在」），
-# 这类条目入库后即使被检索命中，也回答不了用户。
-_FAQ_FORMAT_INSTRUCTION = """请从给定文档中提取常见问题（FAQ）。只依据原文作答，不得编造原文没有的事实。
-输出必须是严格的 JSON 数组，每项形如 {"question": "问题标题", "answer": "答案正文"}；不要输出 JSON 以外的任何解释文字。
-每条必须同时满足以下要求，不满足就整条不输出，不要交半成品：
-1. question 是完整、脱离原文也能看懂的独立问句：主语或对象要写具体（文档标题、系统名、研究方法、数据集等），
-   不得用「该研究」「本文」「上述」「它」这类没有指代的说法，也不要输出「目的是什么？」这种缺少主语的泛问；
-2. answer 必须是完整的句子，能独立回答 question：不得停在「旨在」「来自」「包括」「如下」「以及」这类话没说完的地方，
-   不得用省略号截断，不得只写「同上」「参见上文」；
-3. answer 要给出具体的结论、名称、数值或步骤，不能只是把问题换个说法复述一遍；
-4. 原文本身断句不完整或缺关键信息时，跳过该条，不要猜测，也不要用自己的解释去补全。"""
-
 # 答案残缺的外观特征：话没说完就收尾（悬空短语 + 可选标点），或被省略号截断。
 # 提示词已要求模型不许这样输出，这里兜住模型不听话的情况：宁可少一条，也不入库半句话。
 _INCOMPLETE_ANSWER_TAIL = re.compile(
     r"(?:旨在|来自|包括|包含|如下|以及|用于|其中|例如)[、，,：:；;（(【\[「“]*$|(?:…+|\.{3,})$"
 )
 
-# 模型调用键：GSI 当前默认传 default，映射到用途槽位（槽位为空再回落 LLM_MODEL）
-_DEFAULT_MODEL_KEY = "default"
+#: 建议元数据的 ``doc_type`` 取值（契约 §六.01 的七值枚举）：模型给的值不在这里就丢弃，
+#: 页面自己传的值不做过滤（那是调用方的既有口径）
+DOC_TYPE_OPTIONS = ("Document", "FAQ", "Code", "API", "Test", "Runbook", "Handover")
+
+# 建议元数据的字段上限（契约 #02 的取值口径）：超长截断，空值丢弃
+_SUGGESTED_TITLE_CHARS = 100
+_SUGGESTED_SUMMARY_CHARS = 200
+_SUGGESTED_TAG_LIMIT = 5
 
 _JSON_FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
 
@@ -208,20 +203,25 @@ async def build_faq_chunks(
     document_text: str,
     *,
     prompt_text: str,
-    model_key: str | None,
+    bone: str,
+    profile: ModelProfile,
     language: str,
     page_map: list[tuple[str, int]],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """按 GSI 提示词调模型提取 FAQ；返回 ``(chunks, warnings)``。
+    """把「业务约束 + 骨架」发给模型提取 FAQ；返回 ``(chunks, warnings)``。
 
-    模型未配置、调用失败或超过 ``PARSE_FAQ_TIMEOUT`` 都会抛出可读异常，由任务统一落成
-    ``failed``（这是 FAQ 的硬依赖，不做「悄悄退化成普通文档切片」的降级，
-    否则调用方会拿到与提示词无关的结果）。
+    模型未配置、调用失败或超过档案预算都会抛出可读异常，由任务统一落成 ``failed``
+    （这是 FAQ 的硬依赖，不做「悄悄退化成普通文档切片」的降级，否则调用方会拿到与
+    提示词无关的结果）。
+
+    骨架与档案都由调用方从场景取（``AgentRuntime.scene(SCENE_PARSE_FAQ)``）：本函数不读
+    配置表，只负责合成与一次调用——这样「改模板就改行为」对 FAQ 与问答是同一份保证。
 
     Args:
         document_text: 已归一化的文档正文，超长时按 ``PARSE_FAQ_MAX_CHARS`` 截断。
-        prompt_text: GSI 下发的 FAQ 提取提示词原文。
-        model_key: 指定的模型标识；``default`` 或空串走用途槽位。
+        prompt_text: 契约下发的业务约束原文。
+        bone: 骨架正文（模板发布版，调用方已按本轮语言渲染）。
+        profile: 本场景的模型档案（模型键、采样参数、预算）。
         language: 文档语言，随正文一起交给模型。
         page_map: ``(片段原文, 页码)`` 列表，用于回填 FAQ 切片的页码。
 
@@ -238,25 +238,21 @@ async def build_faq_chunks(
 
     client = get_llm_client()
     messages = [
-        SystemMessage(content=f"{prompt_text.strip()}\n\n{_FAQ_FORMAT_INSTRUCTION}"),
+        SystemMessage(content=compose_system_prompt(bone, prompt_text)),
         HumanMessage(content=f"文档语言：{language}\n\n文档正文：\n{text}"),
     ]
-    # GSI 可指定模型标识；传 default（或空串）时走用途槽位，槽位再回落配置表默认行/env
-    override = model_key.strip() if model_key else ""
-    profile = await load_profile(
-        PURPOSE_PARSE_FAQ,
-        key=override if override and override != _DEFAULT_MODEL_KEY else None,
-    )
+    # 档案的预算由用途决定（PARSE_FAQ_TIMEOUT）；档案没写时按配置兜底，读数口径与旧版一致
+    timeout = profile.timeout or settings.PARSE_FAQ_TIMEOUT
     try:
         # 必须有整体预算：模型走流式，httpx 的读超时会被每片数据重置，
         # 半开连接或服务端极慢输出下可以无限期不返回（任务永远停在 35%）。
         message = await asyncio.wait_for(
             client.chat_model(profile).ainvoke(messages),
-            timeout=profile.timeout,
+            timeout=timeout,
         )
     except TimeoutError as exc:
         raise CustomException(
-            msg=f"FAQ 提取超时（超过 {settings.PARSE_FAQ_TIMEOUT:.0f} 秒未返回），请缩小文档或分段后重新提交。",
+            msg=f"FAQ 提取超时（超过 {timeout:.0f} 秒未返回），请缩小文档或分段后重新提交。",
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
         ) from exc
     except CustomException:
@@ -278,33 +274,206 @@ def _text_value(value: Any) -> str:
     return str(value).strip() if value is not None else ""
 
 
+def _tag_list(raw: Any) -> list[str]:
+    """把 tags 归一成去重去空的短列表：超上限截断，逗号串按分隔符拆开。
+
+    页面传的值与模型给的值都从这里过一遍：契约 #02 的 ``tags`` 是标签列表，
+    重复标签或空串会原样进检索侧，等于给同一份文档打两次同样的标签。
+    """
+    items: list[Any]
+    if isinstance(raw, str):
+        items = re.split(r"[,，;；\s]+", raw)
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    tags: list[str] = []
+    for item in items:
+        tag = _text_value(item)
+        if tag and tag not in tags:
+            tags.append(tag)
+        if len(tags) >= _SUGGESTED_TAG_LIMIT:
+            break
+    return tags
+
+
+def _json_object(raw: str) -> dict[str, Any]:
+    """从模型输出中取出 JSON 对象：兼容 ```json 围栏与前后解释文字。"""
+    text = _JSON_FENCE.sub("", raw.strip()).strip()
+    candidates = [text]
+    start, end = text.find("{"), text.rfind("}")
+    if start >= 0 and end > start:
+        candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        try:
+            payload = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    raise CustomException(msg="建议元数据结果不是合法的 JSON 对象。", status_code=status.HTTP_502_BAD_GATEWAY)
+
+
+def _validated_meta(payload: dict[str, Any]) -> dict[str, Any]:
+    """按契约 #02 的口径裁一遍模型输出：空值丢弃、超长截断、``doc_type`` 枚举外丢弃。"""
+    suggested: dict[str, Any] = {}
+    title = _text_value(payload.get("title"))[:_SUGGESTED_TITLE_CHARS]
+    if title:
+        suggested["title"] = title
+    summary = _text_value(payload.get("summary"))[:_SUGGESTED_SUMMARY_CHARS]
+    if summary:
+        suggested["summary"] = summary
+    tags = _tag_list(payload.get("tags"))
+    if tags:
+        suggested["tags"] = tags
+    doc_type = _text_value(payload.get("doc_type"))
+    if doc_type in DOC_TYPE_OPTIONS:
+        suggested["doc_type"] = doc_type
+    return suggested
+
+
+def _page_metadata_complete(metadata: dict[str, Any] | None) -> bool:
+    """页面侧四个字段是否都已填：填齐就不必调模型（页面值本来就是最终口径）。"""
+    meta = metadata or {}
+    return bool(
+        _text_value(meta.get("title"))
+        and _text_value(meta.get("summary"))
+        and _text_value(meta.get("doc_type"))
+        and _tag_list(meta.get("tags"))
+    )
+
+
+async def _model_metadata(
+    text: str,
+    *,
+    file_name: str,
+    bone: str,
+    profile: ModelProfile,
+) -> dict[str, Any]:
+    """让模型按骨架给一版候选元数据；只做调用与 JSON 解析，校验交给调用方。"""
+    client = get_llm_client()
+    messages = [
+        SystemMessage(content=bone),
+        HumanMessage(content=f"文件名：{file_name}\n\n文档正文：\n{text}"),
+    ]
+    timeout = profile.timeout or settings.PARSE_SUGGEST_TIMEOUT
+    try:
+        message = await asyncio.wait_for(
+            client.chat_model(profile).ainvoke(messages),
+            timeout=timeout,
+        )
+    except TimeoutError as exc:
+        raise CustomException(
+            msg=f"建议元数据生成超时（超过 {timeout:.0f} 秒未返回）。",
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+        ) from exc
+    except CustomException:
+        raise
+    except Exception as exc:  # noqa: BLE001 上游异常统一成可读的 502
+        raise model_failure(exc) from exc
+    answer = content_text(message.content)
+    if not answer:
+        raise empty_answer()
+    return _json_object(answer)
+
+
+async def suggest_metadata(
+    metadata: dict[str, Any] | None,
+    text: str,
+    file_name: str,
+    *,
+    bone: str,
+    profile: ModelProfile,
+) -> tuple[dict[str, Any] | None, str | None, list[str]]:
+    """生成建议元数据：页面已填值优先 → 模型建议 → 规则兜底。
+
+    这是**非致命**步骤：场景缺失、超时、上游异常、JSON 不合法都只回落规则并写一条
+    warning，任务照常成功——建议元数据只是调用方的起草稿，不该让它拖垮整份解析。
+
+    Args:
+        metadata: 调用方传入的元数据（页面已填值，可能是空）。
+        text: 已归一化的文档正文。
+        file_name: 原始文件名，模型与规则共用的兜底标题来源。
+        bone: 骨架正文（模板发布版，已按本轮语言渲染）。
+        profile: 本场景的模型档案。
+
+    Returns:
+        ``(suggested, doc_type, warnings)``：合并后的建议、文档类型与降级提示。
+    """
+    meta = metadata or {}
+    warnings: list[str] = []
+    if _page_metadata_complete(meta):
+        return build_suggested(meta, text, file_name)[0], _text_value(meta.get("doc_type")) or None, warnings
+
+    model_meta: dict[str, Any] = {}
+    body = text.strip()
+    if not body:
+        warnings.append("文档正文为空，建议元数据按规则推导。")
+    else:
+        if len(body) > settings.PARSE_SUGGEST_MAX_CHARS:
+            body = body[: settings.PARSE_SUGGEST_MAX_CHARS]
+            warnings.append(
+                f"文档正文超过 {settings.PARSE_SUGGEST_MAX_CHARS} 字符，"
+                f"建议元数据仅使用前 {settings.PARSE_SUGGEST_MAX_CHARS} 字符。"
+            )
+        try:
+            model_meta = _validated_meta(await _model_metadata(body, file_name=file_name, bone=bone, profile=profile))
+        except Exception as exc:  # noqa: BLE001 建议元数据只降级，从不影响任务成功
+            logger.warning("建议元数据生成失败，回落规则推导（file_name={}）：{}", file_name, exc)
+            warnings.append("AI 建议元数据生成失败，已按规则推导。")
+
+    rule_suggested, rule_doc_type = build_suggested(meta, text, file_name)
+    # 三个来源按优先级逐字段取：页面已填值 → 模型候选 → 规则推导（规则版永远有值，
+    # 所以必须先显式取页面值与模型值，不能直接拿规则结果打底）
+    page_values: dict[str, Any] = {
+        "title": _text_value(meta.get("title"))[:_SUGGESTED_TITLE_CHARS],
+        "summary": _text_value(meta.get("summary"))[:_SUGGESTED_SUMMARY_CHARS],
+        "tags": _tag_list(meta.get("tags")),
+    }
+    suggested: dict[str, Any] = {}
+    for key in ("title", "summary", "tags"):
+        value = page_values[key] or model_meta.get(key) or (rule_suggested or {}).get(key)
+        if value:
+            suggested[key] = value
+    doc_type = _text_value(meta.get("doc_type")) or model_meta.get("doc_type") or rule_doc_type
+    return (suggested or None), doc_type, warnings
+
+
 def build_suggested(
     metadata: dict[str, Any] | None,
     text: str,
     file_name: str,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """生成建议元数据：优先复用页面已填值，缺失时从正文推导（不额外调用模型）。
+    """规则兜底的建议元数据：优先复用页面已填值，缺失时从正文推导（不调用模型）。
 
     GSI 已经传入 title/summary/tags/doc_type，这些本身就是页面侧的建议口径；
     文档没有填写时，用首个标题行与正文首段兜底，保证 ``suggested`` 不是空壳。
+    模型侧的建议（见 :func:`suggest_metadata`）只是候选，这里始终是不会失败的那一版。
+
+    Args:
+        metadata: 调用方传入的元数据（页面已填值，可能是空）。
+        text: 已归一化的文档正文。
+        file_name: 原始文件名，标题的最后一级兜底。
+
+    Returns:
+        ``(suggested, doc_type)``：按契约字段收口后的建议与文档类型（未填为空）。
     """
     meta = metadata or {}
-    title = _text_value(meta.get("title"))
+    title = _text_value(meta.get("title"))[:_SUGGESTED_TITLE_CHARS]
     if not title:
         first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-        title = re.sub(r"^#{1,6}\s*", "", first_line).strip()
+        title = re.sub(r"^#{1,6}\s*", "", first_line).strip()[:_SUGGESTED_TITLE_CHARS]
     if not title:
-        title = Path(file_name).stem
+        title = Path(file_name).stem[:_SUGGESTED_TITLE_CHARS]
 
-    summary = _text_value(meta.get("summary"))
+    summary = _text_value(meta.get("summary"))[:_SUGGESTED_SUMMARY_CHARS]
     if not summary:
         body = " ".join(
             line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")
         )
-        summary = body[:200]
+        summary = body[:_SUGGESTED_SUMMARY_CHARS]
 
-    raw_tags = meta.get("tags")
-    tags = [str(item).strip() for item in raw_tags if str(item).strip()] if isinstance(raw_tags, list) else []
+    tags = _tag_list(meta.get("tags"))
 
     suggested: dict[str, Any] = {}
     if title:

@@ -53,6 +53,18 @@ export const constantRoutes = [
         component: () => import('@/views/module_system/modelConfig/index.vue'),
         meta: { title: '模型配置', icon: 'Cpu' },
       },
+      {
+        path: 'prompt-template',
+        name: 'SystemPromptTemplate',
+        component: () => import('@/views/module_system/promptTemplate/index.vue'),
+        meta: { title: '提示词模板', icon: 'EditPen' },
+      },
+      {
+        path: 'agent-config',
+        name: 'SystemAgentConfig',
+        component: () => import('@/views/module_system/agentConfig/index.vue'),
+        meta: { title: '智能体配置', icon: 'MagicStick' },
+      },
     ],
   },
   {

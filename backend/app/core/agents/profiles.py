@@ -28,9 +28,10 @@ from app.core.logger import logger
 PURPOSE_KB_ANSWER = "kb_answer"
 PURPOSE_GRADE_JUDGE = "kb_grade_judge"
 PURPOSE_PARSE_FAQ = "parse_faq"
+PURPOSE_PARSE_SUGGESTED = "parse_suggested"
 
 #: 全部用途（错误提示与配置自检共用，避免两处清单不一致）
-PURPOSES = (PURPOSE_KB_ANSWER, PURPOSE_GRADE_JUDGE, PURPOSE_PARSE_FAQ)
+PURPOSES = (PURPOSE_KB_ANSWER, PURPOSE_GRADE_JUDGE, PURPOSE_PARSE_FAQ, PURPOSE_PARSE_SUGGESTED)
 
 #: ``default_config_json`` 允许出现的键：``init_chat_model`` 透传给 ``ChatOpenAI`` 的
 #: 采样与传输参数（对照 langchain 1.4.7 的 ``ChatOpenAI.model_fields`` 逐项核过）。
@@ -99,35 +100,61 @@ class ModelProfile:
 
 
 def purpose_slot(purpose: str) -> str:
-    """用途槽位（env）：填模型标识，配置表里没有同名行时当作模型名直传。"""
+    """用途槽位（env）：填模型标识，配置表里没有同名行时当作模型名直传。
+
+    Args:
+        purpose: 模型用途标识，见 ``PURPOSES``。
+
+    Returns:
+        该用途的槽位值；槽位没配时回落通用 ``LLM_MODEL``。
+    """
     if purpose == PURPOSE_KB_ANSWER:
         return settings.LLM_MODEL_KB_ANSWER or settings.LLM_MODEL
     if purpose == PURPOSE_GRADE_JUDGE:
         return settings.LLM_MODEL_GRADE_JUDGE or settings.LLM_MODEL
     if purpose == PURPOSE_PARSE_FAQ:
         return settings.LLM_MODEL_PARSE_FAQ or settings.LLM_MODEL
+    if purpose == PURPOSE_PARSE_SUGGESTED:
+        return settings.LLM_MODEL_PARSE_SUGGEST or settings.LLM_MODEL
     raise ValueError(f"未知的模型用途：{purpose}（可选：{', '.join(PURPOSES)}）")
 
 
 def purpose_timeout(purpose: str) -> float | None:
-    """用途的整体预算（秒）：由调用点 ``asyncio.wait_for`` 使用，与模型连接超时无关。"""
+    """用途的整体预算（秒）：由调用点 ``asyncio.wait_for`` 使用，与模型连接超时无关。
+
+    Args:
+        purpose: 模型用途标识，见 ``PURPOSES``。
+
+    Returns:
+        该用途的预算秒数；用途未登记时抛 ``ValueError``（配置写错要立刻发现）。
+    """
     if purpose == PURPOSE_KB_ANSWER:
         return settings.KB_LLM_TIMEOUT
     if purpose == PURPOSE_GRADE_JUDGE:
         return settings.KB_GRADE_JUDGE_TIMEOUT
     if purpose == PURPOSE_PARSE_FAQ:
         return settings.PARSE_FAQ_TIMEOUT
+    if purpose == PURPOSE_PARSE_SUGGESTED:
+        return settings.PARSE_SUGGEST_TIMEOUT
     raise ValueError(f"未知的模型用途：{purpose}（可选：{', '.join(PURPOSES)}）")
 
 
 def scene_params(purpose: str) -> Mapping[str, Any]:
     """用途场景的硬性生成要求：写在代码里，**覆盖**配置表的模型级默认值。
 
-    FAQ 抽取是这里唯一的条目：同一份文档要抽出一致的结果，低温是场景要求而不是模型的
-    默认脾气，所以它不该被某个模型行改掉。
+    FAQ 抽取与建议元数据是这里的条目：同一份文档要抽出一致的结果，低温是场景要求而不是
+    模型的默认脾气，所以它不该被某个模型行改掉。
+
+    Args:
+        purpose: 模型用途标识，见 ``PURPOSES``。
+
+    Returns:
+        需要覆盖的生成参数；该用途没有硬性要求时是空映射。
     """
     if purpose == PURPOSE_PARSE_FAQ:
         return {"temperature": 0.1}
+    if purpose == PURPOSE_PARSE_SUGGESTED:
+        return {"temperature": 0.2}
     return {}
 
 
@@ -231,6 +258,7 @@ __all__ = [
     "PURPOSE_GRADE_JUDGE",
     "PURPOSE_KB_ANSWER",
     "PURPOSE_PARSE_FAQ",
+    "PURPOSE_PARSE_SUGGESTED",
     "ModelProfile",
     "build_profile",
     "env_params",

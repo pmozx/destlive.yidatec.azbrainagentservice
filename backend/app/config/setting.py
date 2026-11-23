@@ -126,6 +126,9 @@ class Settings(BaseSettings):
     LLM_MODEL_KB_ANSWER: str = Field(default="", description="问答生成模型标识（留空沿用 LLM_MODEL）")
     LLM_MODEL_GRADE_JUDGE: str = Field(default="", description="证据二判模型标识（留空沿用 LLM_MODEL；可换更便宜的快模型）")
     LLM_MODEL_PARSE_FAQ: str = Field(default="", description="FAQ 提取模型标识（留空沿用 LLM_MODEL；可换长上下文模型）")
+    LLM_MODEL_PARSE_SUGGEST: str = Field(
+        default="", description="建议元数据模型标识（留空沿用 LLM_MODEL；可换更便宜的快模型）"
+    )
 
     # ---- 模型配置表（sbp_ai_system_model_config，规范 L27）----
     # 表里有连接方式（base_url / api_key）与默认参数；关掉开关即纯 env，改配置不需要回滚代码。
@@ -221,6 +224,13 @@ class Settings(BaseSettings):
     PARSE_FAQ_TIMEOUT: float = Field(
         default=300.0,
         description="FAQ 提取调用模型的整体预算（秒）：流式响应的读超时会被每片数据重置，没有总预算就会无限期挂着",
+    )
+    PARSE_SUGGEST_TIMEOUT: float = Field(
+        default=60.0,
+        description="建议元数据调用模型的整体预算（秒）：失败只降级为规则推导，不该拖住整份解析",
+    )
+    PARSE_SUGGEST_MAX_CHARS: int = Field(
+        default=6000, description="建议元数据送给模型的文档正文上限（字符数），超出截断（标题与摘要只需开头部分）"
     )
     PARSE_STEP_STALL_SECONDS: float = Field(
         default=1800.0,

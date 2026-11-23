@@ -11,7 +11,9 @@
 3. ``model_runtime``：把当前对话行摊成装配报告（可用 / 失败 / 默认），按档案给实例，
    并在关停时收池。单行配置写错只跳过该行，不影响同批其它模型；
 4. ``assembly``：配置行 + 已装配模型 + 发布版模板 → ``create_agent`` 编出的图（含工具接入点、
-   动态业务约束中间件、指纹复用与单条失败隔离）。
+   动态业务约束中间件、指纹复用与单条失败隔离）；
+5. ``scenes``：场景登记（场景键 → 用途 → 是否成图）与取用值对象；解析 / 二判这类非图场景
+   经 ``AgentRuntime.scene`` 取「模板 + 档案」，不各自读库。
 
 ``ModelProfile`` 承载「用途 → 模型 + 连接方式 + 默认参数 + 超时」，让灰度、成本归集与故障
 切换能按用途单独执行。本包**只回答「用哪个模型、怎么连、参数与预算是多少」**，不决定调用方式：
@@ -51,6 +53,7 @@ from .profiles import (
     PURPOSE_GRADE_JUDGE,
     PURPOSE_KB_ANSWER,
     PURPOSE_PARSE_FAQ,
+    PURPOSE_PARSE_SUGGESTED,
     ModelProfile,
     build_profile,
     profile_for,
@@ -63,13 +66,33 @@ from .registry import (
     load_profile,
     reset_model_config_registry,
 )
+from .scenes import (
+    DEFAULT_MODEL_KEY,
+    SCENES,
+    SCENE_GRADE_JUDGE,
+    SCENE_KB_ANSWER,
+    SCENE_PARSE_FAQ,
+    SCENE_PARSE_SUGGEST,
+    SceneAssets,
+    SceneSpec,
+    SceneUnavailableError,
+    scene_profile,
+    scene_spec,
+)
 
 __all__ = [
     "ALLOWED_CONFIG_KEYS",
+    "DEFAULT_MODEL_KEY",
     "PURPOSES",
     "PURPOSE_GRADE_JUDGE",
     "PURPOSE_KB_ANSWER",
     "PURPOSE_PARSE_FAQ",
+    "PURPOSE_PARSE_SUGGESTED",
+    "SCENES",
+    "SCENE_GRADE_JUDGE",
+    "SCENE_KB_ANSWER",
+    "SCENE_PARSE_FAQ",
+    "SCENE_PARSE_SUGGEST",
     "AgentAssemblyReport",
     "AgentConfigRow",
     "AgentGraph",
@@ -82,6 +105,9 @@ __all__ = [
     "ModelDefaults",
     "ModelProfile",
     "ModelRuntime",
+    "SceneAssets",
+    "SceneSpec",
+    "SceneUnavailableError",
     "build_profile",
     "chat_provider",
     "get_agent_runtime",
@@ -93,4 +119,6 @@ __all__ = [
     "reset_agent_runtime",
     "reset_model_config_registry",
     "reset_model_runtime",
+    "scene_profile",
+    "scene_spec",
 ]

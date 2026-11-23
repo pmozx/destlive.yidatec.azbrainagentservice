@@ -167,19 +167,29 @@ async def test_unpublished_template_gives_readable_reason(monkeypatch: pytest.Mo
     assert STATUS_ACTIVE in str(unpublished.value)
 
 
-def test_seed_template_is_renderable_and_registered() -> None:
-    """种子：一条 KB 答题骨架，只放格式与安全边界，且已登记进 ``prepare_init_models``。"""
+def test_seed_templates_are_renderable_and_registered() -> None:
+    """种子：四个场景各一条骨架，全部能渲染，且已登记进 ``prepare_init_models``。
+
+    一条渲染不了的模板会让装配期直接失败（``PromptTemplateError``），所以「默认值能不能
+    把自己渲染完」是种子自身必须满足的硬条件；KB 答题那条还要守住格式与安全边界。
+    """
     from app.scripts.initialize import InitializeData
 
     rows: list[dict[str, Any]] = json.loads((SCRIPT_DIR / SEED_FILE).read_text(encoding="utf-8"))
 
-    assert len(rows) == 1
-    seed = rows[0]
-    assert (seed["name"], seed["module"], seed["status"]) == ("kb_answer_system", "kb", STATUS_ACTIVE)
+    names = {row["name"] for row in rows}
+    assert names == {"kb_answer_system", "parse_faq_extract", "parse_suggested_meta", "kb_grade_judge"}
 
-    text = render_template(seed["template"], seed["variables"], source=seed["name"])
-    assert "{{" not in text, "种子自己必须能渲染"
-    assert "[1]" in text, "引用标注方式是这层的职责"
-    assert "无法从现有资料中得到答案" in text, "无证据怎么办必须写死在这里"
-    assert "中文" in text
+    rendered: dict[str, str] = {}
+    for seed in rows:
+        assert (seed["module"], seed["version"], seed["status"]) == ("kb", 1, STATUS_ACTIVE)
+        rendered[seed["name"]] = render_template(seed["template"], seed["variables"], source=seed["name"])
+        assert "{{" not in rendered[seed["name"]], f"{seed['name']} 的种子默认值渲染不完"
+
+    kb_answer = rendered["kb_answer_system"]
+    assert "[1]" in kb_answer, "引用标注方式是这层的职责"
+    assert "无法从现有资料中得到答案" in kb_answer, "无证据怎么办必须写死在这里"
+    assert "中文" in kb_answer
+    assert "Document/FAQ" in rendered["parse_suggested_meta"], "枚举取值来自 variables 默认值"
+    assert "拿不准时判 true" in rendered["kb_grade_judge"], "二判骨架要有「拿不准判 true」的偏置"
     assert SystemPromptTemplateModel in InitializeData.prepare_init_models

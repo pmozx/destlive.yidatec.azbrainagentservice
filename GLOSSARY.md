@@ -48,6 +48,12 @@
 
 **提示词模板（prompt template）** —— 系统级提示词的版本行，落在 `sbp_ai_system_prompt_template`：`{{变量}}` 占位符、`status` 三态（draft / active / retired）、`variables` 给默认值（`null` 表示必填）。**发布版是 `active` 里 `version` 最大的一行**，草稿与退役版不参与装配；变量取值只来自模板自己的 `variables`，不读请求上下文。种子在 `backend/sql/`，只放格式与安全边界，业务约束由调用方随请求传入。
 
+**骨架（bone）** —— 提示词模板发布版渲染出来的那段文本，只装话术与判定标准（引用怎么标、没证据怎么办、语言）。与**业务约束（business，契约入参 `prompt_text`）** 是两条不同的文本：合成 system 时业务约束在前、骨架在后（`compose_system_prompt`），任何场景都不另立顺序。
+
+**场景（scene）** —— 一个「要骨架 + 模型档案」的调用点，与它是否装配成图无关。四个场景登记在 `app/core/agents/scenes.py` 的 `SCENES`，场景键就是 `sbp_ai_system_agent_config.agent_key`：`kb-answer` 装配成图走生成，`parse-faq` / `parse-suggest` / `kb-grade-judge` 不建图、只调一次模型。归属（哪个键属于哪个用途、要不要成图）写在代码里，配置行只决定用哪个模型与模板；**缺行是明确失败（503），不回落代码里的旧骨架**（见 ADR-0008）。
+
+**场景资产（scene assets）** —— `AgentRuntime.scene(key)` 的返回值：渲染好的骨架、该行的模型档案、以及 `模板名@版本`。解析与二判都从这里取，不各自读库；要按本轮语言重渲染时用 `template.render({"language": ...})`，不要自己拼字符串。
+
 ## 数据边界
 
 **GSI 只读表** —— 归 GSI 侧所有、本服务只引用不写入的表（`sbp_` 前缀，见 ADR-0001）。「不写入」这件事由类型系统承载：继承 `ReadOnlyCRUD` 的 CRUD 上没有 `create` / `update` / `delete`，而不是靠代码评审时的自觉。
