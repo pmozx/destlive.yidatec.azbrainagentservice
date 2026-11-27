@@ -456,7 +456,7 @@ docker compose -f devops/common-server/docker-compose-postgres.yml down
 
 ```text
 ~/service_brain_agent/
-├── backend/env/.env.prod          # 唯一需要从仓库外带进来的文件
+├── backend/env/.env.uat          # 唯一需要从仓库外带进来的文件
 └── devops/
     ├── brain-agent-server/docker-compose.yml
     ├── common-server/              # 同机自建数据库/对象存储/模型时才需要
@@ -489,9 +489,9 @@ unzip -o ~/devops.zip
 find ~/service_brain_agent/devops -name '*.sh' -exec sed -i 's/\r$//' {} +
 chmod +x ~/service_brain_agent/devops/scripts/*.sh ~/service_brain_agent/devops/scripts/manual/*.sh
 
-# 3) 放置应用配置（从仓库 backend/env/.env.prod 拷一份，按本机情况填）
+# 3) 放置应用配置（从仓库 backend/env/.env.uat 拷一份，按本机情况填）
 mkdir -p ~/service_brain_agent/backend/env
-vi ~/service_brain_agent/backend/env/.env.prod
+vi ~/service_brain_agent/backend/env/.env.uat
 #   同机自建中间件时写容器名：DATABASE_HOST=service-brain-postgres、
 #   S3_ENDPOINT=http://service-brain-minio:9000、OLLAMA_BASE_URL=http://service-brain-ollama:11434
 
@@ -517,17 +517,17 @@ docker compose -f devops/common-server/docker-compose-agent.yml up -d
 cd ~/service_brain_agent
 
 # 部署：<env> <image_tag>（tag 取自 Jenkins 构建输出）
-bash devops/scripts/manual/deploy.sh prod 20261030130003
+bash devops/scripts/manual/deploy.sh uat 20261124130806
 
 # 回滚：拿历史 tag 重放（容器会被重建，数据卷不动）
-bash devops/scripts/manual/rollback.sh prod 20261029110000
+bash devops/scripts/manual/rollback.sh uat 20261029110000
 
 # 镜像仓库不是默认地址、或要换端口时，用环境变量覆盖（见第 7 节变量表）
 DOCKER_REPO_URL=registry.example.com DOCKER_REPO_NAMESPACE=team APP_PORT=8080 \
-    bash devops/scripts/manual/deploy.sh prod 20261030130003
+    bash devops/scripts/manual/deploy.sh uat 20261124130806
 
 # 无人值守（远程 ssh 一把梭）时跳过 y/N 确认
-yes | bash devops/scripts/manual/deploy.sh prod 20261030130003
+yes | bash devops/scripts/manual/deploy.sh uat 20261124130806
 ```
 
 脚本依次执行：创建共享网络 `service-brain-agent`（缺失时）→ 创建 `devops/data/logs` → `compose pull` → `up -d --remove-orphans`
@@ -553,11 +553,11 @@ docker stop service-brain-agent
 
 # 等价 compose 写法；compose 解析清单时要求 APP_IMAGE/ENVIRONMENT 有值，
 # 停止不拉镜像，APP_IMAGE 随便填一个占位即可
-APP_IMAGE=unused ENVIRONMENT=prod \
+APP_IMAGE=unused ENVIRONMENT=uat \
     docker compose -p service-brain-agent -f devops/brain-agent-server/docker-compose.yml stop
 
 # 2) 停应用并删除容器（外部网络 service-brain-agent 不会被删除；日志目录保留）
-APP_IMAGE=unused ENVIRONMENT=prod \
+APP_IMAGE=unused ENVIRONMENT=uat \
     docker compose -p service-brain-agent -f devops/brain-agent-server/docker-compose.yml down
 
 # 3) 连中间件一起停（先停应用，再倒序停中间件）
@@ -574,7 +574,7 @@ done
 docker start service-brain-agent
 
 # 或按原有镜像与配置重新拉起（不重新 pull）
-APP_IMAGE=<原有镜像全名:tag> ENVIRONMENT=prod \
+APP_IMAGE=<原有镜像全名:tag> ENVIRONMENT=uat \
     docker compose -p service-brain-agent -f devops/brain-agent-server/docker-compose.yml up -d
 
 # 中间件按「postgres → minio → agent」顺序先起，再执行上面的应用启动
@@ -583,7 +583,7 @@ for f in postgres minio agent; do
 done
 
 # 需要换版本时不要手工 up，直接走部署脚本
-bash devops/scripts/manual/deploy.sh prod <image_tag>
+bash devops/scripts/manual/deploy.sh uat <image_tag>
 ```
 
 注意：不要使用 `down -v`。应用本身无命名卷，但中间件 compose 的命名卷/数据目录会被一并清理；
@@ -601,7 +601,7 @@ bash devops/scripts/manual/deploy.sh prod <image_tag>
 | 五头签名报时间戳越界 | 宿主机时钟漂移超出 ±5 分钟窗口 | 开启 chrony / ntpd 时间同步 |
 | 模型容器反复重启 | 无外网，`ollama-init` / `rerank-init` 拉不到模型 | 预置 `common-server/volumes/{ollama,rerank/models}` 后再启动 |
 | `no such host service-brain-postgres` | 中间件未起，或与应用不在同一网络 | 先起中间件，确认 `docker network inspect service-brain-agent` 内两个容器都在 |
-| `stop/down` 时报 `APP_IMAGE 未设置` | compose 解析清单也需要插值变量，即使不拉镜像 | 按「停止与重启」补 `APP_IMAGE=unused ENVIRONMENT=prod`，或直接 `docker stop service-brain-agent` |
+| `stop/down` 时报 `APP_IMAGE 未设置` | compose 解析清单也需要插值变量，即使不拉镜像 | 按「停止与重启」补 `APP_IMAGE=unused ENVIRONMENT=uat`，或直接 `docker stop service-brain-agent` |
 
 ---
 
