@@ -3,8 +3,11 @@
 一张表管三类模型：**对话**（chat：问答生成 / 证据二判 / FAQ 抽取）、**嵌入**（embedding：
 分片与 query 向量）、**重排序**（rerank：召回后精排）。类型列不只是给列表分类好看——三类的
 连接协议、可调参数与默认值本就不同（chat 是 temperature / max_tokens，embedding 是
-batch_size / concurrency，rerank 只有 timeout），没有类型列时只能靠「参数键猜用途」，
-也无法让某一类单独指定默认行。
+batch_size / concurrency，rerank 是 timeout / score_is_logit），没有类型列时只能靠「参数键
+猜用途」，也无法让某一类单独指定默认行。
+
+本表是模型配置的**唯一真理源**（ADR-0009）：连接信息与调优参数都不再从环境变量读；对话行
+按场景行引用的键取用，嵌入 / 重排序取各自的默认行，缺行或不可构造就是 503。
 
 为什么这张表归 system 域而不是 kb 域：它是**基座能力**——问答生成、证据二判、FAQ 抽取、
 向量化、精排、页面维护六处共用同一份配置，任何一处私有化都会让「换个模型」变成改六份代码。
@@ -52,7 +55,7 @@ class SystemModelConfigModel(ModelMixin):
 
     __tablename__: str = "sbp_ai_system_model_config"
     __table_args__: tuple = (
-        # 模型标识是业务引用键（LLM_MODEL_* 槽位、调用方入参都指向它），必须全局唯一；
+        # 模型标识是业务引用键（场景行 ``model_config_key``、调用方入参都指向它），必须全局唯一；
         # 用唯一索引而不是 CHECK：并发建两行同名要由数据库挡住，服务层校验只是友好提示
         Index("uq_sbp_ai_system_model_config_model_config_key", "model_config_key", unique=True),
         # 列表默认按类型筛：embedding / rerank 各自只有一两行，但类型一定进 WHERE
@@ -97,13 +100,13 @@ class SystemModelConfigModel(ModelMixin):
         String(512),
         nullable=False,
         default="",
-        comment="网关地址；留空沿用同类 env（LLM_BASE_URL / EMBEDDING_BASE_URL / RERANK_BASE_URL）",
+        comment="网关地址；空串 = 不可构造（嵌入/重排序的默认行空地址即 503）",
     )
     api_key: Mapped[str] = mapped_column(
         String(1024),
         nullable=False,
         default="",
-        comment="模型密钥；留空沿用同类 env。明文入库，建议只放低权限网关 key",
+        comment="模型密钥；无鉴权的私有化服务可留空。明文入库，建议只放低权限网关 key",
     )
     default_config_json: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
@@ -112,7 +115,7 @@ class SystemModelConfigModel(ModelMixin):
         server_default=text("'{}'::jsonb"),
         comment=(
             "按类型的默认参数（chat: temperature/max_tokens…；embedding: batch_size/concurrency…；"
-            "rerank: timeout）：只是默认值，场景可在代码里逐键覆盖"
+            "rerank: timeout/score_is_logit）：只是默认值，场景可在代码里逐键覆盖"
         ),
     )
     description: Mapped[str] = mapped_column(
@@ -151,5 +154,5 @@ class SystemModelConfigModel(ModelMixin):
 
     @property
     def has_api_key(self) -> bool:
-        """是否已配置密钥：页面据此显示「沿用 env」还是「独立密钥」。"""
+        """是否已配置密钥：页面据此区分「无鉴权」与「独立密钥」。"""
         return bool(self.api_key)

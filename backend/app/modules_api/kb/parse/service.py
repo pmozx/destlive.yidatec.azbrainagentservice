@@ -14,11 +14,18 @@
 2. 202 前必须先把任务行提交：FastAPI 的响应后置任务与依赖退出都在响应发出之后才执行，
    未提交的行后台读不到（POC 期踩过的坑）；
 3. 解析失败属于**任务结果**：``#02`` 仍返回 HTTP 200 + ``error_code``，不能把异常抛给
-   #01 的调用方（那时 202 早已返回）。
+   #01 的调用方（那时 202 早已返回）；
+4. 受理段（校验 + 拉原件 + 建任务行）受 ``PARSE_MAX_INFLIGHT_SUBMITS`` 名额约束：满额立刻
+   429 + ``Retry-After``，不排队——受理含一次外部下载，排队只会把积压藏进连接池。
 """
 
+import asyncio
+import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
+from app.config.setting import settings
 from app.modules.kb.parse_job.pipeline import (
     ParseFileTooLargeError,
     ParseInvalidRequestError,
@@ -30,7 +37,14 @@ from app.modules.kb.parse_job.runner import run_parse_job as _run_parse_job
 from app.modules.kb.parse_job.service import KbParseJobService, ParseJobSnapshot
 from app.modules.kb.parse_result.preview import refresh_pages
 
-from ...base.errors import DEFAULT_MESSAGES, INVALID_REQUEST, PARSE_FAILED, PAYLOAD_TOO_LARGE, ContractApiError
+from ...base.errors import (
+    DEFAULT_MESSAGES,
+    INVALID_REQUEST,
+    PARSE_FAILED,
+    PAYLOAD_TOO_LARGE,
+    RATE_LIMITED,
+    ContractApiError,
+)
 from .schema import (
     ParseJobReceipt,
     ParseJobRequest,
@@ -40,6 +54,34 @@ from .schema import (
 )
 
 PARSE_JOB_SERVICE = KbParseJobService()
+
+#: 受理名额按事件循环分别缓存：``asyncio.Semaphore`` 一旦排队就绑定当时的循环，模块级单例在
+#: 多循环（测试）里会报「bound to a different event loop」；弱键让循环销毁后条目自动消失。
+_admission_gates: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _admission_gate() -> asyncio.Semaphore:
+    """当前事件循环的受理信号量；并发上限改了就地重建（旧信号量的在途占用不受影响）。"""
+    loop = asyncio.get_running_loop()
+    limit = max(1, settings.PARSE_MAX_INFLIGHT_SUBMITS)
+    cached = _admission_gates.get(loop)
+    if cached is None or cached[0] != limit:
+        cached = (limit, asyncio.Semaphore(limit))
+        _admission_gates[loop] = cached
+    return cached[1]
+
+
+@asynccontextmanager
+async def admission_slot() -> AsyncIterator[None]:
+    """占用一个受理名额；名额已满立刻 429，不排队。"""
+    gate = _admission_gate()
+    if gate.locked():
+        raise ContractApiError(RATE_LIMITED, "解析受理已达并发上限，请稍后使用原请求重试。")
+    await gate.acquire()
+    try:
+        yield
+    finally:
+        gate.release()
 
 
 def _map_parse_error(exc: ParseInvalidRequestError | ParseFileTooLargeError) -> ContractApiError:
@@ -89,6 +131,26 @@ def _file_meta(payload: ParseJobRequest) -> dict[str, Any]:
         "prompt_text": payload.prompt_text,
         "model_key": payload.model_key,
     }
+
+
+async def accept_parse_job(payload: ParseJobRequest) -> tuple[ParseJobSnapshot, bool, bytes]:
+    """`#01` 受理：在名额内完成前置校验、同步拉取与任务行提交。
+
+    名额满时立刻 429 而不是排队：受理段包含一次外部下载，排队会把积压藏进连接池，
+    调用方等不到可重试的信号。响应后置的解析任务不计入名额——它由后台线程池限流。
+
+    Args:
+        payload: 已通过 Pydantic 校验的 `#01` 请求体。
+
+    Returns:
+        tuple[ParseJobSnapshot, bool, bytes]: 任务快照、是否新建任务行（幂等回放为 False）、
+        202 之前同步拉下来的原件字节。
+    """
+    async with admission_slot():
+        validate_file_request(payload)
+        content = await fetch_file(payload.file_url)
+        snapshot, created = await create_parse_job_record(payload)
+    return snapshot, created, content
 
 
 async def run_parse_job(payload: ParseJobRequest, content: bytes) -> None:

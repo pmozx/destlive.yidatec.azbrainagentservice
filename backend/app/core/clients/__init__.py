@@ -12,11 +12,17 @@ HTTP 类客户端统一的超时/重试/错误归一链见 ``base.BaseHttpClient
 
 ``S3Client`` 是 boto3 的同步封装，单例在 ``s3.py`` 内维护（无需连接池，也不参与关停）；
 调用方用 ``asyncio.to_thread`` 包住上传/下载这类会走网络的调用。
+
+嵌入 / 重排序客户端的连接方式只来自配置表的默认行（ADR-0009）：没有默认行、或该行不可构造时
+工厂直接 503，不回落 env；对话客户端无状态，连接参数每次由档案带进来。
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from fastapi import status
+
+from app.core.exceptions import CustomException
 from app.core.logger import logger
 
 from .base import BaseHttpClient
@@ -25,6 +31,9 @@ from .llm import LlmClient
 from .mineru import MineruClient, MineruDocument, MineruImage
 from .rerank import RerankClient, RerankHit
 from .s3 import S3Client, S3ClientError, get_s3_client, reset_s3_client
+
+if TYPE_CHECKING:  # 仅作类型：运行时导入会把 registry 的包级环带进来
+    from app.core.agents.registry import ModelConfigRow
 
 __all__ = [
     "BaseHttpClient",
@@ -60,15 +69,37 @@ def _get_or_create(name: str, factory: Callable[[], Any]) -> Any:
     return client
 
 
-def _model_config_row(model_type: str) -> Any:
-    """取该类型的默认配置行（进程内快照，同步读）；表不可用或没配默认行时返回 None。
+def _model_config_row(model_type: str, label: str) -> "ModelConfigRow":
+    """取该类型的默认配置行（进程内快照，同步读）；没有默认行、或该行不可构造即 503。
 
     惰性导入：registry 首次刷新时会反过来导入 modules 的 CRUD，顶层导入会把
     「core.clients → core.agents.registry → modules → core」串成包级环。
+
+    Args:
+        model_type: 模型类型（embedding / rerank）。
+        label: 服务中文名，进 503 文案。
+
+    Returns:
+        ModelConfigRow: 该类型的默认行。
+
+    Raises:
+        CustomException: 没有启用且为默认的行，或该行 base_url 为空（装配期同一口径的判死）。
     """
+    from app.core.agents.model_runtime import service_verdict
     from app.core.agents.registry import get_model_config_registry
 
-    return get_model_config_registry().default_row(model_type)
+    row = get_model_config_registry().default_row(model_type)
+    if row is None:
+        raise CustomException(
+            msg=(
+                f"{label}服务未配置：配置表 sbp_ai_system_model_config 没有启用且为默认的 {model_type} 行"
+            ),
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    reason = service_verdict(row)
+    if reason:
+        raise CustomException(msg=reason, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return row
 
 
 def _positive_int(value: Any) -> int | None:
@@ -79,63 +110,57 @@ def _positive_int(value: Any) -> int | None:
 
 
 def _float_or_none(value: Any) -> float | None:
-    """配置表里的浮点项：类型不对就当没配，交给客户端沿用 env。"""
+    """配置表里的浮点项：类型不对就当没配，交给客户端用内置保底值。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
 
 
+def _bool_or_true(value: Any) -> bool:
+    """配置表里的布尔项：没写或类型不对按 True（llama.cpp 口径是本项目默认）。"""
+    return value if isinstance(value, bool) else True
+
+
 def _create_embedding_client() -> EmbeddingClient:
-    """嵌入客户端：配置表里的默认行优先，没有就完全沿用 env（行为不变）。"""
+    """嵌入客户端：按配置表默认嵌入行构造；缺行或行不可构造时抛 503。"""
     from app.modules.system.model_config.model import MODEL_TYPE_EMBEDDING
 
-    row = _model_config_row(MODEL_TYPE_EMBEDDING)
-    if row is None:
-        return EmbeddingClient()
+    row = _model_config_row(MODEL_TYPE_EMBEDDING, "向量化")
     defaults = row.defaults
-    client = EmbeddingClient(
-        row.base_url or None,
+    logger.info("嵌入客户端使用配置表默认行：key={} model={} base_url={}", row.key, row.model_name or row.key, row.base_url)
+    return EmbeddingClient(
+        row.base_url,
         provider=embedding_provider(row.provider),
-        api_key=row.api_key or None,
+        api_key=row.api_key,
         model=row.model_name or row.key,
         timeout=_float_or_none(defaults.get("timeout")),
         batch_size=_positive_int(defaults.get("batch_size")),
         concurrency=_positive_int(defaults.get("concurrency")),
         max_retries=_positive_int(defaults.get("max_retries")),
     )
-    logger.info(
-        "嵌入客户端使用配置表默认行：key={} model={} base_url={}",
-        row.key,
-        row.model_name or row.key,
-        row.base_url or "env",
-    )
-    return client
 
 
 def _create_rerank_client() -> RerankClient:
-    """重排序客户端：同样以配置表默认行为先，没有则沿用 env。"""
+    """重排序客户端：按配置表默认重排序行构造；缺行或行不可构造时抛 503。"""
     from app.modules.system.model_config.model import MODEL_TYPE_RERANK
 
-    row = _model_config_row(MODEL_TYPE_RERANK)
-    if row is None:
-        return RerankClient()
-    client = RerankClient(
-        base_url=row.base_url or None,
-        api_key=row.api_key or None,
+    row = _model_config_row(MODEL_TYPE_RERANK, "重排序")
+    logger.info("重排序客户端使用配置表默认行：key={} model={} base_url={}", row.key, row.model_name or row.key, row.base_url)
+    return RerankClient(
+        base_url=row.base_url,
+        api_key=row.api_key,
         model=row.model_name or row.key,
         timeout=_float_or_none(row.defaults.get("timeout")),
+        score_is_logit=_bool_or_true(row.defaults.get("score_is_logit")),
     )
-    logger.info(
-        "重排序客户端使用配置表默认行：key={} model={} base_url={}",
-        row.key,
-        row.model_name or row.key,
-        row.base_url or "env",
-    )
-    return client
 
 
 def get_embedding_client() -> EmbeddingClient:
-    """进程级向量化客户端（复用 httpx 连接池；配置表变更后由写路径重置单例）。"""
+    """进程级向量化客户端（复用 httpx 连接池；配置表变更后由写路径重置单例）。
+
+    Raises:
+        CustomException: 没有默认嵌入行或该行不可构造（503）。
+    """
     return _get_or_create("embedding", _create_embedding_client)
 
 
@@ -145,7 +170,11 @@ def get_llm_client() -> LlmClient:
 
 
 def get_rerank_client() -> RerankClient:
-    """进程级重排序客户端。"""
+    """进程级重排序客户端。
+
+    Raises:
+        CustomException: 没有默认重排序行或该行不可构造（503）；精排层捕获后降级为召回序。
+    """
     return _get_or_create("rerank", _create_rerank_client)
 
 

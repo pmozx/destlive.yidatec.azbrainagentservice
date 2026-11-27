@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 from sqlalchemy import delete
 
-from app.config.setting import settings
 from app.core.database import async_session_factory
 from app.modules.kb.chat import service as chat_service
 from app.modules.kb.chat.generation import AnswerChunk
@@ -30,9 +29,9 @@ from tests.modules.kb.search_support import KNOWLEDGE_NO, TENANT, TITLE, USER_ID
 CONTENT = "在服务台提交 vpn 申请，由负责人开通账号。"
 ASK_PATH = "/api/v1/kb/chat/ask"
 STREAM_PATH = "/api/v1/kb/chat/ask/stream"
-#: 桩模型名：模型名由用途槽位钉选（规范 14.1.2），指标表记的是「本轮实际调用的模型」，
-#: 它取自 ModelProfile 而不是 LlmClient.model——因此桩只改配置，不模拟模型名属性
-STUB_MODEL = "stub-model"
+#: 问答场景行引用的模型键（种子 ``sbp_ai_system_agent_config.json`` 的 ``kb-answer`` 行）。
+#: ADR-0009 之后模型只能来自配置表：指标里的 ``model`` 就是这一行的 label（键优先于模型名）
+ANSWER_MODEL = "deepseek-v4-flash"
 
 
 def body(**overrides: Any) -> bytes:
@@ -71,8 +70,11 @@ def stub_search(monkeypatch: pytest.MonkeyPatch, hits: list[SearchHit]) -> None:
 
 
 def stub_llm(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
-    """一次性生成打桩：只验编排与落库，不把用例绑在真实 LLM 上。"""
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", STUB_MODEL)
+    """一次性生成打桩：只验编排与落库，不把用例绑在真实 LLM 上。
+
+    指标里的模型名取自场景行投影的 ``ModelProfile``（ADR-0009：模型只由配置表决定），
+    测试侧不再改模型配置。
+    """
 
     class _FakeGenerator:
         async def answer(self, request):  # noqa: ANN001, ANN202 - 打桩不需要精确签名
@@ -95,7 +97,6 @@ def stub_stream(
 
     ``answer()`` 直接断言失败：流式路径一旦回落到一次性生成，用例必须立刻红。
     """
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", STUB_MODEL)
 
     class _FakeGenerator:
         async def answer(self, request):  # noqa: ANN001, ANN202 - 同上

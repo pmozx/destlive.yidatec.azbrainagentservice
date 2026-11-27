@@ -16,6 +16,7 @@
 
 from typing import Any
 
+from app.core.agents import ignore_model_key
 from app.core.database import async_session_factory
 from app.core.logger import logger
 from app.modules.kb.dup_result.errors import (
@@ -358,6 +359,8 @@ async def generate_merge_preview(payload: MergePreviewRequest) -> MergePreviewRe
     Returns:
         预览标识与处置摘要；``conflicts`` 保持领域层给出的顺序，等人工处理。
     """
+    # model_key 已废弃：保留字段与校验，取值不参与生成（模型只由 AI 侧配置表维护）
+    ignore_model_key(payload.model_key, surface="#19 合并预览")
     data = MergePreviewData(
         request_id=payload.request_id,
         tenant_id=payload.tenant_id,

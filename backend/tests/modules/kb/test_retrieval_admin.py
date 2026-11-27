@@ -17,6 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.config.setting import settings
+from app.core.agents.registry import EMBEDDING_MODEL_TYPE, RERANK_MODEL_TYPE, get_model_config_registry
 from app.modules.kb.retrieval.schema import KbRetrievalSearchSchema
 
 from tests.modules.kb.search_support import TENANT, USER_ID, cleanup, entry, ready, team
@@ -42,20 +43,31 @@ def test_retrieval_search_schema_rejects_blank_query() -> None:
 
 
 async def test_retrieval_config_reports_channel_params() -> None:
-    """配置视图：回显运行时检索参数，模型是否接入按配置如实给出。"""
+    """配置视图：回显运行时检索参数；嵌入 / 重排序就绪态按配置表默认行如实给出。
+
+    ADR-0009 之后没有 ``EMBEDDING_*`` / ``RERANK_SCORE_IS_LOGIT`` 环境变量可回落：
+    就绪态与分数量纲只看默认行（缺行或地址为空即不可用）。
+    """
     response = await call("GET", "/api/v1/kb/retrieval/config")
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["rrf_k"] == settings.SEARCH_RRF_K
     assert data["vector_dim"] == settings.VECTOR_DIM
     assert 0 <= data["vector_min_score"] <= 1
-    assert data["embedding_ready"] is bool(settings.EMBEDDING_BASE_URL)
+    registry = get_model_config_registry()
+    embedding = registry.default_row(EMBEDDING_MODEL_TYPE)
+    rerank = registry.default_row(RERANK_MODEL_TYPE)
+    assert data["embedding_model"] == ((embedding.model_name or embedding.key) if embedding else "")
+    assert data["embedding_ready"] is bool(embedding and embedding.base_url)
+    assert data["rerank_model"] == ((rerank.model_name or rerank.key) if rerank else "")
+    assert data["rerank_ready"] is bool(rerank and rerank.base_url)
     # 精排链路的四个闸门参数必须与实际生效值一致（页面只读展示，不能变成硬编码）
     assert data["rerank_window"] == settings.SEARCH_RERANK_WINDOW
     assert data["rerank_doc_chars"] == settings.SEARCH_RERANK_DOC_CHARS
     assert data["rerank_timeout"] == settings.SEARCH_RERANK_TIMEOUT
     assert data["rerank_relative_ratio"] == settings.KB_RERANK_RELATIVE_RATIO
-    assert data["rerank_score_is_logit"] is settings.RERANK_SCORE_IS_LOGIT
+    configured_logit = (rerank.defaults if rerank else {}).get("score_is_logit")
+    assert data["rerank_score_is_logit"] is (configured_logit if isinstance(configured_logit, bool) else True)
 
 
 @requires_db

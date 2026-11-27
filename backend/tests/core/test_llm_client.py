@@ -14,9 +14,14 @@ from typing import Any
 import pytest
 
 from app.config.setting import settings
-from app.core.agents import PURPOSE_KB_ANSWER, ModelProfile, profile_for
+from app.core.agents import PURPOSE_KB_ANSWER, ModelProfile, build_profile
 from app.core.agents import model_builder as builder_module
-from app.core.agents.model_builder import ChatModelBuilder, chat_provider
+from app.core.agents.model_builder import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_TIMEOUT_SECONDS,
+    ChatModelBuilder,
+    chat_provider,
+)
 from app.core.clients.llm import LlmClient
 
 MODEL = "stub-model"
@@ -24,8 +29,8 @@ BASE_URL = "http://127.0.0.1:9"
 
 
 def _profile() -> ModelProfile:
-    """纯 env 档案：本文件只验客户端，不查配置表。"""
-    return profile_for(PURPOSE_KB_ANSWER, model=MODEL)
+    """一份直接构造的档案：本文件只验客户端，不查配置表（ADR-0009 后也没有 env 可拼）。"""
+    return build_profile(PURPOSE_KB_ANSWER, key=MODEL, model=MODEL, base_url=BASE_URL)
 
 
 async def test_chat_model_merges_profile_params_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,7 +46,7 @@ async def test_chat_model_merges_profile_params_and_overrides(monkeypatch: pytes
         return object()
 
     monkeypatch.setattr(builder_module, "init_chat_model", fake_init)
-    client = LlmClient(base_url=BASE_URL, builder=ChatModelBuilder())
+    client = LlmClient(builder=ChatModelBuilder())
     profile = _profile()
 
     first = client.chat_model(profile)
@@ -55,8 +60,8 @@ async def test_chat_model_merges_profile_params_and_overrides(monkeypatch: pytes
     assert kwargs["streaming"] is True and kwargs["stream_usage"] is True
     assert kwargs["temperature"] == settings.KB_ANSWER_TEMPERATURE
     assert kwargs["max_tokens"] == settings.KB_ANSWER_MAX_TOKENS
-    assert kwargs["timeout"] == settings.LLM_TIMEOUT
-    assert kwargs["max_retries"] == settings.LLM_MAX_RETRIES
+    assert kwargs["timeout"] == DEFAULT_TIMEOUT_SECONDS, "行里没配 timeout 时用构造层内置保底"
+    assert kwargs["max_retries"] == DEFAULT_MAX_RETRIES
 
     overridden = client.chat_model(profile, overrides={"max_tokens": 100})
     assert overridden is not first, "覆盖参数是另一份请求配置，不能复用实例"
@@ -75,7 +80,7 @@ async def test_local_provider_is_normalized_to_openai(monkeypatch: pytest.Monkey
         return object()
 
     monkeypatch.setattr(builder_module, "init_chat_model", fake_init)
-    client = LlmClient(base_url=BASE_URL, builder=ChatModelBuilder())
+    client = LlmClient(builder=ChatModelBuilder())
     # 档案里的 provider 是配置表给的：这里直接换成页面会让人填的本地写法
     local = replace(_profile(), provider="vllm")
 

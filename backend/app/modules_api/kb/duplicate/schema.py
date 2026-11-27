@@ -315,7 +315,7 @@ class MergePreviewRequest(_ScopedRequest):
     keep_hit_id: str = Field(description="人工指定的主项 hit_id，必须属于该分组")
     actions: list[MergeActionInput] = Field(description="组内每个成员恰好一个处置动作")
     prompt_text: str = Field(default="", description="人工补充的合并说明，原样回显在预览里")
-    model_key: str = Field(default="default", description="生成模型标识（本期不参与实际生成）")
+    model_key: str = Field(default="default", description="已废弃：保留字段与校验，取值不参与生成（模型由 AI 侧配置表维护）")
 
     @field_validator("result_id", "group_id", "keep_hit_id")
     @classmethod

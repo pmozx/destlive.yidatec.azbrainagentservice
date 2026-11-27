@@ -306,7 +306,7 @@ class KbParseJobAdminService:
             chunk_enabled: 是否生成切片（FAQ 忽略此项）。
             language: FAQ 提取语言。
             prompt_text: FAQ 提取提示词。
-            model_key: 模型标识；``None`` 走用途槽位。
+            model_key: 已废弃的模型标识；仅原样记入任务元数据，不参与选型。
 
         Returns:
             tuple[KbParseJobOutSchema, ParseRequest | None]: 任务视图与待执行请求；

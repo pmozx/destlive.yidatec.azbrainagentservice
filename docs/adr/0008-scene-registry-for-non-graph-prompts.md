@@ -39,3 +39,7 @@
 - 部署顺序有要求：存量环境必须先执行 `patch_prompt_template_scenes.sql` 再上代码，否则 FAQ 解析会以「场景未登记」失败（建议元数据降级、二判 fail-open，问答不受影响）。
 - 解析步骤台账多了 `detail.template`（骨架编号）；指标表 `sbp_ai_kb_chat_turn_metric.prompt_hash` 不变，仍只哈希业务约束，历史可比。
 - 迁移期 GSI 侧若仍在 FAQ 的 `prompt_text` 里写格式要求，会与骨架并存、形成两份约束；需对接方把格式类语句从 `prompt_text` 里删掉（AI 侧不过滤别人的提示词）。
+
+## See also
+
+- [ADR-0009](0009-model-config-single-source.md)：场景行引用的模型键只从配置表解析，没有 env / 默认行兜底；缺键即场景 503。

@@ -145,7 +145,7 @@ class KbDupPreviewSchema(BaseModel):
     keep_hit_id: str | None = Field(default=None, max_length=64, description="保留项 hit_id；留空用建议主项")
     actions: list[KbDupPreviewActionSchema] = Field(default_factory=list, description="处置动作列表")
     prompt_text: str = Field(default="", max_length=4000, description="合并提示词")
-    model_key: str = Field(default="default", max_length=64, description="模型键")
+    model_key: str = Field(default="default", max_length=64, description="已废弃：保留字段，取值不参与生成")
 
 
 class KbDupPreviewOutSchema(BaseModel):

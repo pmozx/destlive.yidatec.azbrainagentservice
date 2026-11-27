@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import status as http_status
 
 from app.config.setting import settings
-from app.core.agents import PURPOSE_KB_ANSWER, SCENE_KB_ANSWER, ModelProfile, get_agent_runtime, load_profile
+from app.core.agents import SCENE_KB_ANSWER, ModelProfile, get_agent_runtime
 from app.core.chat.cite import sanitize_citations
 from app.core.chat.judge import judge_sufficiency
 from app.core.chat.streaming import (
@@ -76,17 +76,19 @@ def _elapsed_ms(started: float) -> int:
 
 
 async def _answer_profile() -> ModelProfile:
-    """本轮问答的模型档案：取 ``kb-answer`` 场景那一行，取不到再回落用途档案。
+    """本轮问答的模型档案：``kb-answer`` 场景那一行（与装配图读的是同一行配置）。
 
-    指标里的 ``model`` 标签、超时预算与图里的模型必须是同一份，所以首选场景资产——
-    它与装配图读的是同一行配置。场景不可用意味着那一行建不成图（本次问答最终仍会
-    503），此处回落只是不让「读档案」先于「取图」抛错，并留一条 warning 便于定位。
+    指标里的 ``model`` 标签、超时预算与图里的模型必须是同一份，所以只认场景资产。
+    场景不可用（配置表缺行 / 模型键不存在 / 装配失败）原样抛 :class:`SceneUnavailableError`
+    （503）：没有 env 或默认行可回落（ADR-0009），早一步失败好过先白跑一次检索。
+
+    Returns:
+        ModelProfile: 本轮生成与指标共用的档案。
+
+    Raises:
+        SceneUnavailableError: ``kb-answer`` 场景不可用，文案指出缺什么与补数路径。
     """
-    try:
-        return (await get_agent_runtime().scene(SCENE_KB_ANSWER)).profile
-    except Exception as exc:  # noqa: BLE001 取不到场景先按用途档案兜底，取图那一步仍会把失败抛出来
-        logger.warning("取 {} 场景失败，回落用途档案（本次问答大概率不可用）：{}", SCENE_KB_ANSWER, exc)
-        return await load_profile(PURPOSE_KB_ANSWER)
+    return (await get_agent_runtime().scene(SCENE_KB_ANSWER)).profile
 
 
 class ChatTurnDiscardedError(Exception):
@@ -236,20 +238,21 @@ class KbChatService:
         """
         loop = asyncio.get_running_loop()
         started = perf_counter()
-        profile = await _answer_profile()
         meter = TurnMeter(
             session_id=session_id,
             tenant_id=self.tenant_id,
             user_id=self.user_id,
             mode=MODE_STREAM,
-            model=profile.label,
         )
         meter.prompt(prompt_text)
-        meter.annotate()
-        deadline = loop.time() + (profile.timeout or settings.KB_LLM_TIMEOUT)
         yield sse.meta_event(session_id=session_id, request_id=request_id)
 
         try:
+            # 场景不可用在 try 内抛 503：meta 已发出，失败仍以 error 帧收尾（SSE 契约不变）
+            profile = await _answer_profile()
+            meter.model = profile.label
+            meter.annotate()
+            deadline = loop.time() + (profile.timeout or settings.KB_LLM_TIMEOUT)
             snapshot = await self._snapshot(session_id)
 
             yield sse.stage_event(phase=sse.PHASE_RETRIEVING, elapsed_ms=_elapsed_ms(started))

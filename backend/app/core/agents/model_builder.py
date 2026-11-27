@@ -7,14 +7,13 @@
 就是另一份请求配置，复用会让后一次调用静默改掉前一次的设定。连接池按「端点 + 超时」分桶，
 进程关停时统一关闭。
 
-**与 py03 的刻意差异**：那边 ``base_url`` / ``api_key`` 空串表示「不下发」；这边保留 env 兜底
-（档案没写就用 ``LLM_BASE_URL`` / ``LLM_API_KEY``），因为既有部署把连接方式放在 env 里。
+**与 py03 的一致口径**：``base_url`` / ``api_key`` 只来自档案（配置表行），没有 env 兜底
+（ADR-0009）；地址为空的行在装配体检时就被判死，不会带着空地址发请求。
 """
 
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -22,10 +21,14 @@ from fastapi import status
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
-from app.config.setting import settings
 from app.core.exceptions import CustomException
 
 from .profiles import ModelProfile
+
+#: 档案与配置行都没写时的内置保底：单次请求超时（秒）与 SDK 内重试次数。
+#: 它们只是「没配就别卡死」的底线，不是模型配置——要改就改配置行的 ``default_config_json``。
+DEFAULT_TIMEOUT_SECONDS: float = 60.0
+DEFAULT_MAX_RETRIES: int = 2
 
 #: 「本地部署 / OpenAI 兼容」的 provider 写法：它们与 OpenAI 的差别只在地址、不在协议，
 #: 直接当 ``model_provider`` 传给 ``init_chat_model`` 会因为不认识这个名字而报错。
@@ -65,26 +68,6 @@ def chat_provider(provider: str) -> str:
     return "openai" if value in _OPENAI_COMPATIBLE_PROVIDERS else value
 
 
-@dataclass(frozen=True, slots=True)
-class ModelDefaults:
-    """档案没写连接方式时的兜底：env 的地址 / 密钥 / 超时 / 重试。"""
-
-    base_url: str
-    api_key: str
-    timeout: float
-    max_retries: int
-
-    @classmethod
-    def from_settings(cls) -> "ModelDefaults":
-        """取当前配置里的兜底值（每次读 settings，热改配置与测试都能看见新值）。"""
-        return cls(
-            base_url=settings.LLM_BASE_URL,
-            api_key=settings.LLM_API_KEY,
-            timeout=settings.LLM_TIMEOUT,
-            max_retries=settings.LLM_MAX_RETRIES,
-        )
-
-
 class ChatModelBuilder:
     """按档案创建可复用的 chat 客户端。
 
@@ -105,44 +88,41 @@ class ChatModelBuilder:
         self,
         profile: ModelProfile,
         *,
-        defaults: ModelDefaults | None = None,
         overrides: Mapping[str, Any] | None = None,
     ) -> BaseChatModel:
         """把档案翻译成模型实例（同参数复用，参数不同就是另一份请求配置）。
 
         Args:
-            profile: 用途档案；连接方式优先取它，没写才用 ``defaults``。
-            defaults: env 兜底值，``None`` 表示现读 settings。
+            profile: 用途档案；连接方式只取它（配置表行投影）。
             overrides: 单次调用的最后一层覆盖（如请求指定的 ``max_tokens``）。
 
         Returns:
             BaseChatModel: 可直接 ``ainvoke`` / ``astream`` 的实例。
 
         Raises:
-            CustomException: 端点或模型名缺失，返回 503 并指明该配哪个变量。
+            CustomException: 端点或模型名缺失，返回 503 并指明该修哪一行配置。
         """
-        base = defaults or ModelDefaults.from_settings()
-        endpoint = (profile.base_url or base.base_url).rstrip("/")
-        api_key = profile.api_key or base.api_key
+        endpoint = (profile.base_url or "").rstrip("/")
+        api_key = profile.api_key or ""
         if not endpoint:
             raise CustomException(
                 msg=(
-                    f"{self.service_name} 地址未配置：模型 {profile.label} 既没有配置表 base_url，"
-                    "也没有 env 的 LLM_BASE_URL"
+                    f"{self.service_name} 地址未配置：模型配置 {profile.label} 的 base_url 为空"
+                    "（配置表 sbp_ai_system_model_config）"
                 ),
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         if not profile.model:
             raise CustomException(
-                msg="LLM 模型名称未配置（配置表 model_name 与 env 的 LLM_MODEL 都为空）",
+                msg=f"{self.service_name} 模型名称未配置：模型配置 {profile.key} 的 model_name 为空",
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
         params: dict[str, Any] = dict(profile.params)
         params.update(overrides or {})
-        timeout = float(params.pop("timeout", 0) or base.timeout)
+        timeout = float(params.pop("timeout", 0) or DEFAULT_TIMEOUT_SECONDS)
         params["timeout"] = timeout
-        params.setdefault("max_retries", base.max_retries)
+        params.setdefault("max_retries", DEFAULT_MAX_RETRIES)
 
         provider = chat_provider(profile.provider)
         cache_key = (
@@ -206,4 +186,4 @@ def _digest(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()[:12] if secret else ""
 
 
-__all__ = ["ChatModelBuilder", "ModelDefaults", "chat_provider"]
+__all__ = ["DEFAULT_MAX_RETRIES", "DEFAULT_TIMEOUT_SECONDS", "ChatModelBuilder", "chat_provider"]

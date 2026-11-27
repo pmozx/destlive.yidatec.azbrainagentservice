@@ -1,13 +1,13 @@
 """模型配置表 → 模型档案（``app.core.agents.registry`` / ``.profiles``）的回归测试。
 
-守住四条：
+守住四条（ADR-0009：配置表是唯一真理源）：
 
-1. **逐键覆盖**：env 兜底 < 配置表 ``default_config_json`` < 用途场景 < 单次调用——
-   表里没写的键必须沿用 env，不能整份替换（否则老部署接上配置表后生成效果静默改变）；
+1. **逐键覆盖**：用途内置默认 < 配置表 ``default_config_json`` < 用途场景 < 单次调用——
+   表里没写的键沿用内置默认，不整份替换；
 2. **白名单**：连接类、流式开关等键不认，丢弃并告警（一行手填配置不该能把网关改走）；
-3. **三条回落**：命中 → 行数据；未命中 → 按模型名直传；表不可用 → 纯 env，
-   且失败后 TTL 内不再反复查库（不能让每个请求都等一次数据库超时）；
-4. 槽位为空时才用表里 ``is_default`` 的行；显式传了 ``key`` 就不能被兜底盖掉。
+3. **没有 env / 默认行回落**：键为空或未命中一律 ``LookupError``；表不可用且无快照时同样
+   失败，且 TTL 内不再反复查库（不能让每个请求都等一次数据库超时）；
+4. 嵌入 / 重排序行只供客户端工厂取默认行，不能被当成对话模型解析。
 
 不连数据库：``list_active`` 与 ``async_session_factory`` 都是桩。
 """
@@ -31,17 +31,21 @@ from app.modules.system.model_config.crud import SystemModelConfigCRUD
 
 
 class _Recorder:
-    """替身 logger：只记日志文本，便于断言「丢弃/回落有没有留痕」。"""
+    """替身 logger：只记日志文本，便于断言「丢弃 / 降级有没有留痕」。"""
 
     def __init__(self) -> None:
         self.warnings: list[str] = []
         self.infos: list[str] = []
+        self.errors: list[str] = []
 
     def warning(self, message: str, *args: Any) -> None:
         self.warnings.append(message.format(*args))
 
     def info(self, message: str, *args: Any) -> None:
         self.infos.append(message.format(*args))
+
+    def error(self, message: str, *args: Any) -> None:
+        self.errors.append(message.format(*args))
 
 
 def _row(**overrides: Any) -> SimpleNamespace:
@@ -99,20 +103,19 @@ async def test_invalidate_forces_one_reload(monkeypatch: pytest.MonkeyPatch) -> 
     """
     queries = _install(monkeypatch, [_row()])
     monkeypatch.setattr(settings, "LLM_CONFIG_CACHE_TTL", 3600.0)
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "deepseek-flash")
 
-    await load_profile(PURPOSE_KB_ANSWER)
-    await load_profile(PURPOSE_KB_ANSWER)
+    await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
+    await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
     assert len(queries) == 1, "TTL 内复用快照"
 
     registry_module.invalidate_model_config_cache()
 
-    await load_profile(PURPOSE_KB_ANSWER)
+    await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
     assert len(queries) == 2, "过期标记后必须重查一次"
 
 
-def test_merge_keeps_env_for_keys_the_table_omits(monkeypatch: pytest.MonkeyPatch) -> None:
-    """表里只写了 temperature 时，max_tokens 仍取 env——逐键兜底而非整份替换。"""
+def test_merge_keeps_builtin_for_keys_the_table_omits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """表里只写了 temperature 时，max_tokens 仍取用途内置默认——逐键兜底而非整份替换。"""
     monkeypatch.setattr(settings, "KB_ANSWER_TEMPERATURE", 0.2)
     monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)
 
@@ -144,12 +147,11 @@ def test_unknown_config_keys_are_dropped_with_warning(monkeypatch: pytest.Monkey
     assert all("已丢弃" in text for text in recorder.warnings)
 
 
-async def test_matching_row_supplies_connection_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_matching_key_supplies_connection_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """命中 ``model_config_key``：模型标识与厂商模型名分开，连接方式与默认参数全部来自行。"""
     _install(monkeypatch, [_row()])
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "deepseek-flash")
 
-    profile = await load_profile(PURPOSE_KB_ANSWER)
+    profile = await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
 
     assert (profile.key, profile.model) == ("deepseek-flash", "deepseek-ai/DeepSeek-V4-Flash")
     assert profile.label == "deepseek-flash", "指标按模型标识归集"
@@ -159,72 +161,44 @@ async def test_matching_row_supplies_connection_and_defaults(monkeypatch: pytest
     assert profile.timeout == settings.KB_LLM_TIMEOUT
 
 
-async def test_empty_table_defaults_keep_env_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """行里 ``default_config_json`` 为空时参数必须是 env 那套：接入配置表不该改变生成效果。"""
+async def test_empty_table_defaults_keep_builtin_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """行里 ``default_config_json`` 为空时参数回落到用途内置默认，不改变生成效果。"""
     _install(monkeypatch, [_row(default_config_json={})])
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "deepseek-flash")
     monkeypatch.setattr(settings, "KB_ANSWER_TEMPERATURE", 0.2)
     monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)
 
-    profile = await load_profile(PURPOSE_KB_ANSWER)
+    profile = await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
 
     assert profile.params["temperature"] == 0.2
     assert profile.params["max_tokens"] == 1500
 
 
-async def test_unmatched_slot_is_passed_as_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """表里没有该标识：把槽位值当模型名直传（兼容 v2.2 之前的 env 口径），并告警留痕。"""
-    recorder = _Recorder()
-    monkeypatch.setattr(registry_module, "logger", recorder)
-    _install(monkeypatch, [_row()])
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "legacy-model")
+async def test_unknown_key_raises_even_with_a_default_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未命中的键就是失败：不能被 ``is_default`` 那行接走，也不再把键当模型名直传。
 
-    profile = await load_profile(PURPOSE_KB_ANSWER)
-
-    assert (profile.key, profile.model) == ("legacy-model", "legacy-model")
-    assert profile.base_url == "", "老部署的网关仍在 env 里"
-    assert any("按模型名直传" in text for text in recorder.warnings)
-
-
-async def test_unmatched_slot_beats_the_default_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """未命中的槽位不能被 ``is_default`` 那行接走：表里有默认行时也一样。
-
-    漏了这一条会让 env 的模型覆盖静默失效——页面把默认行从 A 改成 B 的当天，某个用途
-    本来靠 env 钉在 C 上，却在没人改代码的情况下跟着跑了 B。
+    漏了这一条会让「场景行填错键」从启动期可读失败变成线上随机模型。
     """
     _install(monkeypatch, [_row(model_config_key="fast", is_default=True)])
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "legacy-model")
 
-    profile = await load_profile(PURPOSE_KB_ANSWER)
+    with pytest.raises(LookupError) as missing:
+        await load_profile(PURPOSE_PARSE_FAQ, key="gsi-missing")
 
-    assert (profile.key, profile.model) == ("legacy-model", "legacy-model")
-
-
-async def test_explicit_key_is_not_overridden_by_default_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """显式指定了标识就必须用它：调用方要的模型不能被 ``is_default`` 那行悄悄换掉。"""
-    _install(monkeypatch, [_row(model_config_key="fast", is_default=True)])
-
-    profile = await load_profile(PURPOSE_PARSE_FAQ, key="gsi-missing")
-
-    assert profile.key == "gsi-missing"
+    assert "gsi-missing" in str(missing.value)
 
 
-async def test_empty_slot_uses_the_default_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """槽位全空（env 没配）= 「表里配好就能上线」：取 ``is_default`` 那一行。"""
-    _install(
-        monkeypatch,
-        [_row(model_config_key="other"), _row(model_config_key="fast", is_default=True)],
-    )
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "")
-    monkeypatch.setattr(settings, "LLM_MODEL", "")
+async def test_empty_key_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """键为空直接失败：场景行没填键就该在装配期暴露，而不是悄悄用默认模型答完。"""
+    queries = _install(monkeypatch, [_row(is_default=True)])
 
-    profile = await load_profile(PURPOSE_KB_ANSWER)
+    with pytest.raises(LookupError) as empty:
+        await load_profile(PURPOSE_KB_ANSWER, key="  ")
 
-    assert profile.key == "fast"
+    assert "model_config_key" in str(empty.value)
+    assert queries == [], "键为空时连表都不该查"
 
 
-async def test_unavailable_table_falls_back_to_env_without_retry_storm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """表还建不出来（DDL 未执行）时按 env 跑，且 TTL 内不再重试。"""
+async def test_unavailable_table_raises_without_retry_storm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """表还建不出来（DDL 未执行）时没有 env 可回落：明确失败，且 TTL 内不再重试。"""
     recorder = _Recorder()
     monkeypatch.setattr(registry_module, "logger", recorder)
     queries: list[int] = []
@@ -236,32 +210,22 @@ async def test_unavailable_table_falls_back_to_env_without_retry_storm(monkeypat
     monkeypatch.setattr(registry_module, "async_session_factory", _FakeSession)
     monkeypatch.setattr(SystemModelConfigCRUD, "list_active", boom)
     monkeypatch.setattr(settings, "LLM_CONFIG_CACHE_TTL", 60.0)
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "legacy-model")
 
     for _ in range(3):
-        assert (await load_profile(PURPOSE_KB_ANSWER)).model == "legacy-model"
+        with pytest.raises(LookupError):
+            await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
 
     assert len(queries) == 1, "失败也要退避：不能让每个请求都等一次数据库超时"
-    assert any("回落 env" in text for text in recorder.warnings)
-
-
-async def test_disabled_switch_never_queries_table(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``LLM_CONFIG_ENABLE=False`` 时连表都不查：可一键退回纯 env 口径。"""
-    queries = _install(monkeypatch, [_row()])
-    monkeypatch.setattr(settings, "LLM_CONFIG_ENABLE", False)
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "deepseek-flash")
-
-    profile = await load_profile(PURPOSE_KB_ANSWER)
-
-    assert (profile.model, profile.base_url) == ("deepseek-flash", "")
-    assert queries == []
+    assert any("没有快照" in text for text in recorder.errors)
 
 
 def test_chat_type_constant_matches_model() -> None:
     """registry 在 core 层不能反向 import modules，只能靠这条测试钉住两边常量一致。"""
-    from app.modules.system.model_config.model import MODEL_TYPE_CHAT
+    from app.modules.system.model_config.model import MODEL_TYPE_CHAT, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK
 
     assert registry_module.CHAT_MODEL_TYPE == MODEL_TYPE_CHAT
+    assert registry_module.EMBEDDING_MODEL_TYPE == MODEL_TYPE_EMBEDDING
+    assert registry_module.RERANK_MODEL_TYPE == MODEL_TYPE_RERANK
 
 
 async def test_default_row_is_scoped_by_type(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,10 +245,11 @@ async def test_default_row_is_scoped_by_type(monkeypatch: pytest.MonkeyPatch) ->
     assert registry.default_row("chat").key == "chat-default"
     assert registry.default_row("embedding").key == "embed-default"
     assert registry.default_row("rerank") is None
+    assert [row.key for row in registry.service_rows()] == ["embed-default"], "缺默认行的类型不进 service_rows"
 
 
 async def test_embedding_rows_never_supply_chat_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    """嵌入 / 重排序行只供客户端工厂取默认行：当成对话模型用，第一个请求就会「模型不存在」。"""
+    """嵌入 / 重排序行只供客户端工厂取默认行：按对话键解析必须失败。"""
     _install(
         monkeypatch,
         [
@@ -292,10 +257,6 @@ async def test_embedding_rows_never_supply_chat_profile(monkeypatch: pytest.Monk
             _row(model_config_key="bge-reranker", model_type="rerank"),
         ],
     )
-    monkeypatch.setattr(settings, "LLM_MODEL_KB_ANSWER", "bge-m3")
-    monkeypatch.setattr(settings, "LLM_MODEL", "")
 
-    profile = await load_profile(PURPOSE_KB_ANSWER)
-
-    assert profile.key == "bge-m3", "未命中对话行时按模型名直传（兼容旧 env 口径）"
-    assert profile.base_url == "", "不能拿到 embedding 行的网关与默认参数"
+    with pytest.raises(LookupError):
+        await load_profile(PURPOSE_KB_ANSWER, key="bge-m3")

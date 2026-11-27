@@ -6,7 +6,7 @@
     "version_id": "1",
     "file_url": "http://192.168.29.120:39901/api/v1/buckets/service-brain-dev/objects/download?preview=true&prefix=share%2FLane_2005_%E9%80%A0%E6%9E%97%E4%B8%8E%E6%B5%81%E9%87%8F%E5%8E%86%E6%97%B6%E6%9B%B2%E7%BA%BF_%E7%BF%BB%E8%AF%91.pdf",
     "file_name": "Lane_2005_造林与流量历时曲线.pdf",
-    "prompt_text": "请基于该篇造林水文影响论文，严格依据原文提炼中文 FAQ 问答对，覆盖研究目的、方法（FDC 百分位数回归模型）、数据（10 个流域特征与处理）、结果（两类响应与零流量天数变化）、结论与局限性；答案准确完整，可保留关键公式、百分位数流量与降雨量等数值及术语，每问独立有意义、避免重复宽泛，按标准 FAQ 格式输出。",
+    "prompt_text": "请基于该篇造林水文影响论文，严格依据原文提炼中文 FAQ 问答对，覆盖研究目的、方法（FDC 百分位数回归模型）、数据（10 个流域特征与处理）、结果（两类响应与零流量天数变化）、结论与局限性；答案准确完整，可保留关键公式、百分位数流量与降雨量等数值及术语，每问独立有意义、避免重复宽泛。",
     "model_key": "default",
     "options": {
       "chunk": true,

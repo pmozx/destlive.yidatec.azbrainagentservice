@@ -11,18 +11,24 @@
    时回落 RRF 融合序，接口照常 200；
 5. 向量化依赖不可用 → 依赖故障（不静默退化成纯关键词检索）。
 
-外部依赖全部打桩：查询向量固定为 ``e0``，精排默认不可用（走融合降级路径）。
+外部依赖全部打桩：查询向量固定为 ``e0``，精排默认不可用（走融合降级路径）。桩打在
+**客户端工厂**上（``get_embedding_client`` / ``get_rerank_client``）而不是客户端类的
+方法上：ADR-0009 之后连接只来自配置表的默认行，测试库没有那两行时工厂会直接 503，
+桩在类方法上根本轮不到执行。
 真实 bge-m3 / bge-reranker 的联调用 ``app/scripts/contract/mock_gsi.py``。
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 
 from app.config.setting import settings
-from app.core.clients import EmbeddingClient, RerankClient, RerankHit
+from app.core.chat import rerank as rerank_module
+from app.core.clients import RerankHit
 from app.core.exceptions import CustomException
+from app.modules.kb.retrieval import service as retrieval_service
 from app.modules.kb.retrieval.crud import ChunkCandidate
 from app.modules.kb.retrieval.service import _rerank, _rrf_fuse
 from app.modules_api.base import errors as contract_errors
@@ -52,18 +58,46 @@ def _vector(*, dim: int = 0) -> list[float]:
     return vector
 
 
+class _StubEmbedding:
+    """嵌入客户端替身：查询向量固定 ``e0``（本文件只验检索链路，不联网）。"""
+
+    async def embed_query(self, text: str) -> list[float]:
+        return _vector(dim=0)
+
+
+class _UnavailableRerank:
+    """重排序客户端替身：默认按「服务不可用」处理，检索走 RRF 降级序。"""
+
+    score_is_logit = True
+
+    async def rerank(
+        self, query: str, documents: Any, *, top_n: int | None = None, timeout: float | None = None
+    ) -> list[RerankHit]:
+        raise CustomException(msg="精排服务不可用（测试桩）", status_code=503)
+
+
+def _stub_rerank(
+    monkeypatch: pytest.MonkeyPatch,
+    rerank: Callable[[str, Any], Awaitable[list[RerankHit]]],
+) -> None:
+    """把精排工厂换成给定 ``rerank`` 的替身（工厂才是 ADR-0009 之后的取用点）。"""
+
+    class _Stub:
+        score_is_logit = True
+
+        async def rerank(
+            self, query: str, documents: Any, *, top_n: int | None = None, timeout: float | None = None
+        ) -> list[RerankHit]:
+            return await rerank(query, documents)
+
+    monkeypatch.setattr(rerank_module, "get_rerank_client", _Stub)
+
+
 @pytest.fixture(autouse=True)
 def _stub_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
     """查询向量固定为 e0；精排默认按「服务不可用」处理（走 RRF 降级序）。"""
-
-    async def fake_embed_query(self: EmbeddingClient, text: str) -> list[float]:
-        return _vector(dim=0)
-
-    async def unavailable_rerank(self: RerankClient, query: str, documents: Any, *, top_n: int | None = None, model: str | None = None):
-        raise CustomException(msg="精排服务不可用（测试桩）", status_code=503)
-
-    monkeypatch.setattr(EmbeddingClient, "embed_query", fake_embed_query)
-    monkeypatch.setattr(RerankClient, "rerank", unavailable_rerank)
+    monkeypatch.setattr(retrieval_service, "get_embedding_client", _StubEmbedding)
+    monkeypatch.setattr(rerank_module, "get_rerank_client", _UnavailableRerank)
 
 
 def _candidate(seq: int, *, publication_id: str = "pub-rrf", vector_score: float | None = None) -> ChunkCandidate:
@@ -123,16 +157,14 @@ async def test_rerank_window_caps_documents_and_returned_hits(monkeypatch: pytes
     monkeypatch.setattr(settings, "SEARCH_RERANK_WINDOW", 3)
     seen: list[str] = []
 
-    async def fake_rerank(
-        self: RerankClient, query: str, documents: Any, *, top_n: int | None = None, model: str | None = None, timeout: float | None = None
-    ) -> list[RerankHit]:
+    async def fake_rerank(query: str, documents: Any) -> list[RerankHit]:
         seen.extend(documents)
         return [
             RerankHit(index=index, score=2.4 - index, document=document)
             for index, document in enumerate(documents)
         ]
 
-    monkeypatch.setattr(RerankClient, "rerank", fake_rerank)
+    _stub_rerank(monkeypatch, fake_rerank)
     fused = [(round(1.0 - index * 0.05, 4), _candidate(index + 1)) for index in range(8)]
 
     result = await _rerank("语义检索问题", fused, limit=10)
@@ -252,16 +284,14 @@ async def test_natural_language_reads_current_snapshot_only() -> None:
 async def test_natural_language_uses_rerank_order_and_score(monkeypatch: pytest.MonkeyPatch) -> None:
     """精排可用时按重排序相关度排序，`score` 是 logit 经 sigmoid 后的 0–1 值（覆盖融合序）。"""
 
-    async def fake_rerank(
-        self: RerankClient, query: str, documents: Any, *, top_n: int | None = None, model: str | None = None, timeout: float | None = None
-    ) -> list[RerankHit]:
+    async def fake_rerank(query: str, documents: Any) -> list[RerankHit]:
         # 反转融合序：第二个候选更相关；分值按 llama.cpp 的真实口径给 logit（均高于闸门）
         return [
             RerankHit(index=1, score=2.4, document=documents[1]),
             RerankHit(index=0, score=1.1, document=documents[0]),
         ]
 
-    monkeypatch.setattr(RerankClient, "rerank", fake_rerank)
+    _stub_rerank(monkeypatch, fake_rerank)
 
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])
@@ -295,13 +325,11 @@ async def test_natural_language_feeds_document_title_and_truncates_content(
     marker = "尾部标记不得送入精排"
     seen: list[str] = []
 
-    async def inspect_rerank(
-        self: RerankClient, query: str, documents: Any, *, top_n: int | None = None, model: str | None = None, timeout: float | None = None
-    ) -> list[RerankHit]:
+    async def inspect_rerank(query: str, documents: Any) -> list[RerankHit]:
         seen.extend(documents)
         return [RerankHit(index=0, score=2.4, document=documents[0])]
 
-    monkeypatch.setattr(RerankClient, "rerank", inspect_rerank)
+    _stub_rerank(monkeypatch, inspect_rerank)
 
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])
@@ -337,12 +365,10 @@ async def test_natural_language_feeds_document_title_and_truncates_content(
 async def test_natural_language_drops_hits_below_rerank_floor(monkeypatch: pytest.MonkeyPatch) -> None:
     """精排认为都不相关时（logit -3.0 归一后约 0.05，低于绝对下限）返回空结果而不是凑数。"""
 
-    async def low_score_rerank(
-        self: RerankClient, query: str, documents: Any, *, top_n: int | None = None, model: str | None = None, timeout: float | None = None
-    ) -> list[RerankHit]:
+    async def low_score_rerank(query: str, documents: Any) -> list[RerankHit]:
         return [RerankHit(index=index, score=-3.0, document=document) for index, document in enumerate(documents)]
 
-    monkeypatch.setattr(RerankClient, "rerank", low_score_rerank)
+    _stub_rerank(monkeypatch, low_score_rerank)
 
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])
@@ -361,10 +387,11 @@ async def test_natural_language_drops_hits_below_rerank_floor(monkeypatch: pytes
 async def test_natural_language_reports_embedding_dependency_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """向量化不可用：按依赖故障报错（可重试），绝不退化成只有字面命中的结果。"""
 
-    async def broken_embed_query(self: EmbeddingClient, text: str) -> list[float]:
-        raise CustomException(msg="向量化服务不可用（测试桩）", status_code=503)
+    class _BrokenEmbedding:
+        async def embed_query(self, text: str) -> list[float]:
+            raise CustomException(msg="向量化服务不可用（测试桩）", status_code=503)
 
-    monkeypatch.setattr(EmbeddingClient, "embed_query", broken_embed_query)
+    monkeypatch.setattr(retrieval_service, "get_embedding_client", _BrokenEmbedding)
 
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])

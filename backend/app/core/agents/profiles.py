@@ -1,18 +1,18 @@
 """按用途钉选的模型档案（规范 14.1.2 / L27 的配置侧落地）。
 
-为什么需要这一层：``LLM_MODEL`` 只有一个默认槽位，而三个消费点的口径本就不同——问答要低温
-且限 1500 token、二判要 8 秒硬超时且失败不升级、FAQ 提取要 300 秒预算并允许 GSI 按需指定
-模型。这些参数原先散落在 settings 与各调用点，日志与指标只能看到「用了哪个模型」，看不到
-「这条成本属于哪个用途」。
+为什么需要这一层：三个消费点的口径本就不同——问答要低温且限 1500 token、二判要 8 秒硬超时且
+失败不升级、FAQ 提取要 300 秒预算。这些参数原先散落在 settings 与各调用点，日志与指标只能
+看到「用了哪个模型」，看不到「这条成本属于哪个用途」。
 
-「怎么连、默认怎么采样」搬进配置表 ``sbp_ai_system_model_config``（基座自维护、页面可改），本模块只负责把
+「怎么连、默认怎么采样」只在配置表 ``sbp_ai_system_model_config``（基座自维护、页面可改），本模块只负责把
 「用途」翻译成一份档案，并钉死参数的三级覆盖顺序。
 
 四条边界：
 
-1. **只做投影，不做第二份配置**：档案的值来自 settings 与配置表，本模块不新增真理源；
-2. **回落链路固定**：配置表查不到 → 按 env 槽位当模型名直传 → 再空用 ``LLM_MODEL``；
-3. **参数逐键覆盖**：env 兜底 < 配置表默认 ``default_config_json`` < 用途场景 < 单次调用；
+1. **只做投影，不做第二份配置**：档案的值来自配置表与用途的内置要求，本模块不新增真理源；
+2. **没有 env 回落**：连接方式与模型名只来自配置行，键查不到在 ``registry.load_profile`` 直接失败
+   （ADR-0009），不再有「槽位当模型名直传」的旧口径；
+3. **参数逐键覆盖**：用途内置默认 < 配置表默认 ``default_config_json`` < 用途场景 < 单次调用；
 4. **不决定调用方式**：档案描述「怎么调模型」，不决定「要不要套 agent」——调用点一律取框架模型
    实例走标准接口（``ainvoke`` / ``astream``）；问答的生成阶段由装配层把同一份档案交给
    ``create_agent``，本模块不为它再多一份参数。
@@ -72,14 +72,14 @@ class ModelProfile:
     """一次模型调用所需的全部参数（连接方式 + 默认采样参数 + 用途预算）。
 
     ``key`` 是配置表里的模型标识（日志、指标、灰度按它归集）；``model`` 才是传给厂商的
-    模型名。配置表没命中时两者相同（旧口径下槽位填的就是模型名）。
+    模型名（行里没填模型名时两者相同）。
 
     ``params`` 是**构造期**参数（``init_chat_model(**kwargs)``），不含单次调用的覆盖——
     后者由调用点的请求级覆盖（``model_settings``）合并，避免调用点各改一份档案。
 
-    ``from_config`` 标记「由业务取用路径（``registry.load_profile``）按配置行投影而来」：
-    带此标记的档案受装配期判死约束（该行建不成，取用时直接给可读原因，不再发一次注定
-    失败的请求）。纯 env 档案与管理侧连通性测试都不带——前者不查表，后者就是要真的
+    档案一定由配置行投影而来（``registry.load_profile``），因此受装配期判死约束
+    （``model_runtime.model_for`` 默认 ``check_verdict=True``）：该行建不成，取用时直接给
+    可读原因，不再发一次注定失败的请求。管理侧连通性测试显式关掉它——测试就是要真的
     试一次才知道通不通，被判死拦住反而没法排障。
     """
 
@@ -91,32 +91,11 @@ class ModelProfile:
     api_key: str = ""
     params: Mapping[str, Any] = field(default_factory=dict)
     timeout: float | None = None
-    from_config: bool = False
 
     @property
     def label(self) -> str:
         """指标与日志里的模型快照：优先模型标识，回落模型名。"""
         return self.key or self.model
-
-
-def purpose_slot(purpose: str) -> str:
-    """用途槽位（env）：填模型标识，配置表里没有同名行时当作模型名直传。
-
-    Args:
-        purpose: 模型用途标识，见 ``PURPOSES``。
-
-    Returns:
-        该用途的槽位值；槽位没配时回落通用 ``LLM_MODEL``。
-    """
-    if purpose == PURPOSE_KB_ANSWER:
-        return settings.LLM_MODEL_KB_ANSWER or settings.LLM_MODEL
-    if purpose == PURPOSE_GRADE_JUDGE:
-        return settings.LLM_MODEL_GRADE_JUDGE or settings.LLM_MODEL
-    if purpose == PURPOSE_PARSE_FAQ:
-        return settings.LLM_MODEL_PARSE_FAQ or settings.LLM_MODEL
-    if purpose == PURPOSE_PARSE_SUGGESTED:
-        return settings.LLM_MODEL_PARSE_SUGGEST or settings.LLM_MODEL
-    raise ValueError(f"未知的模型用途：{purpose}（可选：{', '.join(PURPOSES)}）")
 
 
 def purpose_timeout(purpose: str) -> float | None:
@@ -158,11 +137,17 @@ def scene_params(purpose: str) -> Mapping[str, Any]:
     return {}
 
 
-def env_params(purpose: str) -> Mapping[str, Any]:
-    """兜底参数（来自 env 的各用途配置项）：配置表没写的键才用它。
+def builtin_params(purpose: str) -> Mapping[str, Any]:
+    """用途内置默认（来自 settings 的用途配置项）：配置表没写的键才用它。
 
-    这是**逐键**兜底而不是整份替换：老部署普遍只改了配置表里的连接方式，没抄采样参数，
+    这是**逐键**兜底而不是整份替换：既有部署普遍只改了配置表里的连接方式，没抄采样参数，
     整份替换会让问答默默从 ``temperature=0.2`` 变成网关默认值。
+
+    Args:
+        purpose: 模型用途标识，见 ``PURPOSES``。
+
+    Returns:
+        该用途的内置生成参数；没有内置要求时是空映射。
     """
     if purpose == PURPOSE_KB_ANSWER:
         return {"temperature": settings.KB_ANSWER_TEMPERATURE, "max_tokens": settings.KB_ANSWER_MAX_TOKENS}
@@ -187,12 +172,19 @@ def filter_config(raw: Mapping[str, Any] | None, *, source: str = "") -> dict[st
 
 
 def merge_params(purpose: str, model_defaults: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """合并构造期参数：env 兜底 → 配置表默认 → 用途场景（单次调用的覆盖由调用方追加）。
+    """合并构造期参数：用途内置默认 → 配置表默认 → 用途场景（单次调用的覆盖由调用方追加）。
 
-    逐键覆盖：表里写了就盖掉 env 同名键，没写就沿用 env——这样既有部署只要不填
-    ``default_config_json`` 就不会因为接入配置表而改变生成效果。
+    逐键覆盖：表里写了就盖掉内置同名键，没写就沿用内置——这样既有部署只要不填
+    ``default_config_json`` 就不会改变生成效果。
+
+    Args:
+        purpose: 模型用途标识，决定内置默认与场景覆盖。
+        model_defaults: 配置行的 ``default_config_json``，白名单外的键丢弃并告警。
+
+    Returns:
+        合并后的构造期参数（调用方再追加单次覆盖）。
     """
-    merged = dict(env_params(purpose))
+    merged = dict(builtin_params(purpose))
     merged.update(filter_config(model_defaults))
     merged.update(scene_params(purpose))
     return merged
@@ -207,7 +199,6 @@ def build_profile(
     base_url: str = "",
     api_key: str = "",
     model_defaults: Mapping[str, Any] | None = None,
-    from_config: bool = False,
 ) -> ModelProfile:
     """由配置表行构造档案：用途只决定预算，模型侧全部来自行数据。
 
@@ -216,10 +207,9 @@ def build_profile(
         key: 配置表的模型标识（日志、指标、灰度按它归集）。
         model: 传给厂商的模型名；空则退回标识。
         provider: 厂商协议；空表示按 OpenAI 兼容处理。
-        base_url: 连接地址；空表示运行时按 env 回落。
-        api_key: 密钥；空表示运行时按 env 回落。
+        base_url: 连接地址；为空的行在装配体检时会被判死。
+        api_key: 密钥；为空时按「服务不校验密钥」下发占位值。
         model_defaults: 行里的 ``default_config_json``，白名单外的键丢弃并告警。
-        from_config: 是否由业务取用路径投影而来，语义见 :class:`ModelProfile`。
     """
     return ModelProfile(
         purpose=purpose,
@@ -229,25 +219,6 @@ def build_profile(
         base_url=base_url,
         api_key=api_key,
         params=merge_params(purpose, model_defaults),
-        timeout=purpose_timeout(purpose),
-        from_config=from_config,
-    )
-
-
-def profile_for(purpose: str, *, model: str | None = None) -> ModelProfile:
-    """纯 env 档案（不查表）：配置表关闭、不可用或未命中时走这里。
-
-    ``model`` 显式给了就优先（GSI 入参指定模型等场景）；温度与上限取 env 的各用途配置项。
-    """
-    key = model or purpose_slot(purpose)
-    params = dict(env_params(purpose))
-    params.update(scene_params(purpose))
-    return ModelProfile(
-        purpose=purpose,
-        key=key,
-        model=key,
-        provider="openai",
-        params=params,
         timeout=purpose_timeout(purpose),
     )
 
@@ -261,11 +232,9 @@ __all__ = [
     "PURPOSE_PARSE_SUGGESTED",
     "ModelProfile",
     "build_profile",
-    "env_params",
+    "builtin_params",
     "filter_config",
     "merge_params",
-    "profile_for",
-    "purpose_slot",
     "purpose_timeout",
     "scene_params",
 ]

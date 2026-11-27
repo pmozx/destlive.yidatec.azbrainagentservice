@@ -26,6 +26,7 @@ from app.modules.kb.chat_metric import MODE_STREAM, MODE_SYNC, KbChatTurnMetricM
 from app.modules.kb.chat_metric import meter as meter_module
 
 from tests.modules.kb.chat_support import (
+    ANSWER_MODEL,
     ASK_PATH,
     CONTENT,
     STREAM_PATH,
@@ -125,7 +126,7 @@ async def test_sync_turn_records_metric(monkeypatch: pytest.MonkeyPatch) -> None
         assert len(rows) == 1, "一轮问答只写一条指标"
         row = rows[0]
         assert row.mode == MODE_SYNC
-        assert row.model == "stub-model"
+        assert row.model == ANSWER_MODEL, "模型名取自配置表场景行（ADR-0009），不是桩对象"
         assert row.tenant_id == TENANT
         # 用户标识只存伪名：外部看到的是哈希，不是账号原值
         assert row.user_hash == user_pseudonym(USER_ID)

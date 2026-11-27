@@ -45,7 +45,7 @@ class _StubEmbeddings:
 
 
 def _client(stub: _StubEmbeddings, **kwargs) -> EmbeddingClient:
-    client = EmbeddingClient(base_url="http://127.0.0.1:9", provider="openai", **kwargs)
+    client = EmbeddingClient(base_url="http://127.0.0.1:9", provider="openai", model="bge-m3", **kwargs)
     client._model_client = stub  # 绕过真实客户端构造（不读 settings 的地址与密钥）
     return client
 
@@ -66,7 +66,7 @@ async def test_batches_run_concurrently_and_keep_order() -> None:
 
 
 async def test_concurrency_is_bounded_by_semaphore() -> None:
-    """并发数受 EMBEDDING_CONCURRENCY 约束：不因为分片多就无限打模型服务。"""
+    """并发数受配置行 ``concurrency`` 约束：不因为分片多就无限打模型服务。"""
     stub = _StubEmbeddings()
     client = _client(stub, batch_size=1, concurrency=2, max_retries=0)
 
@@ -164,7 +164,7 @@ def test_local_provider_is_normalized_to_openai() -> None:
     assert embedding_provider("llama.cpp") == "openai"
     assert embedding_provider("ollama") == "ollama"
     assert embedding_provider("cohere") == "cohere"
-    assert embedding_provider("") is None, "空值要交给客户端回落 EMBEDDING_PROTOCOL"
+    assert embedding_provider("") == "openai", "空值按 OpenAI 兼容处理：ADR-0009 后没有 env 协议可回落"
 
 
 async def test_openai_provider_initializes_via_init_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:

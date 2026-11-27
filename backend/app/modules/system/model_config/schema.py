@@ -25,15 +25,16 @@ ALLOWED_CONFIG_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     MODEL_TYPE_CHAT: ALLOWED_CONFIG_KEYS,
     # embedding：EmbeddingClient 的构造参数（分批与重试）；连接类仍走 base_url / api_key 列
     MODEL_TYPE_EMBEDDING: frozenset({"timeout", "batch_size", "concurrency", "max_retries"}),
-    # rerank：只消费 timeout——top_n 由检索链路按场景决定，不该被某个模型行改掉
-    MODEL_TYPE_RERANK: frozenset({"timeout"}),
+    # rerank：timeout 是传输超时，score_is_logit 决定原始分口径（llama.cpp 是 logit，Jina/Cohere 是
+    # 0–1 概率）——top_n 由检索链路按场景决定，不该被某个模型行改掉
+    MODEL_TYPE_RERANK: frozenset({"timeout", "score_is_logit"}),
 }
 
 #: 新建时的默认参数模板（按类型）：页面会预填同一份，服务端在这里兜底，避免库里出现空 ``{}``
 DEFAULT_CONFIG_BY_TYPE: dict[str, dict[str, Any]] = {
     MODEL_TYPE_CHAT: {"temperature": 0.2, "max_tokens": 1500, "timeout": 60, "max_retries": 2},
     MODEL_TYPE_EMBEDDING: {"timeout": 60, "batch_size": 16, "concurrency": 3, "max_retries": 2},
-    MODEL_TYPE_RERANK: {"timeout": 30},
+    MODEL_TYPE_RERANK: {"timeout": 30, "score_is_logit": True},
 }
 
 
@@ -65,8 +66,8 @@ class SystemModelConfigCreateSchema(BaseModel):
     model_config_key: str = Field(..., min_length=1, max_length=128, description="模型标识（全局唯一，业务配置引用它）")
     model_name: str = Field(default="", max_length=256, description="传给厂商的模型名；留空用模型标识")
     model_provider: str = Field(default="openai", max_length=32, description="供应商/协议（本地部署填 local 或 ollama）")
-    base_url: str = Field(default="", max_length=512, description="网关地址；留空沿用同类 env")
-    api_key: str = Field(default="", max_length=1024, description="模型密钥；留空沿用同类 env")
+    base_url: str = Field(default="", max_length=512, description="网关地址；嵌入/重排序的默认行留空则该服务不可用（503）")
+    api_key: str = Field(default="", max_length=1024, description="模型密钥；无鉴权的服务可留空")
     default_config_json: dict[str, Any] = Field(
         default_factory=dict, description="按类型的默认参数（白名单见 ALLOWED_CONFIG_KEYS_BY_TYPE）"
     )

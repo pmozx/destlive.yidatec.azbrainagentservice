@@ -13,9 +13,8 @@ import urllib.parse
 
 import httpx
 
+from app.config.setting import settings
 from app.core.clients.base import trust_env_for_url
-
-DOWNLOAD_TIMEOUT_SECONDS: float = 30.0
 
 # 键为 trust_env（是否读取系统代理环境变量），值为对应口径的进程级实例
 _clients: dict[bool, httpx.AsyncClient] = {}
@@ -30,12 +29,16 @@ class DownloadError(Exception):
 
 
 def get_download_client(url: str) -> httpx.AsyncClient:
-    """取该地址对应代理口径的进程级下载客户端（首次调用时创建）。"""
+    """取该地址对应代理口径的进程级下载客户端（首次调用时创建）。
+
+    Args:
+        url: 目标地址；只用于判定代理口径（内网/回环直连，公网读 ``HTTP_PROXY``），不参与建连。
+    """
     trust_env = trust_env_for_url(url)
     client = _clients.get(trust_env)
     if client is None:
         client = httpx.AsyncClient(
-            timeout=DOWNLOAD_TIMEOUT_SECONDS,
+            timeout=settings.DOWNLOAD_TIMEOUT_SECONDS,
             follow_redirects=True,
             trust_env=trust_env,
         )
@@ -46,8 +49,16 @@ def get_download_client(url: str) -> httpx.AsyncClient:
 async def download_bytes(url: str, *, max_bytes: int, timeout: float | None = None) -> bytes:
     """流式下载 ``url`` 并在超过 ``max_bytes`` 时立刻中断。
 
-    不先读完整文件再判断：超大文件在校验期就该失败（否则 10MB 上限形同虚设），
+    不先读完整文件再判断：超大文件在校验期就该失败（否则单文件上限形同虚设），
     且调用方只会在 202 之后看到一个永远 queued 的任务。
+
+    ``timeout`` 为空时每次调用都取当前配置的 ``DOWNLOAD_TIMEOUT_SECONDS``（而不是客户端
+    建池时的快照）：改配置后无需重建进程级客户端。
+
+    Args:
+        url: 待下载的 http/https 地址；地址非法直接失败，不建连。
+        max_bytes: 字节上限，声明值与实拉字节任一超限都按 ``too_large`` 失败。
+        timeout: 读超时（秒）；为空时取当前配置的 ``DOWNLOAD_TIMEOUT_SECONDS``。
 
     异常:
     - DownloadError: 地址非法 / 状态码非 200 / 网络失败（``too_large=False``）；
@@ -60,7 +71,9 @@ async def download_bytes(url: str, *, max_bytes: int, timeout: float | None = No
     client = get_download_client(url)
     buffer = bytearray()
     try:
-        async with client.stream("GET", url, timeout=timeout) as response:
+        async with client.stream(
+            "GET", url, timeout=settings.DOWNLOAD_TIMEOUT_SECONDS if timeout is None else timeout
+        ) as response:
             if response.status_code != httpx.codes.OK:
                 raise DownloadError(f"file_url 读取失败（HTTP {response.status_code}），请确认地址有效。")
             declared = response.headers.get("content-length", "")
@@ -90,4 +103,4 @@ async def close_download_clients() -> int:
     return closed
 
 
-__all__ = ["DOWNLOAD_TIMEOUT_SECONDS", "DownloadError", "download_bytes", "get_download_client"]
+__all__ = ["DownloadError", "download_bytes", "get_download_client"]

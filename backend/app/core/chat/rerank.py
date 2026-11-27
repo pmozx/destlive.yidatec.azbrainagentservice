@@ -63,16 +63,20 @@ def to_candidates(hits: list[HitT]) -> list[Candidate[HitT]]:
     return [Candidate(hit=hit, vector_score=hit.score) for hit in hits]
 
 
-def normalize_rerank_score(raw: float) -> float:
+def normalize_rerank_score(raw: float, *, score_is_logit: bool = True) -> float:
     """精排原始分 → 0–1 相关度（上游只看这个数，不感知服务端口径）。
 
     llama.cpp ``/v1/rerank`` 返回 logit：实测中文 query × 英文正文可以是负数
     （-0.44 / -2.62 / -3.81），而同一批切片带上中文文档标题后是 3.64 / 3.15 / 1.56。
     直接锤到 [0,1] 会把正的 logit 压成清一色 1.0；直接用 logit 做阈值又会把整批命中
     丢掉，两头的后果都是错的，所以统一 sigmoid（单调，排序不变）。
-    ``RERANK_SCORE_IS_LOGIT=false``（服务已返回概率）时按原值使用。
+    ``score_is_logit=False``（服务已返回概率）时按原值使用。
+
+    Args:
+        raw: 服务端返回的原始分。
+        score_is_logit: 原始分是否为 logit；取自重排序配置行的 ``score_is_logit``。
     """
-    if not settings.RERANK_SCORE_IS_LOGIT:
+    if not score_is_logit:
         return round(min(1.0, max(0.0, raw)), 4)
     bounded = max(-60.0, min(60.0, raw))  # 防 exp 溢出；±60 已足够表达「几乎全信 / 几乎不信」
     return round(1.0 / (1.0 + math.exp(-bounded)), 4)
@@ -87,15 +91,20 @@ async def rerank_candidates(
 ) -> tuple[list[Candidate[HitT]], bool]:
     """调用精排服务重排（失败降级为召回序，不阻断问答/检索）。
 
-    ``timeout`` 缺省沿用 ``RERANK_TIMEOUT``；在线检索链路建议传更短的尾段预算，
-    宁可快速降级，也不让调用方在超时上白等。
+    ``timeout`` 缺省用重排序配置行或客户端内置的超时；在线检索链路建议传更短的尾段预算，
+    宁可快速降级，也不让调用方在超时上白等。配置表缺默认重排序行时客户端工厂抛 503，
+    同样按降级处理。
 
-    返回 ``(重排结果, 是否实际使用了精排)``：第二个值决定置信闸门用哪套阈值。
+    Args:
+        query: 用户查询原文。
+        candidates: 召回候选（按召回序）。
+        top_n: 精排后最多保留的条数。
+        timeout: 本次调用的超时秒数；``None`` 沿用客户端超时。
+
+    Returns:
+        tuple[list[Candidate[HitT]], bool]: ``(重排结果, 是否实际使用了精排)``：第二个值决定置信闸门用哪套阈值。
     """
     if not candidates:
-        return candidates[:top_n], False
-    client = get_rerank_client()
-    if not client.base_url:
         return candidates[:top_n], False
 
     documents = [
@@ -103,8 +112,10 @@ async def rerank_candidates(
         for item in candidates
     ]
     try:
+        client = get_rerank_client()
         hits = await client.rerank(query, documents, top_n=min(top_n, len(documents)), timeout=timeout)
-    except Exception as exc:  # noqa: BLE001 精排是可选增强：任何失败都降级为召回序
+        score_is_logit = client.score_is_logit
+    except Exception as exc:  # noqa: BLE001 精排是可选增强：任何失败（含未配置）都降级为召回序
         logger.warning(f"精排调用失败，降级为召回排序：{exc}")
         return candidates[:top_n], False
     if not hits:
@@ -119,7 +130,7 @@ async def rerank_candidates(
             Candidate(
                 hit=candidate.hit,
                 vector_score=candidate.vector_score,
-                rerank_score=normalize_rerank_score(item.score),
+                rerank_score=normalize_rerank_score(item.score, score_is_logit=score_is_logit),
             )
         )
     return reranked[:top_n], True

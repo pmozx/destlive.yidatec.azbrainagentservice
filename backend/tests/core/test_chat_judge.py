@@ -22,7 +22,7 @@ from app.core.agents import (
     SCENE_GRADE_JUDGE,
     SceneAssets,
     SceneUnavailableError,
-    profile_for,
+    build_profile,
 )
 from app.core.chat import judge as judge_module
 from app.core.chat.judge import SufficiencyVerdict, judge_sufficiency
@@ -79,7 +79,7 @@ class _FakeRuntime:
             purpose=PURPOSE_GRADE_JUDGE,
             graph=False,
             template=RenderedPrompt(name="kb_grade_judge", version=3, text=BONE),
-            profile=profile_for(PURPOSE_GRADE_JUDGE),
+            profile=build_profile(PURPOSE_GRADE_JUDGE, key="default", model="default"),
             model_key="default",
         )
 

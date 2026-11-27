@@ -42,7 +42,7 @@ from app.config.setting import settings
 from app.core.agents import ModelProfile
 from app.core.agents.assembly import compose_system_prompt
 from app.core.clients import get_llm_client
-from app.core.clients.download import DOWNLOAD_TIMEOUT_SECONDS, DownloadError, download_bytes
+from app.core.clients.download import DownloadError, download_bytes
 from app.core.clients.llm import empty_answer, model_failure
 from app.core.document import DocumentPreprocessor
 from app.core.exceptions import CustomException
@@ -90,7 +90,7 @@ class ParseFileTooLargeError(Exception):
 
 
 def max_file_bytes() -> int:
-    """当前生效的单文件上限：取配置 ``PARSE_MAX_FILE_BYTES``（默认 10MB），运行时读取。"""
+    """当前生效的单文件上限：取配置 ``PARSE_MAX_FILE_BYTES``（默认 150MB），运行时读取。"""
     return settings.PARSE_MAX_FILE_BYTES
 
 
@@ -107,10 +107,15 @@ def validate_file_request(file_name: str, file_size: int | None) -> None:
 
 
 async def fetch_file(url: str, *, max_bytes: int | None = None) -> bytes:
-    """流式拉取 ``file_url`` 并在超限时立刻中断（下载实现与单例在 ``core.clients.download``）。"""
+    """流式拉取 ``file_url`` 并在超限时立刻中断（下载实现与单例在 ``core.clients.download``）。
+
+    Args:
+        url: 待拉取的 http/https 地址。
+        max_bytes: 本次调用的字节上限；省略时取当前配置的单文件上限。
+    """
     limit = max_bytes if max_bytes is not None else max_file_bytes()
     try:
-        return await download_bytes(url, max_bytes=limit, timeout=DOWNLOAD_TIMEOUT_SECONDS)
+        return await download_bytes(url, max_bytes=limit)
     except DownloadError as exc:
         if exc.too_large:
             raise ParseFileTooLargeError(str(exc)) from exc

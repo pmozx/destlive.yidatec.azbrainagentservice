@@ -112,33 +112,15 @@ class Settings(BaseSettings):
     VECTOR_DIM: int = Field(default=1024, description="向量维度，须与 embedding 模型输出一致（bge-m3 为 1024）")
 
     # ==================== 模型服务集成配置（LLM / Embedding / Rerank，两个集成域共用） ====================
-    # 三类推理服务都按“OpenAI 兼容 / 私有化部署”统一收口；地址留空 = 尚未接入，调用时抛可读 503，
-    # 不做静默降级（避免“看起来跑通、实际未向量化”）。
-    LLM_BASE_URL: str = Field(default="", description="聊天模型地址（OpenAI 兼容，如 https://api.deepseek.com/v1、自建 vLLM/Azure 网关）")
-    LLM_API_KEY: str = Field(default="", description="聊天模型密钥（私有化部署可留空）")
-    LLM_MODEL: str = Field(default="", description="聊天模型名称（各用途槽位的兜底值）")
-    LLM_TIMEOUT: float = Field(default=60.0, description="聊天请求超时（秒）")
-    LLM_MAX_RETRIES: int = Field(default=2, description="聊天请求重试次数（仅超时/429/5xx 重试）")
-    # ---- 按用途钉选的模型槽位（规范 14.1.2）：留空即沿用 LLM_MODEL ----
-    # 槽位填「模型标识」（配置表 sbp_ai_system_model_config.model_config_key，仅对话类型 chat 的行参与解析）；
-    # 表里没有同名行时按模型名直传（兼容旧配置）。
-    # 同一份 LLM_MODEL 服务三种用途时，成本与效果无法按用途归集，灰度也改不动其中一处。
-    LLM_MODEL_KB_ANSWER: str = Field(default="", description="问答生成模型标识（留空沿用 LLM_MODEL）")
-    LLM_MODEL_GRADE_JUDGE: str = Field(default="", description="证据二判模型标识（留空沿用 LLM_MODEL；可换更便宜的快模型）")
-    LLM_MODEL_PARSE_FAQ: str = Field(default="", description="FAQ 提取模型标识（留空沿用 LLM_MODEL；可换长上下文模型）")
-    LLM_MODEL_PARSE_SUGGEST: str = Field(
-        default="", description="建议元数据模型标识（留空沿用 LLM_MODEL；可换更便宜的快模型）"
-    )
+    # 三类推理服务的地址 / 密钥 / 模型名 / 调优参数**只在配置表** ``sbp_ai_system_model_config`` 里维护
+    # （页面可改、启动种子补齐），环境变量不再承载任何模型配置（ADR-0009）：
+    # - 对话模型按场景行 ``sbp_ai_system_agent_config.model_config_key`` 引用；
+    # - 嵌入 / 重排序各取该类型 ``is_default`` 的那一行；
+    # - 缺行或行不可构造时调用返回可读 503，不静默降级。
 
-    # ---- 模型配置表（sbp_ai_system_model_config，规范 L27）----
-    # 表里有连接方式（base_url / api_key）与默认参数；关掉开关即纯 env，改配置不需要回滚代码。
-    # 嵌入 / 重排序服务同表配置（model_type=embedding / rerank），客户端工厂读「该类型 is_default 行」，
-    # 无行即回落 EMBEDDING_* / RERANK_* 的 env；写配置后由 reset_model_clients() 重建单例。
-    LLM_CONFIG_ENABLE: bool = Field(
-        default=True, description="是否从模型配置表读取连接方式与默认参数；关闭则只看 env"
-    )
+    # ---- 模型配置表（sbp_ai_system_model_config）----
     LLM_CONFIG_CACHE_TTL: float = Field(
-        default=60.0, description="配置表进程内快照的刷新间隔（秒）；0 表示每次取档案都重新查表"
+        default=60.0, description="模型配置表进程内快照的刷新间隔（秒）；0 表示每次取档案都重新查表"
     )
 
     # ---- AI 链路追踪（LangSmith）：只做观测，不改编排与 SSE 帧序（规范 4.7 L24/L25）----
@@ -152,33 +134,6 @@ class Settings(BaseSettings):
     AI_TRACE_MASK_CONTENT: bool = Field(
         default=True,
         description="是否隐藏上送内容（问题/检索切片/回答/提示词）；true 只留 run 树、耗时、token 与数值口径",
-    )
-
-    EMBEDDING_PROTOCOL: str = Field(
-        default="openai",
-        description=(
-            "向量化协议，即 langchain init_embeddings 的 provider：openai（/v1/embeddings）或 ollama（/api/embed）；"
-            "配置表的 model_provider 写法（vllm / tei / llama.cpp 等）由 embedding_provider() 归一后再传入"
-        ),
-    )
-    EMBEDDING_BASE_URL: str = Field(default="", description="向量化服务地址；ollama 填到端口（如 http://service-brain-ollama:11434）")
-    EMBEDDING_API_KEY: str = Field(default="", description="向量化服务密钥（ollama 私有化无需）")
-    EMBEDDING_MODEL: str = Field(default="bge-m3", description="向量化模型名称，输出维度须与 VECTOR_DIM 一致")
-    EMBEDDING_BATCH_SIZE: int = Field(default=16, description="单次向量化条数（过大易触发服务端 413/超时）")
-    EMBEDDING_TIMEOUT: float = Field(default=60.0, description="向量化请求超时（秒）")
-    EMBEDDING_CONCURRENCY: int = Field(default=3, description="向量化分批并发数（同一批文档的分片并行提交，过大易打爆模型服务）")
-    EMBEDDING_MAX_RETRIES: int = Field(default=2, description="向量化单批失败重试次数（指数退避，4xx 也会重试，代价可控）")
-
-    # 重排序仍走自研 HTTP 客户端（BaseHttpClient + RERANK_PATH），不引入 LangChain 集成包：
-    # 本地 llama.cpp 的 /v1/rerank 与 Cohere SDK 固定的 /v2/rerank 不同，换包会直接 404。
-    RERANK_BASE_URL: str = Field(default="", description="重排序服务地址（llama.cpp --rerank，如 http://service-brain-rerank:8001）")
-    RERANK_PATH: str = Field(default="/v1/rerank", description="重排序接口路径")
-    RERANK_API_KEY: str = Field(default="", description="重排序服务密钥（私有化可留空）")
-    RERANK_MODEL: str = Field(default="bge-reranker-v2-m3", description="重排序模型名称（服务端单模型时可留空）")
-    RERANK_TIMEOUT: float = Field(default=30.0, description="重排序请求超时（秒）")
-    RERANK_SCORE_IS_LOGIT: bool = Field(
-        default=True,
-        description="重排序服务返回的是否为 logit（llama.cpp 默认返回 logit，可正可负）；Jina/Cohere 同构服务返回 0–1 概率，此时置 false",
     )
 
     # ==================== 检索配置（#07 关键词 + 自然语言） ====================
@@ -240,8 +195,19 @@ class Settings(BaseSettings):
         ),
     )
     PARSE_MAX_FILE_BYTES: int = Field(
-        default=10 * 1024 * 1024,
-        description="单文件解析上限（字节，默认 10MB）：声明大小与实拉字节都要校验，超限按 413 拒绝",
+        default=150 * 1024 * 1024,
+        description="单文件解析上限（字节，默认 150MB）：声明大小与实拉字节都要校验，超限按 413 拒绝",
+    )
+    PARSE_MAX_INFLIGHT_SUBMITS: int = Field(
+        default=2,
+        description=(
+            "同时受理（校验 + 拉原件 + 建任务行）的上限：满额立刻 429 + Retry-After，不排队——"
+            "受理段含一次外部下载，排队只会把积压藏进连接池，调用方等不到可重试信号"
+        ),
+    )
+    DOWNLOAD_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        description="拉取 file_url 的读超时（秒）：大文件走慢链路时调大，超时按地址不可读回 400",
     )
 
     # ---- 解析页图预览（#02 result.pages，T2.4）----
@@ -297,7 +263,7 @@ class Settings(BaseSettings):
     )
 
     # ==================== AI 问答检索生成策略（kb 域：/v1 检索 + 问答、/kb/chat 管理端） ====================
-    # 检索与生成的「策略」参数收口在这里，换模型无需改代码（模型地址见 LLM_* / EMBEDDING_* / RERANK_*）。
+    # 检索与生成的「策略」参数收口在这里，换模型无需改代码（模型连接与调优参数见配置表，ADR-0009）。
     # KB_LLM_TIMEOUT / KB_LLM_FIRST_TOKEN_TIMEOUT / KB_CHAT_STREAM_* 由 /kb/chat/ask/stream 消费；
     # KB_RETRIEVE_TOP_K / KB_FOLLOWUP_COUNT 仍为零引用（检索层用自己的窗口），保留为口径基线。
     KB_RETRIEVE_TOP_K: int = Field(default=20, description="向量召回候选条数（精排前的粗排窗口）")

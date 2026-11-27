@@ -21,7 +21,7 @@ from fastapi import status
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
 from app.config.setting import settings
-from app.core.agents import PURPOSE_KB_ANSWER, profile_for
+from app.core.agents import PURPOSE_KB_ANSWER, build_profile
 from app.core.exceptions import CustomException
 from app.modules.kb.chat import generation as generation_module
 from app.modules.kb.chat import service as chat_service
@@ -65,7 +65,7 @@ def _request(*, session_id: str = "s-1", max_tokens: int | None = 512) -> Genera
         language="zh-CN",
         evidences=(_evidence(),),
         history=(("user", "上一轮问题"), ("assistant", "上一轮回答")),
-        profile=profile_for(PURPOSE_KB_ANSWER, model="stub-model"),
+        profile=build_profile(PURPOSE_KB_ANSWER, key="stub-model", model="stub-model"),
         max_tokens=max_tokens,
     )
 
@@ -278,7 +278,7 @@ async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch
         history=(),
         max_tokens=None,
         meter=_meter(),
-        profile=profile_for(PURPOSE_KB_ANSWER, model="stub-model"),
+        profile=build_profile(PURPOSE_KB_ANSWER, key="stub-model", model="stub-model"),
     )
     assert answer == "按 [1] 办理。"
 
@@ -297,7 +297,7 @@ async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch
             is_disconnected=None,
             parts=parts,
             meter=_meter(),
-            profile=profile_for(PURPOSE_KB_ANSWER, model="stub-model"),
+            profile=build_profile(PURPOSE_KB_ANSWER, key="stub-model", model="stub-model"),
         )
     ]
     assert [frame["data"]["text"] for frame in frames] == ["按 [1] ", "办理。"]

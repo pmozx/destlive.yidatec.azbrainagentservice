@@ -96,7 +96,7 @@
 | #3 查询文档解析结果 | GET `/v1/parse/jobs/{job_id}` | [02_parse_jobs_doc.json](requests/02_parse_jobs_doc.json) | [02_parse_jobs_doc.json](responses/02_parse_jobs_doc.json) |
 | #4 查询 FAQ 解析结果 | GET `/v1/parse/jobs/{job_id}` | [02_parse_jobs_faq.json](requests/02_parse_jobs_faq.json) | [02_parse_jobs_faq.json](responses/02_parse_jobs_faq.json) |
 | #5 文件类型不支持 | POST `/v1/parse/jobs` | [01_parse_jobs_doc_unsupported_type.json](requests/01_parse_jobs_doc_unsupported_type.json) | [01_parse_jobs_doc_unsupported_type.json](responses/01_parse_jobs_doc_unsupported_type.json) |
-| #6 文件超过 10MB | POST `/v1/parse/jobs` | [01_parse_jobs_doc_too_large.json](requests/01_parse_jobs_doc_too_large.json) | [01_parse_jobs_doc_too_large.json](responses/01_parse_jobs_doc_too_large.json) |
+| #6 文件超过 150MB | POST `/v1/parse/jobs` | [01_parse_jobs_doc_too_large.json](requests/01_parse_jobs_doc_too_large.json) | [01_parse_jobs_doc_too_large.json](responses/01_parse_jobs_doc_too_large.json) |
 | #7 FAQ 缺失 prompt_text | POST `/v1/parse/jobs` | [01_parse_jobs_faq_missing_prompt.json](requests/01_parse_jobs_faq_missing_prompt.json) | [01_parse_jobs_faq_missing_prompt.json](responses/01_parse_jobs_faq_missing_prompt.json) |
 | #8 任务不存在 | GET `/v1/parse/jobs/{job_id}` | [02_parse_jobs_not_found.json](requests/02_parse_jobs_not_found.json)（仅 `job_id`） | [02_parse_jobs_not_found.json](responses/02_parse_jobs_not_found.json) |
 | #9 幂等重试 | POST `/v1/parse/jobs` | 复用 [01_parse_jobs_doc.json](requests/01_parse_jobs_doc.json) | 同一份 [01_parse_jobs_doc.json](responses/01_parse_jobs_doc.json)，重试回执记在 `idempotent_retry` |

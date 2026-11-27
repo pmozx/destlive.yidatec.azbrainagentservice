@@ -127,8 +127,8 @@ save("01_parse_jobs_doc_unsupported_type.json", {
 })
 
 
-# ==================== 用例 #6：文件超过 10MB ====================
-section("用例 #6：文件超过 10MB (#01 POST /v1/parse/jobs)")
+# ==================== 用例 #6：文件超过 150MB ====================
+section("用例 #6：文件超过 150MB (#01 POST /v1/parse/jobs)")
 
 payload, r6 = submit("01_parse_jobs_doc_too_large.json")
 save("01_parse_jobs_doc_too_large.json", {

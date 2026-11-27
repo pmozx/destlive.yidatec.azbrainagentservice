@@ -127,8 +127,10 @@ class _FakeLLM:
         self.error = error
         self.calls: list[Any] = []
 
-    def chat_model(self, profile: Any, *, overrides: Any = None) -> "_FakeChatModel":
-        self.calls.append(SimpleNamespace(profile=profile, overrides=overrides))
+    def chat_model(
+        self, profile: Any, *, overrides: Any = None, check_verdict: bool = True
+    ) -> "_FakeChatModel":
+        self.calls.append(SimpleNamespace(profile=profile, overrides=overrides, check_verdict=check_verdict))
         return _FakeChatModel(reply=self.reply, error=self.error)
 
 
@@ -318,7 +320,7 @@ async def test_update_rejects_default_on_disabled_model(fake_crud: _FakeCRUD) ->
 
 
 async def test_delete_rejects_default_row(fake_crud: _FakeCRUD) -> None:
-    """默认模型删掉之后槽位全空就只剩 env 兜底，必须先把默认切走。"""
+    """默认模型删掉之后就没有可用的嵌入 / 重排序行，必须先把默认切走（ADR-0009：没有 env 兜底）。"""
     fake_crud.rows[1] = _model(is_default=True)
 
     with pytest.raises(CustomException) as excinfo:
@@ -369,6 +371,7 @@ async def test_connection_success_reports_latency_and_reply(fake_crud: _FakeCRUD
     call = llm.calls[0]
     assert call.overrides == {"temperature": 0.0, "max_tokens": 32}
     assert call.profile.key == "kb-answer"
+    assert call.check_verdict is False, "连通性测试就是要真的试一次，不能被装配期判死拦住"
 
 
 async def test_connection_failure_is_reported_not_raised(fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -447,7 +450,7 @@ async def test_update_switching_type_clears_default_in_new_type(fake_crud: _Fake
 
 
 async def test_update_rejects_config_key_not_allowed_for_type(fake_crud: _FakeCRUD) -> None:
-    """更新不传类型时用库里的类型校验：重排序只认 timeout。"""
+    """更新不传类型时用库里的类型校验：重排序只认 timeout / score_is_logit。"""
     fake_crud.rows[1] = _model(model_type="rerank", model_config_key="bge-reranker")
 
     with pytest.raises(CustomException) as excinfo:
@@ -482,7 +485,7 @@ async def test_embedding_probe_reports_vector_dim(fake_crud: _FakeCRUD, monkeypa
     client = _FakeEmbeddingClient.last
     assert client.base_url == "http://embed.local/v1"
     assert client.kwargs["provider"] == "openai", "非 ollama 一律走 OpenAI 兼容（含本地 vLLM / TEI）"
-    assert client.kwargs["api_key"] is None, "密钥留空时不能把空串传给客户端"
+    assert client.kwargs["api_key"] == "", "密钥留空时原样传空串：客户端会按「服务不校验密钥」下发占位值"
     assert (client.kwargs["batch_size"], client.kwargs["max_retries"]) == (1, 0), "测试只算一条，不重试"
     assert client.kwargs["timeout"] == 30.0
     assert client.closed is True, "探测用的临时客户端必须关掉"
@@ -561,3 +564,21 @@ async def test_rerank_probe_reports_top_score(fake_crud: _FakeCRUD, monkeypatch:
     assert result.ok is True
     assert result.reply == "返回 1 条结果，top1 相关度 0.8750"
     assert _FakeRerankClient.last.kwargs["timeout"] == 30.0
+    assert _FakeRerankClient.last.kwargs["score_is_logit"] is True, "行里没写时按 logit 口径（项目默认）"
+
+
+async def test_rerank_probe_passes_configured_score_scale(fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch) -> None:
+    """行里声明概率口径时要真的传给客户端：否则 0.9 会被当 logit 再套一次 sigmoid。"""
+    fake_crud.rows[1] = _model(
+        model_type="rerank",
+        model_config_key="bge-reranker",
+        model_name="BAAI/bge-reranker-v2-m3",
+        base_url="http://rerank.local/v1",
+        default_config_json={"score_is_logit": False},
+    )
+    monkeypatch.setattr(service_module, "RerankClient", _FakeRerankClient)
+
+    result = await SystemModelConfigService(db=object()).test_connection(id=1)
+
+    assert result.ok is True
+    assert _FakeRerankClient.last.kwargs["score_is_logit"] is False

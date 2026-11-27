@@ -13,7 +13,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app.config.setting import settings
-from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, profile_for
+from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_profile
 from app.core.rag import embedding_text, split_text
 from app.core.rag.page_render import render_pdf_pages
 from app.core.security_signature import build_signed_headers
@@ -163,7 +163,7 @@ async def test_parse_job_rejects_invalid_requests() -> None:
 
 
 async def test_fetch_file_stops_at_limit() -> None:
-    """实际拉取超过上限立刻中断（不能等整个文件读完再判断，否则 10MB 限制形同虚设）。"""
+    """实际拉取超过上限立刻中断（不能等整个文件读完再判断，否则单文件上限形同虚设）。"""
     with FileServer() as server:
         with pytest.raises(ParseFileTooLargeError):
             await fetch_file(server.url, max_bytes=64)
@@ -453,7 +453,7 @@ def _stub_scenes(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
             purpose=SCENES[key].purpose,
             graph=SCENES[key].graph,
             template=RenderedPrompt(name=f"{key}_bone", version=1, text=f"{key} 骨架"),
-            profile=profile_for(SCENES[key].purpose),
+            profile=build_profile(SCENES[key].purpose, key="default", model="default"),
             model_key="default",
         )
         for key in keys
@@ -513,7 +513,7 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
             "文档正文",
             prompt_text="从文档中提取 FAQ。",
             bone="FAQ 提取骨架",
-            profile=profile_for(PURPOSE_PARSE_FAQ),
+            profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
             language="zh-CN",
             page_map=[],
         )
@@ -521,8 +521,12 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
 
 
 @requires_db
-async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch) -> None:
-    """FAQ 分支：业务约束 + 骨架一起进 system，question 落 heading、answer 落 content。"""
+@pytest.mark.parametrize("model_key", ["default", "gpt-4o-legacy"])
+async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch, model_key: str) -> None:
+    """FAQ 分支：业务约束 + 骨架一起进 system，question 落 heading、answer 落 content。
+
+    ``model_key`` 已废弃（ADR-0009）：非 default 取值只留 info 日志，不查模型表、不改选型。
+    """
     seen: list[str] = []
     _stub_scenes(monkeypatch, "parse-faq", "parse-suggest")
     _stub_chat_model(
@@ -541,7 +545,7 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch) -> None:
                 server.url,
                 resource_type="faq",
                 prompt_text=prompt_text,
-                model_key="default",
+                model_key=model_key,
             )
             created = await call(
                 "POST", "/v1/parse/jobs", body=body, headers=_signed_headers("POST", "/v1/parse/jobs", body=body)

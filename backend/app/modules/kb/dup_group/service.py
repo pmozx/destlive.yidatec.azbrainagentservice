@@ -16,6 +16,7 @@ from uuid import uuid4
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.agents import ignore_model_key
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
 from app.core.logger import logger
@@ -239,6 +240,13 @@ class KbDupGroupService:
 
         ``result_id`` 指向 30 分钟快照，过期会得到 409（重新发起检测即可）——不回旧快照，
         否则预览的依据与当前内容可能已经不一致。
+
+        Args:
+            group_id: 重复分组主键。
+            data: 人工处置输入；``model_key`` 已废弃，仅原样落预览数据。
+
+        Returns:
+            预览摘要；``conflicts`` 保持领域层给出的顺序。
         """
         row = await self.crud.get_or_404(id=group_id, msg="重复分组不存在", out_schema=None)
         if not row.scope:
@@ -255,6 +263,8 @@ class KbDupGroupService:
         if not keep_hit_id:
             raise CustomException(msg="请指定保留项 keep_hit_id（该分组没有建议主项）")
 
+        # model_key 已废弃：保留字段，取值不参与生成（模型由 AI 侧配置表维护）
+        ignore_model_key(data.model_key, surface="管理端合并预览")
         query = MergePreviewData(
             request_id=f"admin-preview-{uuid4().hex[:12]}",
             tenant_id=row.tenant_id or "",

@@ -73,10 +73,12 @@ class BaseHttpClient:
     # ── 内部辅助 ──────────────────────────────────────────────────────
 
     def _require_base_url(self) -> None:
-        """地址未配置时快速失败：报错信息要能直接告诉运维该填哪个环境变量。"""
+        """地址未配置时快速失败：报错信息要能直接告诉运维该改哪一行配置。"""
         if not self.base_url:
             raise CustomException(
-                msg=f"{self.service_name} 地址未配置，请先在 backend/env/.env.<env> 填写对应 BASE_URL",
+                msg=(
+                    f"{self.service_name} 地址未配置：配置表 sbp_ai_system_model_config 对应行的 base_url 为空"
+                ),
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 

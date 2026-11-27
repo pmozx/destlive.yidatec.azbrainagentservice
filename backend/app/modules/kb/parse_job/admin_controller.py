@@ -161,7 +161,7 @@ async def upload_parse_job_controller(
     chunk: Annotated[bool, Form(description="是否生成切片（FAQ 按问答提取，忽略此项）")] = True,
     language: Annotated[str, Form(max_length=16, description="FAQ 提取语言")] = "zh-CN",
     prompt_text: Annotated[str | None, Form(max_length=4000, description="FAQ 提取提示词")] = None,
-    model_key: Annotated[str | None, Form(max_length=64, description="模型键")] = None,
+    model_key: Annotated[str | None, Form(max_length=64, description="已废弃：模型统一由配置表决定")] = None,
 ) -> JSONResponse:
     """同步校验与落原件、建任务，解析在响应后执行；失败属于任务结果（列表看 ``error_code``）。"""
     out, request = await KbParseJobAdminService(db).submit_upload(

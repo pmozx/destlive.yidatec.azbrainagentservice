@@ -76,12 +76,12 @@
         </el-table-column>
         <el-table-column prop="model_provider" label="供应商" width="110" show-overflow-tooltip />
         <el-table-column label="网关地址" min-width="200" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.base_url || '沿用环境变量' }}</template>
+          <template #default="{ row }">{{ row.base_url || '未配置（不可用）' }}</template>
         </el-table-column>
         <el-table-column label="密钥" width="150">
           <template #default="{ row }">
             <span v-if="row.has_api_key" class="model-mask">{{ row.api_key_masked }}</span>
-            <span v-else class="model-muted">沿用环境变量</span>
+            <span v-else class="model-muted">无鉴权</span>
           </template>
         </el-table-column>
         <el-table-column label="默认参数" width="110">
@@ -184,7 +184,7 @@
         </el-form-item>
         <el-form-item label="网关地址">
           <el-input v-model="form.base_url" :placeholder="baseUrlPlaceholder" maxlength="512" />
-          <p class="model-form__tip">留空沿用同类环境变量；本地部署填内网地址即可（不读系统代理，直连局域网）</p>
+          <p class="model-form__tip">必填：模型连接只看本行，不再回落到环境变量；本地部署填内网地址即可（不读系统代理，直连局域网）</p>
         </el-form-item>
         <el-form-item label="密钥">
           <el-input
@@ -324,14 +324,14 @@ const MODEL_TYPE_TAGS = { chat: 'primary', embedding: 'success', rerank: 'warnin
 const DEFAULT_CONFIG_BY_TYPE = {
   chat: { temperature: 0.2, max_tokens: 1500, timeout: 60, max_retries: 2 },
   embedding: { timeout: 60, batch_size: 16, concurrency: 3, max_retries: 2 },
-  rerank: { timeout: 30 },
+  rerank: { timeout: 30, score_is_logit: true },
 }
 
 /** 各类型可填的键：这里只做提示，真正的白名单在服务端按类型校验 */
 const CONFIG_KEYS_BY_TYPE = {
   chat: 'temperature / max_tokens / top_p / timeout / max_retries / extra_body 等',
   embedding: 'timeout / batch_size / concurrency / max_retries',
-  rerank: 'timeout',
+  rerank: 'timeout / score_is_logit',
 }
 
 /** 供应商候选：只是输入提示，实际值原样透传（本地部署填 local / ollama / vllm 均可） */
@@ -451,14 +451,12 @@ const configTip = computed(
     } ${CONFIG_KEYS_BY_TYPE[form.model_type] || ''}；连接类参数（base_url / api_key / model / model_provider）请用上面的字段。`,
 )
 
-const API_KEY_ENV = { chat: 'LLM_API_KEY', embedding: 'EMBEDDING_API_KEY', rerank: 'RERANK_API_KEY' }
-
 const formTitle = computed(() =>
   editingId.value ? `编辑模型 · ${form.model_config_name || form.model_config_key}` : '新增模型',
 )
 const apiKeyPlaceholder = computed(() => {
   if (editingId.value) return '留空表示不修改；要换密钥时粘贴新值'
-  return `留空则沿用环境变量 ${API_KEY_ENV[form.model_type] || 'LLM_API_KEY'}；本地部署通常不需要密钥`
+  return '无鉴权的私有化服务可留空；有鉴权的网关填在这里（不再回落到环境变量）'
 })
 
 /** JSON 校验：既要能解析，也要是对象——数组或标量写进去，后端读取时会被整块丢弃 */

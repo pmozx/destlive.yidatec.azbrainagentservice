@@ -15,13 +15,11 @@ from ...base.errors import NOT_FOUND, ContractApiError
 from ...base.idempotency import SCOPE_JOB, Reservation
 from .schema import ParseJobReceipt, ParseJobRequest, ParseJobStatus
 from .service import (
+    accept_parse_job,
     accepted_response,
-    create_parse_job_record,
-    fetch_file,
     get_parse_job_snapshot,
     run_parse_job,
     status_response,
-    validate_file_request,
 )
 
 ParseRouter = make_contract_router(prefix="/parse", tags=["契约 /v1 解析（#01–#02）"])
@@ -48,15 +46,13 @@ async def create_parse_job(
     reservation: Annotated[Reservation, Depends(parse_idempotent_job)],
     payload: ParseJobRequest,
 ) -> ParseJobReceipt | JSONResponse:
-    """T2.1：202 受理 + `job_id` 幂等 + `file_url` 拉取与 10MB/类型校验。"""
+    """T2.1：202 受理 + `job_id` 幂等 + `file_url` 拉取与大小/类型校验（上限见 `PARSE_MAX_FILE_BYTES`）。"""
     replayed = replay_response(reservation)
     if replayed is not None:
         return replayed
 
-    validate_file_request(payload)
-    # 先同步拉完文件：超限 / 类型不支持 / 地址不可读都要在 202 之前变成请求级错误
-    content = await fetch_file(payload.file_url)
-    snapshot, created = await create_parse_job_record(payload)
+    # 名额内完成「校验 + 拉完原件 + 建任务行」：超限 / 类型不支持 / 地址不可读都要在 202 之前变成请求级错误
+    snapshot, created, content = await accept_parse_job(payload)
     if created or snapshot.status == "queued":
         # 任务行已提交后再挂后置任务：否则后台读不到未提交的行（POC 期坑）
         background.add_task(run_parse_job, payload=payload, content=content)

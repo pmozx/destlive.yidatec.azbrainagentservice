@@ -158,7 +158,7 @@ class ChatCompletionRequest(ChatBaseRequest):
     session_id: str = Field(description="AI 分配的会话 ID；必须先 #08 创建，不能传空串")
     question: str = Field(description="本轮用户问题，非空")
     prompt_text: str = Field(description="GSI 服务端配置的提示词正文，不是 prompt_id")
-    model_key: str = Field(description="约定的 Chat 模型标识，当前固定 default")
+    model_key: str = Field(description="已废弃：保留字段与必填校验，取值不参与选型（模型由 AI 侧配置表维护）")
     stream: bool = Field(description="本期必须 false；true 回 UNSUPPORTED_STREAM")
     authorization: ChatAuthorization
     options: ChatCompletionOptions

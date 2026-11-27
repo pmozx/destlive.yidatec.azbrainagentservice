@@ -17,9 +17,10 @@
 
 **当前种子表**：``sbp_ai_system_model_config``（对话 / 嵌入 / 重排序三行）、
 ``sbp_ai_system_prompt_template``（KB 答题骨架一条）与 ``sbp_ai_system_agent_config``
-（默认智能体一条，引用上面那张表的模型键与模板名）。模型配置 JSON 只固化与环境无关的
-稳定项——模型名、默认参数、默认标记；``base_url`` / ``api_key`` / ``model_provider`` 留空，
-运行时按「行值 or env」回落，既满足「配置集中到表」，又不会把某个环境的内网地址与密钥带进仓库。
+（默认智能体一条，引用上面那张表的模型键与模板名）。模型配置 JSON 是**唯一配置源**（ADR-0009），
+不带任何真实密钥：对话行的 ``api_key`` 是 ``sk-REPLACE-ME`` 占位符，部署后在页面替换；
+嵌入 / 重排序行的 ``base_url`` 指向 docker 编排里的服务名，不在同一编排内时改该行。
+存量库的表非空，需要执行 ``sql/patch_model_config_no_env.sql`` 补协议 / 地址 / 分数口径。
 提示词模板只放格式与安全边界（引用标注、无证据怎么办、语言），业务约束由调用方随请求传入。
 智能体行只写引用关系：模型键与模板名必须能在种子后解析成功，否则装配步骤只会得到一条
 可读失败（同批其它智能体照常可用）。
@@ -102,7 +103,7 @@ class InitializeData:
             logger.info("⏭️ {} 张表已有数据，跳过初始化：{}", len(skipped), ", ".join(skipped))
         if created_total:
             # 快照在 lifespan 里早于种子导入加载（见 app/__init__.py），这里不置过期的话，
-            # 嵌入 / 重排序客户端会一直读空快照按 env 跑，页面看到有行却「没生效」
+            # 嵌入 / 重排序客户端会一直读空快照，装配判死会把两类服务都当「没有默认行」
             invalidate_model_config_cache()
             logger.info("==== 种子数据初始化完成（新增 {} 条，模型配置快照已置过期）====", created_total)
 

@@ -135,9 +135,10 @@ async def _checkpointer() -> None:
 async def _model_config() -> None:
     """预填模型配置内存快照，并按行做一次装配体检。
 
-    嵌入 / 重排序客户端是同步工厂，只能在构造期读快照；注册表在表不可用时已降级到 env，
-    所以问答链路不该被配置表拖住。体检逐行构造对话模型：单行失败只跳过该行，可用清单与
-    失败原因由运行时打一行 ``==== 模型装配完成 ====`` 留痕。
+    嵌入 / 重排序客户端是同步工厂，只能在构造期读快照，所以这里先把表读进来；配置表
+    不可用时注册表沿用上一次快照（首次启动则没有任何模型可用，全部调用 503）。体检逐行
+    构造对话模型、对嵌入 / 重排序的默认行做静态体检：单行失败只跳过该行，可用清单、
+    失败原因与缺默认行的类型由运行时打一行 ``==== 模型装配完成 ====`` 留痕。
     """
     from app.core.agents.model_runtime import get_model_runtime
     from app.core.agents.registry import get_model_config_registry
@@ -146,9 +147,10 @@ async def _model_config() -> None:
     await registry.ensure_loaded()
     report = await get_model_runtime().ensure_loaded()
     logger.info(
-        "==== 模型配置快照就绪（{} 行；对话可用 {} 个）====",
+        "==== 模型配置快照就绪（{} 行；对话可用 {} 个；缺默认行={}）====",
         registry.size,
         len(report.model_keys),
+        list(report.missing_defaults) or "无",
     )
 
 

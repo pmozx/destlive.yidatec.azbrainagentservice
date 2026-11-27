@@ -24,6 +24,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.agents import ignore_model_key
 from app.core.database import async_session_factory
 from app.core.logger import logger
 from app.modules.kb.chat.schema import REASON_SOURCE_UNAVAILABLE, ChatTurn, HistoryMessage
@@ -99,9 +100,6 @@ _LEDGER = SystemRequestLogService()
 
 #: 会话定位失败的统一话术：不存在 / 不属于本人 / 已删除三种情况对调用方是同一件事
 _SESSION_NOT_FOUND = "会话不存在或不属于当前用户。"
-
-#: 本期只有一个模型端点；收到别的 ``model_key`` 说明调用方配错了，拒绝比静默换模型诚实
-_SUPPORTED_MODEL_KEYS: frozenset[str] = frozenset({"default"})
 
 #: 引用九字段（八元组 + ``citation_id``）与来源六元组：只投影手册列出的键
 _CITATION_FIELDS: tuple[str, ...] = (
@@ -316,11 +314,8 @@ async def create_completion(payload: ChatCompletionRequest) -> ChatCompletionRes
     """
     if payload.stream:
         raise ContractApiError(UNSUPPORTED_STREAM)
-    if payload.model_key.strip() not in _SUPPORTED_MODEL_KEYS:
-        raise ContractApiError(
-            INVALID_REQUEST,
-            f"model_key 暂只支持 {', '.join(sorted(_SUPPORTED_MODEL_KEYS))}，请核对模型标识。",
-        )
+    # model_key 已废弃：保留字段与必填校验，取值不参与选型（ADR-0009：模型只由配置表决定）
+    ignore_model_key(payload.model_key, surface="#14 对话生成")
 
     user_pk = _user_pk(payload)
     await _LEDGER.start(request_id=payload.request_id, operation=OPERATION_COMPLETION)

@@ -1,6 +1,6 @@
 """场景登记：``场景键 → 模型用途 → 是否装配成图`` 的只读对照表，以及取用场景时的值对象。
 
-为什么需要这一层：``PURPOSE_*`` 回答「预算与 env 兜底取哪套」，``sbp_ai_system_agent_config``
+为什么需要这一层：``PURPOSE_*`` 回答「预算与内置参数取哪套」，``sbp_ai_system_agent_config``
 回答「用哪个模型 + 哪套模板」，两者之间缺一张对表。解析 FAQ 提取、建议元数据、证据二判这些
 **不装配成图**的场景也要吃「模板发布版 + 模型档案」，而且必须与问答走同一条读取路径，否则
 「改模板就能改行为」只对问答成立。
@@ -13,6 +13,8 @@
    指明缺哪一行），而不是悄悄回落到代码里的旧骨架——否则「模板改了没生效」无从发现。
 3. **模板未发布原样上抛**：``PromptTemplateError`` 归调用方决定致命性（FAQ 任务失败，建议
    元数据降级，二判 fail-open），取用口本身不分叉。
+4. **契约 ``model_key`` 已废弃**：字段与校验照旧（契约没改），取值不参与选型——模型只由
+   该场景行的 ``model_config_key`` 决定（ADR-0009），:func:`ignore_model_key` 负责留痕。
 
 ``SceneAssets`` 是唯一被调用方看到的值对象：渲染好的骨架、同一行给出的模型档案，以及写进
 日志与解析步骤台账的 ``模板名@版本``。
@@ -45,7 +47,7 @@ SCENE_PARSE_FAQ = "parse-faq"
 SCENE_PARSE_SUGGEST = "parse-suggest"
 SCENE_GRADE_JUDGE = "kb-grade-judge"
 
-#: 契约里「未指定模型」的写法（#01 的 ``model_key``）：按配置行走，不当成模型标识去查表
+#: 契约 ``model_key`` 的「未指定」写法：该字段已废弃，只有这个取值不带任何语义
 DEFAULT_MODEL_KEY = "default"
 
 
@@ -140,30 +142,21 @@ def unavailable_error(scene_key: str, reason: str = "") -> SceneUnavailableError
     return SceneUnavailableError(msg=msg, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-async def scene_profile(assets: SceneAssets, model_key: str | None = None) -> ModelProfile:
-    """取本轮真正要用的档案：契约入参钉选 > 配置行 > 用途 env 槽位。
+def ignore_model_key(value: str | None, *, surface: str) -> None:
+    """废弃契约字段 ``model_key``：保留字段与校验，取值不参与选型。
 
-    契约里 ``default``（或空串）表示「未指定」，按配置行走——GSI 的 #01 一直这么传，
-    把它当模型标识去查表只会得到「键不存在」。
+    模型只由 ``sbp_ai_system_agent_config`` 的场景行决定（ADR-0009），调用方传什么都不能
+    换模型；非 ``default`` 的取值说明对面还在按旧约定配置，留一条 info 日志便于排查。
 
     Args:
-        assets: 场景取用结果，提供配置行给出的档案与用途。
-        model_key: 契约入参里的模型标识；空或 ``default`` 表示不覆盖。
-
-    Returns:
-        命中覆盖时是新的档案（仍受用途预算约束），否则就是 ``assets.profile`` 本身。
+        value: 调用方传来的 ``model_key``；``None`` / 空串按「未传」处理。
+        surface: 接口或步骤标识（如 ``#01 解析受理``），进日志定位来源。
     """
-    override = (model_key or "").strip()
-    if not override or override == DEFAULT_MODEL_KEY:
-        return assets.profile
-    from .registry import load_profile  # 延迟导入：registry 读库，与本模块的静态常量分开
-
-    profile = await load_profile(assets.purpose, key=override)
-    if profile.label != assets.profile.label:
+    text = (value or "").strip()
+    if text and text != DEFAULT_MODEL_KEY:
         logger.info(
-            "场景 {} 按调用方指定的模型执行：{}（配置行是 {}）", assets.key, profile.label, assets.profile.label
+            "{} 收到非 default 的 model_key={}：该字段已废弃，模型以配置表场景行为准", surface, text
         )
-    return profile
 
 
 __all__ = [
@@ -176,7 +169,7 @@ __all__ = [
     "SceneAssets",
     "SceneSpec",
     "SceneUnavailableError",
-    "scene_profile",
+    "ignore_model_key",
     "scene_spec",
     "unavailable_error",
 ]

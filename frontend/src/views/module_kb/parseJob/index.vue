@@ -115,7 +115,7 @@
             <div class="el-upload__text">将文件拖到此处，或<em>点击选择</em></div>
             <template #tip>
               <div class="el-upload__tip">
-                单文件不超过 10MB；PDF/Office 需服务端启用 MinerU 解析器，文本类后缀始终可用
+                单文件不超过 150MB；PDF/Office 需服务端启用 MinerU 解析器，文本类后缀始终可用
               </div>
             </template>
           </el-upload>

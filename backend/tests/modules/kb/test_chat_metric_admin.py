@@ -26,7 +26,16 @@ from app.core.observability import user_pseudonym
 from app.modules.kb.chat.schema import FINISH_NO_EVIDENCE
 from app.modules.kb.chat_metric import MODE_SYNC, KbChatTurnMetricModel
 
-from tests.modules.kb.chat_support import ASK_PATH, CONTENT, body, drop_sessions, hit, stub_llm, stub_search
+from tests.modules.kb.chat_support import (
+    ANSWER_MODEL,
+    ASK_PATH,
+    CONTENT,
+    body,
+    drop_sessions,
+    hit,
+    stub_llm,
+    stub_search,
+)
 from tests.modules.kb.search_support import TENANT, USER_ID, cleanup, entry, ready, team
 from tests.support import call, requires_db
 
@@ -122,7 +131,7 @@ async def test_metric_list_orders_turns_and_keeps_failed_turn(monkeypatch: pytes
         # 正常轮：三个事实源（消息 / 指标 / 证据）靠 assistant_message_id 串起来
         assert answered["assistant_message_id"]
         assert answered["mode"] == MODE_SYNC
-        assert answered["model"] == "stub-model"
+        assert answered["model"] == ANSWER_MODEL, "模型名取自配置表场景行（ADR-0009）"
         assert answered["evidence_count"] == 1
         assert answered["top_score"] == pytest.approx(0.9)
         assert answered["finish_reason"] == "stop"

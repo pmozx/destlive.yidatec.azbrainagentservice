@@ -534,22 +534,17 @@ async def _load_rows() -> Sequence[AgentConfigRow]:
 
 
 async def _profile_by_key(key: str, purpose: str) -> ModelProfile:
-    """模型键 + 用途 → 档案；键不在表里或该行装配期已判死都抛出可读原因。
+    """模型键 + 用途 → 档案；键不在表里或已停用时 ``load_profile`` 自己抛 ``LookupError``。
 
-    非图场景也走这条判死：与图场景同一口径，存量库漏补种子时表现为「场景不可用」，
-    而不是带着一个注定失败的模型键去发请求。
+    非图场景也走这条：与图场景同一口径，存量库漏补种子时表现为「场景不可用」，
+    而不是带着一个注定失败的模型键去发请求。没有 env 或默认行可回落（ADR-0009）。
     """
-    profile = await load_profile(purpose, key=key)
-    if not profile.from_config:
-        raise LookupError(f"模型配置键 {key} 不存在或未启用（智能体配置引用了不存在的模型）")
-    return profile
+    return await load_profile(purpose, key=key)
 
 
 async def _model_by_key(key: str) -> BaseChatModel:
-    """模型键 → 已装配模型；键不在表里或该行装配期已判死都抛出可读原因。"""
+    """模型键 → 已装配模型；键不存在（``LookupError``）或装配期已判死（503）都抛可读原因。"""
     profile = await load_profile(PURPOSE_KB_ANSWER, key=key)
-    if not profile.from_config:
-        raise LookupError(f"模型配置键 {key} 不存在或未启用（智能体配置引用了不存在的模型）")
     return get_model_runtime().model_for(profile)
 
 

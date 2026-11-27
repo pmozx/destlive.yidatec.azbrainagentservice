@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import status
 
 from app.config.setting import settings
-from app.core.agents import SCENE_PARSE_FAQ, SCENE_PARSE_SUGGEST, get_agent_runtime, scene_profile
+from app.core.agents import SCENE_PARSE_FAQ, SCENE_PARSE_SUGGEST, get_agent_runtime, ignore_model_key
 from app.core.clients.s3 import get_s3_client
 from app.core.document import PreprocessedDocument
 from app.core.exceptions import CustomException
@@ -477,7 +477,8 @@ async def _step_faq(state: ParseState) -> None:
         assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
         # 骨架按本轮语言重渲染：{{language}} 是模板变量，不是调用方拼进去的字符串
         bone = assets.template.render({"language": request.language})
-        profile = await scene_profile(assets, request.model_key)
+        # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
+        profile = assets.profile
         chunks, faq_warnings = await pipeline.build_faq_chunks(
             state.text,
             prompt_text=request.prompt_text,
@@ -581,7 +582,7 @@ async def _step_suggest(state: ParseState) -> None:
         suggest_warnings: list[str] = []
         try:
             assets = await get_agent_runtime().scene(SCENE_PARSE_SUGGEST)
-            profile = await scene_profile(assets, request.model_key)
+            profile = assets.profile
             suggested, doc_type, suggest_warnings = await pipeline.suggest_metadata(
                 request.metadata,
                 state.text,
@@ -646,6 +647,7 @@ async def run_parse_job(request: ParseRequest) -> None:
         request: 一次执行的全部输入。``attempt`` / ``from_step`` 决定断点续跑的起点；
             ``data`` 为空时流水线按 ``object_key`` → ``file_url`` 自己取原件。
     """
+    ignore_model_key(request.model_key, surface="解析受理（#01 / 管理端上传）")
     steps = _steps_for(request.resource_type)
     index, outputs = await _resume_point(request, steps)
     await pipeline.PARSE_JOB_SERVICE.mark_running(

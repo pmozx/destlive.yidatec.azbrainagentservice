@@ -14,7 +14,9 @@
    「用这段文本测一下向量化」），返回维度与前几维；真实业务的失败仍然只从业务日志里看。
 
 空密钥的语义：更新时 ``api_key`` 传空串 = 沿用原值（页面只回显掩码，不能要求运维
-每次粘贴完整密钥）；新增时空串 = 沿用同类 env（LLM / EMBEDDING / RERANK 各自的 API_KEY）。
+每次粘贴完整密钥）；新增时空串 = 无鉴权（本地 ollama / llama.cpp 常见）。模型连接信息没有
+env 回落（ADR-0009）：对话行没填地址，引用它的场景就装配失败；嵌入 / 重排序默认行没填
+地址，该服务直接 503。
 """
 
 import asyncio
@@ -157,7 +159,11 @@ class SystemModelConfigService:
         return SystemModelConfigOutSchema.model_validate(obj)
 
     async def delete(self, ids: list[int]) -> None:
-        """批量物理删除：默认模型要先切走（删了它，该类型就只剩 env 兜底）。"""
+        """批量物理删除：默认模型要先切走（嵌入 / 重排序没有默认行，该服务会直接 503）。
+
+        Args:
+            ids: 要删除的主键列表；空列表直接 400（不当作「删除全部」）。
+        """
         if not ids:
             raise CustomException(msg="删除失败，删除对象不能为空")
         candidates = Query.empty().with_condition("id", Condition.in_(ids))
@@ -206,7 +212,7 @@ Args:
         started = perf_counter()
         try:
             message = await asyncio.wait_for(
-                get_llm_client().chat_model(profile, overrides=_TEST_OVERRIDES).ainvoke(
+                get_llm_client().chat_model(profile, overrides=_TEST_OVERRIDES, check_verdict=False).ainvoke(
                     [HumanMessage(content=_TEST_PROMPT)]
                 ),
                 timeout=TEST_TIMEOUT_SECONDS,
@@ -242,9 +248,9 @@ Args:
         client: EmbeddingClient | None = None
         try:
             client = EmbeddingClient(
-                row.base_url or None,
+                row.base_url,
                 provider=embedding_provider(row.model_provider),
-                api_key=row.api_key or None,
+                api_key=row.api_key,
                 model=label,
                 timeout=_seconds(row.default_config_json.get("timeout")),
                 # 测试只算一条：不并发、不重试，失败原因要快速、准确地暴露
@@ -285,10 +291,11 @@ Args:
         started = perf_counter()
         try:
             client = RerankClient(
-                base_url=row.base_url or None,
-                api_key=row.api_key or None,
+                base_url=row.base_url,
+                api_key=row.api_key,
                 model=label,
                 timeout=_seconds(row.default_config_json.get("timeout")),
+                score_is_logit=_bool_or_true(row.default_config_json.get("score_is_logit")),
             )
             hits = await asyncio.wait_for(
                 client.rerank(_TEST_INPUT, [_TEST_INPUT, "无关文本"], top_n=1),
@@ -317,10 +324,15 @@ Args:
 
 
 def _seconds(value: Any) -> float | None:
-    """配置表里的数值项（jsonb 存的是 JSON number）：类型不对就当没配，交给客户端用 env。"""
+    """配置表里的数值项（jsonb 存的是 JSON number）：类型不对就当没配，交给客户端用内置保底值。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def _bool_or_true(value: Any) -> bool:
+    """配置表里的布尔项：没写或类型不对按 True（llama.cpp 的 logit 口径是本项目默认）。"""
+    return value if isinstance(value, bool) else True
 
 
 def _readable_error(exc: Exception) -> str:

@@ -9,7 +9,7 @@
    枚举外丢弃（页面自己传的值不过滤——那是调用方的既有口径）；
 4. **失败只降级**：超时、上游异常、非 JSON、正文为空都回落规则并写一条 warning，任务不失败。
 
-不连数据库、不连模型：客户端是桩，档案由 ``profile_for`` 构造。
+不连数据库、不连模型：客户端是桩，档案由 ``build_profile`` 直接构造。
 """
 
 import asyncio
@@ -19,10 +19,15 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 
-from app.core.agents import PURPOSE_PARSE_FAQ, PURPOSE_PARSE_SUGGESTED, profile_for
+from app.core.agents import ModelProfile, PURPOSE_PARSE_FAQ, PURPOSE_PARSE_SUGGESTED, build_profile
 from app.modules.kb.parse_job import pipeline
 
 BONE = "建议元数据骨架：只输出 JSON 对象。"
+
+
+def _profile(purpose: str) -> ModelProfile:
+    """一份直接构造的档案：连接方式不在本文件的关注范围内（客户端是桩）。"""
+    return build_profile(purpose, key="stub-model", model="stub-model")
 
 
 class _FakeModel:
@@ -67,7 +72,7 @@ async def test_faq_system_composes_business_then_bone(monkeypatch: pytest.Monkey
         "正文",
         prompt_text="业务约束：只依据原文。",
         bone="骨架：输出 JSON 数组。",
-        profile=profile_for(PURPOSE_PARSE_FAQ),
+        profile=_profile(PURPOSE_PARSE_FAQ),
         language="zh-CN",
         page_map=[],
     )
@@ -86,7 +91,7 @@ async def test_model_values_are_trimmed_and_deduplicated(monkeypatch: pytest.Mon
     _install(monkeypatch, payload)
 
     suggested, doc_type, warnings = await pipeline.suggest_metadata(
-        {}, "正文", "guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "正文", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert suggested is not None
@@ -106,7 +111,7 @@ async def test_page_values_win_over_model(monkeypatch: pytest.MonkeyPatch) -> No
         "正文",
         "guide.md",
         bone=BONE,
-        profile=profile_for("parse_suggested"),
+        profile=_profile(PURPOSE_PARSE_SUGGESTED),
     )
 
     assert suggested == {"title": "页面标题", "summary": "页面摘要", "tags": ["页面标签"]}
@@ -122,7 +127,7 @@ async def test_complete_page_metadata_skips_the_model(monkeypatch: pytest.Monkey
         "正文",
         "guide.md",
         bone=BONE,
-        profile=profile_for("parse_suggested"),
+        profile=_profile(PURPOSE_PARSE_SUGGESTED),
     )
 
     assert model.seen == [], "字段填齐时不该再发一次模型请求"
@@ -136,7 +141,7 @@ async def test_doc_type_outside_the_enum_is_dropped(monkeypatch: pytest.MonkeyPa
     _install(monkeypatch, '{"title": "标题", "doc_type": "SOP"}')
 
     suggested, doc_type, _ = await pipeline.suggest_metadata(
-        {}, "正文", "guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "正文", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert suggested is not None
@@ -150,7 +155,7 @@ async def test_invalid_json_falls_back_to_rules_with_warning(monkeypatch: pytest
     _install(monkeypatch, "抱歉，我无法给出结构化结果。")
 
     suggested, doc_type, warnings = await pipeline.suggest_metadata(
-        {}, "# 正文标题\n\n正文内容", "guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "# 正文标题\n\n正文内容", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert suggested is not None
@@ -165,7 +170,7 @@ async def test_timeout_falls_back_to_rules_with_warning(monkeypatch: pytest.Monk
     monkeypatch.setattr(pipeline.settings, "PARSE_SUGGEST_TIMEOUT", 0.05)
 
     suggested, _, warnings = await pipeline.suggest_metadata(
-        {}, "正文", "guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "正文", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert suggested is not None
@@ -177,7 +182,7 @@ async def test_upstream_error_falls_back_to_rules_with_warning(monkeypatch: pyte
     _install(monkeypatch, RuntimeError("模型服务 502"))
 
     suggested, _, warnings = await pipeline.suggest_metadata(
-        {}, "正文", "guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "正文", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert suggested is not None
@@ -189,7 +194,7 @@ async def test_empty_text_skips_the_model(monkeypatch: pytest.MonkeyPatch) -> No
     model = _install(monkeypatch, '{"title": "模型标题"}')
 
     suggested, _, warnings = await pipeline.suggest_metadata(
-        {}, "   ", "vpn-guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "   ", "vpn-guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert model.seen == []
@@ -204,7 +209,7 @@ async def test_long_text_is_truncated_with_warning(monkeypatch: pytest.MonkeyPat
     model = _install(monkeypatch, '{"title": "标题"}')
 
     _, _, warnings = await pipeline.suggest_metadata(
-        {}, "0123456789", "guide.md", bone=BONE, profile=profile_for(PURPOSE_PARSE_SUGGESTED)
+        {}, "0123456789", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
     assert "01234" in model.seen[0][1].content

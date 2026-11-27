@@ -10,14 +10,16 @@
 :meth:`ModelConfigRegistry.find` 只认对话行——把一行 embedding 当成对话默认模型，问答会在
 第一个请求时变成「模型不存在」。
 
-可用性优先的四条回落（顺序固定）：
+配置表是模型配置的**唯一真理源**（ADR-0009），没有 env 回落：
 
-1. 槽位全空（env 没配、调用方也没指定） → 用表里 ``is_default`` 的对话行；
-2. 配置表可用且命中 ``model_config_key`` → 用行里的连接方式与默认参数；
-3. 未命中 → 把槽位值当**模型名**直传（兼容建表之前的 env 配置），并告警留痕；
-4. 配置表不可用（库连不上 / 表还没建） → 沿用上一次快照，没有快照就走纯 env 档案。
+1. 取档案必须给出模型键（场景行 ``sbp_ai_system_agent_config.model_config_key``）；
+2. 键对应的启用对话行不存在 → :func:`load_profile` 抛 ``LookupError``，调用方把它归为
+   「依赖不可用」（503），不静默换成别的模型；
+3. 配置表不可用（库连不上 / 表还没建）→ 沿用上一次快照；连快照都没有时所有模型调用
+   都按「键不存在」失败，并打 error 留痕。
 
-即：**配置表是集中管理与加速，不是问答链路的硬依赖**——它挂了不该让用户看不到答案。
+即：**配置表不是问答链路的加速器，而是它的硬前提**——缺行就该让用户看到可读的 503，
+而不是带着另一个模型悄悄答完。
 """
 
 import asyncio
@@ -29,12 +31,16 @@ from app.config.setting import settings
 from app.core.database import async_session_factory
 from app.core.logger import logger
 
-from .profiles import ModelProfile, build_profile, profile_for, purpose_slot
+from .profiles import ModelProfile, build_profile
 
-#: 对话模型的类型标记（与 ``model_config.model.MODEL_TYPE_CHAT`` 一致）：
+#: 三类模型的类型标记（与 ``model_config.model.MODEL_TYPE_*`` 一致）：
 #: registry 在 core 层，顶层反向 import modules 会把「core → modules → core」串成包级环，
 #: 因此这里只保留字符串；tests/core/test_model_registry.py 会断言二者一致。
 CHAT_MODEL_TYPE = "chat"
+EMBEDDING_MODEL_TYPE = "embedding"
+RERANK_MODEL_TYPE = "rerank"
+#: 客户端工厂按「该类型默认行」取连接方式的类型清单（对话行按场景键引用，不在内）
+SERVICE_MODEL_TYPES: tuple[str, ...] = (EMBEDDING_MODEL_TYPE, RERANK_MODEL_TYPE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,29 +78,42 @@ class ModelConfigRegistry:
         """快照里的行数（启动日志与排障用，不暴露内部字典）。"""
         return len(self._rows)
 
+    @property
+    def degraded(self) -> bool:
+        """最近一次刷新是否失败（表不可用）：此时快照是上一次读到的内容，可能为空。"""
+        return self._degraded
+
     def find(self, key: str) -> ModelConfigRow | None:
         """按模型标识取**对话**行（嵌入 / 重排序行不参与档案解析）。"""
         row = self._rows.get(key) if key else None
         return row if row is not None and row.model_type == CHAT_MODEL_TYPE else None
 
     def default_row(self, model_type: str = CHAT_MODEL_TYPE) -> ModelConfigRow | None:
-        """该类型里 ``is_default`` 的那一行（对话取档案，嵌入/重排序供客户端工厂）。"""
+        """该类型里 ``is_default`` 的那一行（对话供管理端回显，嵌入/重排序供客户端工厂）。
+
+        Args:
+            model_type: 配置行的 ``model_type``（chat / embedding / rerank）。
+
+        Returns:
+            该类型的默认行；没有时 ``None``，由取用方决定 503 或「未就绪」。
+        """
         for row in self._rows.values():
             if row.model_type == model_type and row.is_default:
                 return row
         return None
 
-    def default(self) -> ModelConfigRow | None:
-        """对话类型的默认行（用途槽位全空时的兜底）。"""
-        return self.default_row()
-
     def chat_rows(self) -> list[ModelConfigRow]:
-        """快照里的对话行（模型装配只体检对话行，嵌入 / 重排序行不参与）。
+        """快照里的对话行（模型装配只体检对话行；嵌入 / 重排序行只做静态体检）。
 
         Returns:
             list[ModelConfigRow]: 按读表顺序；调用方不要再过滤类型。
         """
         return [row for row in self._rows.values() if row.model_type == CHAT_MODEL_TYPE]
+
+    def service_rows(self) -> list[ModelConfigRow]:
+        """嵌入 / 重排序各自的默认行（可能为空列表）：装配体检对它们只做「能否构造」的静态判定。"""
+        rows = [self.default_row(model_type) for model_type in SERVICE_MODEL_TYPES]
+        return [row for row in rows if row is not None]
 
     def invalidate(self) -> None:
         """把快照置为过期：下一次 :meth:`ensure_loaded` 会重新查库。
@@ -125,13 +144,16 @@ class ModelConfigRegistry:
         try:
             async with async_session_factory() as session:
                 rows = await SystemModelConfigCRUD(session).list_active()
-        except Exception as exc:  # noqa: BLE001 配置表不可用不能把问答打挂
+        except Exception as exc:  # noqa: BLE001 配置表不可用不能让启动或请求在这里抛出
             self._degraded = True
             # 退避：TTL 内不再重试，避免每个请求都在等一次数据库超时
             self._loaded_at = time.monotonic()
             self._loaded_once = True
-            if not self._rows:
-                logger.warning("模型配置表不可用，问答将回落 env 配置：{}", exc)
+            if self._rows:
+                logger.warning("模型配置表不可用，沿用上一次快照（{} 行）：{}", self.size, exc)
+            else:
+                # 没有快照就没有模型可用：所有模型调用都会按「键不存在」失败，这里必须留 error
+                logger.error("模型配置表不可用且没有快照，模型调用将全部失败（503）：{}", exc)
             return
         self._rows = {
             row.model_config_key: ModelConfigRow(
@@ -182,35 +204,32 @@ def invalidate_model_config_cache() -> None:
     get_model_runtime().invalidate()
 
 
-async def load_profile(purpose: str, *, key: str | None = None) -> ModelProfile:
-    """解析用途档案：显式 ``key`` > env 槽位；配置表命中则带上连接方式与默认参数。
+async def load_profile(purpose: str, *, key: str) -> ModelProfile:
+    """按键解析用途档案：只认配置表，键对应的启用对话行不存在即失败。
 
-    ``key`` 来自调用入参（如 GSI 的 ``model_key``），指配置表的模型标识；槽位**全空**且未显式
-    指定时才退回表里 ``is_default`` 的行，这就是「表里配好、env 不用改」的上线路径。槽位非空
-    却查不到同名行属于回落 2（按模型名直传）：env 写了什么就用什么，不能被默认行悄悄换掉。
+    ``key`` 来自场景行（``sbp_ai_system_agent_config.model_config_key``）；没有「默认行兜底」
+    这条路——场景行没填键就该在装配期暴露，而不是悄悄用默认模型答完。
 
     Args:
         purpose: 用途标识，决定超时预算与场景参数。
-        key: 调用方钉选的模型标识；空则按用途槽位，再空才用默认行。
+        key: 模型配置键；不接受空串。
 
     Returns:
-        ModelProfile: 命中配置行时带 ``from_config=True``（受装配期判死约束），否则是纯 env 档案。
-    """
-    slot = (key or "").strip() or purpose_slot(purpose)
-    registry = get_model_config_registry()
-    row: ModelConfigRow | None = None
-    if settings.LLM_CONFIG_ENABLE:
-        await registry.ensure_loaded()
-        row = registry.find(slot) or (registry.default() if not slot.strip() else None)
+        ModelProfile: 由配置行投影的档案（受装配期判死约束，见 ``model_runtime``）。
 
+    Raises:
+        LookupError: 键为空，或配置表里没有该键的启用对话行（含表不可用且无快照）。
+    """
+    wanted = (key or "").strip()
+    if not wanted:
+        raise LookupError(f"模型配置键为空（purpose={purpose}）：场景行 sbp_ai_system_agent_config.model_config_key 未填")
+    registry = get_model_config_registry()
+    await registry.ensure_loaded()
+    row = registry.find(wanted)
     if row is None:
-        if slot and settings.LLM_CONFIG_ENABLE and registry.filled:
-            logger.warning(
-                "模型配置表未命中标识，按模型名直传（旧配置口径）：purpose={} key={}",
-                purpose,
-                slot,
-            )
-        return profile_for(purpose, model=slot or None)
+        raise LookupError(
+            f"模型配置键 {wanted} 不存在、已停用或不是对话模型（配置表 sbp_ai_system_model_config）"
+        )
 
     return build_profile(
         purpose,
@@ -220,12 +239,14 @@ async def load_profile(purpose: str, *, key: str | None = None) -> ModelProfile:
         base_url=row.base_url,
         api_key=row.api_key,
         model_defaults=row.defaults,
-        from_config=True,  # 业务取用路径：受装配期判死约束（见 ModelProfile）
     )
 
 
 __all__ = [
     "CHAT_MODEL_TYPE",
+    "EMBEDDING_MODEL_TYPE",
+    "RERANK_MODEL_TYPE",
+    "SERVICE_MODEL_TYPES",
     "ModelConfigRegistry",
     "ModelConfigRow",
     "get_model_config_registry",

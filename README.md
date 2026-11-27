@@ -161,7 +161,7 @@ GSI 业务表以 `sbp_` 开头（无 `ai` 段），由 GSI 侧 Flyway 创建与�
 
 | 端点 | 状态 | 说明 |
 | --- | --- | --- |
-| `POST /v1/parse/jobs` | ✅ 已实现 | #01 提交解析任务：`file_url` 同步拉取、10MB/类型校验、解析在线程池执行 |
+| `POST /v1/parse/jobs` | ✅ 已实现 | #01 提交解析任务：`file_url` 同步拉取、150MB/类型校验、解析在线程池执行 |
 | `GET /v1/parse/jobs/{job_id}` | ✅ 已实现 | #02 查询解析进度与完整结果 |
 | `POST /v1/knowledge/entries` | ✅ 已实现 | #03 首次发布写入正式切片（含 embedding 落库） |
 | `PUT /v1/knowledge/entries/{publication_id}` | ✅ 已实现 | #05 修订：版本切换 / 单片删除 |
@@ -177,31 +177,21 @@ GSI 业务表以 `sbp_` 开头（无 `ai` 段），由 GSI 侧 Flyway 创建与�
 
 ### 模型服务（LLM / Embedding / Rerank）
 
-客户端实现位于 `app/core/clients/`（`llm.py` / `embedding.py` / `rerank.py` / `mineru.py` / `s3.py`），均为独立客户端，不依赖业务模块。按需填写配置，缺省留空即视为“未接入”，调用时报 503 并提示该填哪个变量，不做静默降级：
+对话 / 嵌入 / 重排序三类的**地址、密钥、模型名、调优参数只在配置表** `sbp_ai_system_model_config` 维护（系统管理「模型配置」页面可改，启动期由 `backend/sql/sbp_ai_system_model_config.json` 补种子，表非空则整表跳过）。环境变量**不再承载任何模型配置**（ADR-0009）：对话模型按场景行 `sbp_ai_system_agent_config.model_config_key` 引用，嵌入 / 重排序各取该类型 `is_default` 的一行；缺行、停用或行不可构造时调用返回可读 503，不静默降级到别处。env 里与模型相关的只剩一个快照刷新间隔：
+
+客户端实现位于 `app/core/clients/`（`llm.py` / `embedding.py` / `rerank.py` / `mineru.py` / `s3.py`），均为独立客户端，不依赖业务模块；MinerU / S3 仍按 env 配置（下列变量），缺省留空即视为“未接入”，调用时报 503 并提示该填哪个变量，不做静默降级：
 
 ```ini
-# 大语言模型（OpenAI 兼容：DeepSeek 直连 / 自建 vLLM / Azure 网关）
-LLM_BASE_URL=
-LLM_API_KEY=
-LLM_MODEL=
-
-# 向量化：模型实例由 init_embeddings(provider=...) 构造——openai 走 /v1/embeddings，ollama 走 /api/embed
-EMBEDDING_PROTOCOL=openai
-EMBEDDING_BASE_URL=
-EMBEDDING_MODEL=bge-m3
-EMBEDDING_BATCH_SIZE=16
-EMBEDDING_CONCURRENCY=3       # 分批并发数：300 分片 × batch16 = 19 批，串行要等 19 次往返
-EMBEDDING_MAX_RETRIES=2       # 单批失败重试次数（指数退避 0.5s/1s/2s…），耗尽才判整单失败
-
-# 重排序：llama.cpp --rerank（Jina / Cohere 同构报文），走自研 HTTP 客户端，不经 LangChain 集成包
-RERANK_BASE_URL=
-RERANK_PATH=/v1/rerank
-RERANK_MODEL=bge-reranker-v2-m3
+# 模型配置表快照刷新间隔（秒）；0 表示每次取档案都重新查表。这是 env 里唯一的模型相关变量
+LLM_CONFIG_CACHE_TTL=60
 
 # 文档解析线程池与分片：CPU/阻塞 IO 不占事件循环，分片按字符数而不是 token 计
 PARSE_THREAD_POOL_SIZE=4
 PARSE_CHUNK_SIZE=800
 PARSE_CHUNK_OVERLAP=120
+PARSE_MAX_FILE_BYTES=157286400    # 单文件上限（150MB）；声明大小与实拉字节都校验，超限 413
+PARSE_MAX_INFLIGHT_SUBMITS=2      # 同时受理（校验+拉原件+建任务行）上限；满额 429 + Retry-After
+DOWNLOAD_TIMEOUT_SECONDS=30       # 拉取 file_url 的读超时（秒）
 
 # MinerU 文档解析（当前暂定的内容提取主路径）：只写 env，密钥不入库、不进代码
 MINERU_ENABLE=true               # false 时 PDF/Office/图片直接报 415（不再静默降级）

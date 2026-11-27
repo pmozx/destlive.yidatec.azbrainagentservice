@@ -34,7 +34,7 @@ class ParseJobRequest(BaseModel):
     file_id: str | None = Field(default=None, description="GSI 文件标识（仅追踪用）")
     file_size: int | None = Field(default=None, ge=0, description="文件大小（字节）")
     prompt_text: str | None = Field(default=None, description="resource_type=faq 时必填")
-    model_key: str | None = Field(default=None, description="resource_type=faq 时必填")
+    model_key: str | None = Field(default=None, description="resource_type=faq 时必填；字段已废弃，取值不参与模型选择")
 
     @field_validator("job_id", "doc_id", "version_id", "file_url", "file_name", "tenant_id")
     @classmethod
