@@ -13,7 +13,8 @@
    的一部分，不能改成并行或重排。
 3. **skip 只作用于本步**：``tracker.skip()`` 之后本步不再做事，后续步骤照跑；所以
    「预处理没跑」必须让 pages 步自己看见 ``state.preprocessed is None`` 再 skip 一次。
-4. **进度只由 ``_track_step`` 推进**：失败路径不推进——那一步并没有完成。
+4. **进度只由 ``_track_step`` 与 FAQ 分段回调推进**：失败路径不推进——那一步并没有完成；
+   分段抽取期间按已完成段数在 artifacts..faq 之间插值（长文档要跑满每段模型调用）。
 """
 
 import asyncio
@@ -21,6 +22,7 @@ import hashlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +39,7 @@ from app.core.rag.page_render import extract_page_map
 from app.core.rag.parsers import ParsedDocument
 
 from ..parse_result.preview import preview_available
-from . import pipeline
+from . import faq_extract, pipeline
 from .artifacts import (
     archive_document,
     archive_normalized,
@@ -123,6 +125,7 @@ class ParseState:
     document: ParsedDocument | None = None
     chunked: ChunkedDocument | None = None
     restored_preprocess: dict[str, Any] = field(default_factory=dict)
+    faq_resume: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_snapshots(
@@ -253,11 +256,13 @@ async def _track_step(request: ParseRequest, step: str) -> AsyncIterator[_StepTr
     try:
         yield tracker
     except Exception as exc:
-        detail, _ = tracker.payload()
+        # 失败也要落快照：FAQ 分段抽取的「已完成段」全在这里，重跑只补缺段
+        detail, output = tracker.payload()
         await pipeline.STEP_SERVICE.finish(
             step_id,
             status=STEP_FAILED,
             detail=detail,
+            output=output,
             error_code=_error_code(exc, step),
             error_message=_error_message(exc),
         )
@@ -477,8 +482,26 @@ async def _step_artifacts(state: ParseState) -> None:
             )
 
 
+async def _segment_progress(request: ParseRequest, done: int, total: int) -> None:
+    """分段抽取的进度回调：按已完成段数在 artifacts..faq 之间线性插值。
+
+    长文档每段都要等一次模型返回；不推进的话页面会一直停在 artifacts 的 45%。
+    """
+    if total <= 0:
+        return
+    floor = STEP_PROGRESS[STEP_ARTIFACTS]
+    ceiling = STEP_PROGRESS[STEP_FAQ]
+    await pipeline.PARSE_JOB_SERVICE.update_progress(
+        request.job_id, floor + (ceiling - floor) * done // total, attempt=request.attempt
+    )
+
+
 async def _step_faq(state: ParseState) -> None:
-    """FAQ 提取：骨架与档案取自 ``parse-faq`` 场景，契约 ``prompt_text`` 仍是业务约束。"""
+    """FAQ 提取：分段调模型 → 合并去重；中途失败把已完成段写进续跑快照。
+
+    长文档一次喂不完模型：编排层按页边界切段，这里只负责把「要调谁、进度往哪推、
+    失败了留什么」接上。已完成段落在 ``state.faq_resume`` 里，重跑只补缺段。
+    """
     request = state.request
     async with _track_step(request, STEP_FAQ) as tracker:
         if not request.prompt_text:
@@ -494,18 +517,40 @@ async def _step_faq(state: ParseState) -> None:
         )
         # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
         profile = assets.profile
-        chunks, faq_warnings = await pipeline.build_faq_chunks(
-            state.text,
-            prompt_text=request.prompt_text,
-            bone=bone,
-            profile=profile,
-            language=request.language,
-            page_count=page_count,
+        sink = faq_extract.FaqExtractionSink(
+            chunks=list(state.faq_resume.get("chunks") or []),
+            warnings=list(state.faq_resume.get("warnings") or []),
+            done_segments=int(state.faq_resume.get("done_segments") or 0),
         )
+        try:
+            chunks, faq_warnings = await faq_extract.extract_faq(
+                state.text,
+                prompt_text=request.prompt_text,
+                bone=bone,
+                profile=profile,
+                language=request.language,
+                page_count=page_count,
+                sink=sink,
+                on_progress=partial(_segment_progress, request),
+            )
+        except Exception:
+            # 已完成段必须留下：否则一次上游抖动会让整份文档从头再调一遍模型
+            tracker.record(
+                output={
+                    "chunks": sink.chunks,
+                    "warnings": sink.warnings,
+                    "done_segments": sink.done_segments,
+                }
+            )
+            raise
         state.chunks = chunks
         state.warnings.extend(faq_warnings)
         tracker.record(
-            detail={"chunks": len(chunks), "template": assets.label},
+            detail={
+                "chunks": len(chunks),
+                "segments": sink.total_segments,
+                "template": assets.label,
+            },
             output={"chunks": chunks, "warnings": state.warnings},
         )
 
@@ -663,6 +708,11 @@ async def run_parse_job(request: ParseRequest) -> None:
     try:
         # 快照恢复放在 try 内：脏快照与步骤失败一样，都该落成任务 failed 而不是飘进后台日志
         state = ParseState.from_snapshots(request, outputs)
+        if steps[index] == STEP_FAQ:
+            # 从 FAQ 步续跑时把上一轮已完成的段找回来：分段抽取的失败必须只补缺段
+            state.faq_resume = await pipeline.STEP_SERVICE.last_output(
+                request.job_id, step=STEP_FAQ, attempt=request.attempt
+            )
         for step_name in steps[index:]:
             await _STEP_HANDLERS[step_name](state)
     except Exception as exc:

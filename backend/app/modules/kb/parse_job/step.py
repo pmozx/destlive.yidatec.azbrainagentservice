@@ -173,7 +173,16 @@ class KbParseStepService:
     ) -> None:
         """登记一步结束：写状态、耗时、失败原因与（可选）续跑快照。
 
-        ``output`` 只在成功时写；失败时保留旧快照没有意义——失败步骤本来就要重算。
+        ``output`` 在成功时是本步的最终快照；失败时只放「已完成部分」的快照
+        （例如 FAQ 分段抽取做完了哪几段），供重跑跳过重复工作。
+
+        Args:
+            step_id: :meth:`start` 返回的行 id。
+            status: 终态，默认 succeeded。
+            detail: 台账投影里的明细字段；``None`` 表示不改。
+            output: 续跑快照；``None`` 表示本步没有可恢复的产物。
+            error_code: 失败码；成功时留空。
+            error_message: 失败/跳过原因；成功时留空。
         """
         async with async_session_factory() as session, session.begin():
             crud = KbParseStepCRUD(session)
@@ -208,6 +217,33 @@ class KbParseStepService:
         """按 job_id 读取步骤记录（含历史尝试，按 attempt/id 升序）。"""
         async with async_session_factory() as session:
             return await KbParseStepCRUD(session).list_by_job(job_id)
+
+    async def last_output(self, job_id: str, *, step: str, attempt: int) -> dict[str, Any]:
+        """``attempt`` 之前该步骤最近一次留下的快照；没有则空字典。
+
+        只服务于「做了一半的步骤」：例如 FAQ 分段抽取失败时会把已完成段写进快照，
+        本轮重跑据此跳过那些段。取最近一条带 ``output`` 的记录——更早的轮次可能
+        对应另一份正文，混进来会让切片与本次解析对不上。
+
+        Args:
+            job_id: 解析任务 id。
+            step: 步骤名（如 ``faq``）。
+            attempt: 本轮轮次；只取比它更早的轮次。
+
+        Returns:
+            dict[str, Any]: 该步骤的续跑快照；没有时为空字典。
+        """
+        async with async_session_factory() as session:
+            rows = await KbParseStepCRUD(session).get_list(
+                job_id=job_id,
+                step=step,
+                order_by=[("attempt", "desc"), ("id", "desc")],
+                raw_filters=[KbParseStepModel.attempt < attempt],
+            )
+        for row in rows:
+            if row.output:
+                return dict(row.output)
+        return {}
 
     async def stalled_step(self, job_id: str, *, timeout_seconds: float) -> KbParseStepModel | None:
         """返回该任务最早一条「running 且已超时」的步骤；没有则 None（看门狗用）。"""

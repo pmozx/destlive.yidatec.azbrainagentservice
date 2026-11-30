@@ -4,9 +4,14 @@
 ``test_parse_job.py`` / ``test_parse_job_admin.py`` 的端到端用例分开写。
 """
 
+import re
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from app.config.setting import settings
+from app.core.agents import PURPOSE_PARSE_FAQ, build_profile
 from app.core.exceptions import CustomException
 from app.core.rag.parsers import ParsedDocument
 from app.modules.kb.parse_job import runner
@@ -20,6 +25,7 @@ from app.modules.kb.parse_job.step import (
     STEP_PAGES,
     STEP_PERSIST,
     STEP_PREPROCESS,
+    STEP_PROGRESS,
     STEP_SUGGEST,
 )
 
@@ -157,8 +163,13 @@ class _LedgerStepService:
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        self.outputs: dict[str, dict[str, Any]] = {}
         self._step = ""
         self._seq = 0
+
+    async def last_output(self, job_id: str, *, step: str, attempt: int) -> dict[str, Any]:
+        """替身：续跑快照由用例预置在 ``outputs`` 里。"""
+        return dict(self.outputs.get(step) or {})
 
     async def start(
         self, *, job_id: str, attempt: int, step: str, detail: dict[str, Any] | None = None
@@ -344,3 +355,149 @@ async def test_chunk_reads_pages_from_marked_body(monkeypatch) -> None:
     assert state.chunks and all(row["page_from"] == 4 for row in state.chunks)
     assert all(row["page_to"] == row["page_from"] for row in state.chunks)
     assert all("<<<PAGE" not in row["content"] for row in state.chunks)
+
+
+def _faq_scene(monkeypatch) -> None:
+    """FAQ 场景替身：模板渲染与档案固定，只验编排不验提示词。"""
+    assets = SimpleNamespace(
+        template=SimpleNamespace(render=lambda overrides: "FAQ 骨架"),
+        profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
+        label="parse-faq_v2",
+    )
+
+    class _Runtime:
+        async def scene(self, scene_key: str) -> Any:
+            return assets
+
+    monkeypatch.setattr(runner, "get_agent_runtime", lambda: _Runtime())
+
+
+def _faq_document(pages: int = 3) -> str:
+    """每页一块等长正文：预算设成一块大小，切出来就是一段一页。"""
+    return "\n".join(
+        f"<<<PAGE {page}>>>\n第{page}页正文" + "。" * 30 for page in range(1, pages + 1)
+    )
+
+
+def _faq_row(page: int) -> dict[str, Any]:
+    """一条最简 FAQ 切片，页码取自页标记。"""
+    return {
+        "seq": 1,
+        "heading": f"第{page}页的问题？",
+        "content": "答案正文完整。",
+        "source_type": "text",
+        "page_from": page,
+        "page_to": page,
+    }
+
+
+def _page_of(text: str) -> int:
+    """从片段正文读出页标记，给桩回答编号。"""
+    match = re.search(r"<<<PAGE (\d+)>>>", text)
+    assert match, text
+    return int(match.group(1))
+
+
+async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypatch) -> None:
+    """分段抽取中途失败：任务失败，但已完成段必须写进续跑快照。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    _faq_scene(monkeypatch)
+    ledger = _install_ledger(monkeypatch)
+
+    async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        page = _page_of(text)
+        if page == 2:
+            raise CustomException(msg="上游抖动。", status_code=502)
+        return [_faq_row(page)], []
+
+    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(3)
+
+    with pytest.raises(CustomException):
+        await runner._step_faq(state)
+
+    row = ledger.rows[STEP_FAQ]
+    assert row["status"] == "failed"
+    assert row["output"]["done_segments"] == 1
+    assert [item["heading"] for item in row["output"]["chunks"]] == ["第1页的问题？"]
+
+
+async def test_faq_step_extracts_only_missing_segments_on_resume(monkeypatch) -> None:
+    """带上一轮快照重跑：已完成段不再调模型，合并后仍按序编号。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    _faq_scene(monkeypatch)
+    ledger = _install_ledger(monkeypatch)
+    called: list[int] = []
+
+    async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        page = _page_of(text)
+        called.append(page)
+        return [_faq_row(page)], []
+
+    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(3)
+    state.faq_resume = {
+        "chunks": [_faq_row(1)],
+        "warnings": ["上一轮的告警"],
+        "done_segments": 1,
+    }
+
+    await runner._step_faq(state)
+
+    assert called == [2, 3]
+    assert [item["heading"] for item in state.chunks] == [
+        "第1页的问题？",
+        "第2页的问题？",
+        "第3页的问题？",
+    ]
+    assert [item["seq"] for item in state.chunks] == [1, 2, 3]
+    assert "上一轮的告警" in state.warnings
+    assert ledger.rows[STEP_FAQ]["output"]["chunks"] == state.chunks
+
+
+async def test_segment_progress_interpolates_between_artifacts_and_faq(monkeypatch) -> None:
+    """分段进度落在 artifacts..faq 之间：长文档抽取期间页面不能一直不动。"""
+    service = _NullJobService()
+    monkeypatch.setattr(runner.pipeline, "PARSE_JOB_SERVICE", service)
+    floor = STEP_PROGRESS[STEP_ARTIFACTS]
+    ceiling = STEP_PROGRESS[STEP_FAQ]
+
+    await runner._segment_progress(_request(attempt=2), 1, 4)
+    await runner._segment_progress(_request(attempt=2), 4, 4)
+
+    assert service.progress == [floor + (ceiling - floor) // 4, ceiling]
+
+
+async def test_run_parse_job_loads_faq_resume_only_from_a_faq_resume_point(monkeypatch) -> None:
+    """从 FAQ 续跑才带回已完成段；从更早步骤重跑不带（正文可能已经变了）。"""
+    snapshots: list[dict[str, Any]] = []
+
+    async def handler(state: ParseState) -> None:
+        snapshots.append(dict(state.faq_resume))
+
+    async def resume_at_faq(
+        request: ParseRequest, steps: tuple[str, ...]
+    ) -> tuple[int, dict[str, dict[str, Any]]]:
+        return steps.index(STEP_FAQ), {}
+
+    async def resume_at_pages(
+        request: ParseRequest, steps: tuple[str, ...]
+    ) -> tuple[int, dict[str, dict[str, Any]]]:
+        return steps.index(STEP_PAGES), {}
+
+    ledger = _LedgerStepService()
+    ledger.outputs[STEP_FAQ] = {"chunks": [_faq_row(1)], "done_segments": 1}
+    monkeypatch.setattr(runner, "_STEP_HANDLERS", {step: handler for step in PARSE_STEPS})
+    monkeypatch.setattr(runner.pipeline, "STEP_SERVICE", ledger)
+    monkeypatch.setattr(runner.pipeline, "PARSE_JOB_SERVICE", _NullJobService())
+
+    monkeypatch.setattr(runner, "_resume_point", resume_at_faq)
+    await run_parse_job(_request(resource_type="faq"))
+    assert snapshots[0] == {"chunks": [_faq_row(1)], "done_segments": 1}
+
+    snapshots.clear()
+    monkeypatch.setattr(runner, "_resume_point", resume_at_pages)
+    await run_parse_job(_request(resource_type="faq"))
+    assert snapshots[0] == {}

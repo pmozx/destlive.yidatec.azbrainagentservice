@@ -175,7 +175,10 @@ class Settings(BaseSettings):
         default=120,
         description="分片最小长度（字符数）：末片低于该值并回前一片，避免短残片占一条 seq；取值不超过 PARSE_CHUNK_SIZE",
     )
-    PARSE_FAQ_MAX_CHARS: int = Field(default=30000, description="FAQ 提取时送给模型的文档正文上限（字符数），超出截断并告警")
+    PARSE_FAQ_MAX_CHARS: int = Field(
+        default=30000,
+        description="FAQ 分段抽取的单段正文上限（字符数）：按页边界切段，段间重叠 1 页，不再截断丢内容",
+    )
     PARSE_FAQ_TIMEOUT: float = Field(
         default=300.0,
         description="FAQ 提取调用模型的整体预算（秒）：流式响应的读超时会被每片数据重置，没有总预算就会无限期挂着",

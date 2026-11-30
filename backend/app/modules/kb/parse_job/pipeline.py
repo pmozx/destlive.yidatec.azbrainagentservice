@@ -279,7 +279,8 @@ async def build_faq_chunks(
     配置表，只负责合成与一次调用——这样「改模板就改行为」对 FAQ 与问答是同一份保证。
 
     Args:
-        document_text: 已归一化的文档正文，超长时按 ``PARSE_FAQ_MAX_CHARS`` 截断。
+        document_text: 一段待抽取的正文；分段由调用方负责，本函数只在超出
+            ``PARSE_FAQ_MAX_CHARS`` 时做兜底截断（重叠与标记开销可能让某段略超预算）。
         prompt_text: 契约下发的业务约束原文。
         bone: 骨架正文（模板发布版，调用方已按本轮语言渲染）。
         profile: 本场景的模型档案（模型键、采样参数、预算）。
@@ -334,8 +335,8 @@ async def build_faq_chunks(
         warnings.append(
             f"FAQ 提取结果中有 {out_of_range} 个页码超出 1..{page_count}，已夹取到边界。"
         )
-    if not chunks:
-        raise CustomException(msg="FAQ 提取结果为空：未找到有效的问题与答案。", status_code=status.HTTP_502_BAD_GATEWAY)
+    # 空结果不算失败：单段为空是正常的（模型在这段确实没找到问答），
+    # 「整份文档一条都没抽到」由分段编排层在合并去重之后统一判定
     return chunks, warnings
 
 
