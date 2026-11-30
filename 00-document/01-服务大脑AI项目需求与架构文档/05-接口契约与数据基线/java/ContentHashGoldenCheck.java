@@ -27,24 +27,21 @@ import java.util.Locale;
 public final class ContentHashGoldenCheck {
 
     /**
-     * 参与摘要的切片投影：只有 R1 规定的 5 个字段。
+     * 参与摘要的切片投影：只有 R1 规定的 3 个字段。
      *
-     * <p>调用方实体里的 chunk_id / source_type / 任何信封字段都不要传进来 —— 它们不参与摘要。
+     * <p>调用方实体里的 page_from / page_to / chunk_id / source_type / 任何信封字段都不要传进来
+     * —— 它们不参与摘要（页码会被修正，算进来会让「只改页码」表现为内容变更）。
      * 字段为 null 表示「缺省」，序列化为 JSON null（R3/R4）。
      */
     public static final class Chunk {
         public final Integer seq;
         public final String heading;
         public final String content;
-        public final Integer pageFrom;
-        public final Integer pageTo;
 
-        public Chunk(Integer seq, String heading, String content, Integer pageFrom, Integer pageTo) {
+        public Chunk(Integer seq, String heading, String content) {
             this.seq = seq;
             this.heading = heading;
             this.content = content;
-            this.pageFrom = pageFrom;
-            this.pageTo = pageTo;
         }
     }
 
@@ -64,11 +61,9 @@ public final class ContentHashGoldenCheck {
                 sb.append(',');
             }
             Chunk c = ordered.get(i);
-            // 键必须按字典序：content, heading, page_from, page_to, seq（等价 Python sort_keys=True）
+            // 键必须按字典序：content, heading, seq（等价 Python sort_keys=True）；页码不进摘要
             sb.append("{\"content\":").append(jsonString(c.content))
               .append(",\"heading\":").append(jsonString(c.heading))
-              .append(",\"page_from\":").append(jsonNumber(c.pageFrom))
-              .append(",\"page_to\":").append(jsonNumber(c.pageTo))
               .append(",\"seq\":").append(jsonNumber(c.seq))
               .append('}');
         }
@@ -156,34 +151,34 @@ public final class ContentHashGoldenCheck {
         // A 契约示例最小集
         ok &= check(
                 "A 契约示例最小集",
-                Arrays.asList(new Chunk(1, "VPN 申请流程", "在服务台提交 VPN 申请，由负责人审核后开通账号。", 1, 1)),
-                "sha256:eb974d9b9de62497d78e898054174a52ae6bb75e269d60aa851c216b328284a7");
+                Arrays.asList(new Chunk(1, "VPN 申请流程", "在服务台提交 VPN 申请，由负责人审核后开通账号。")),
+                "sha256:fee259878a99e26345a9c75dcc47e4cc87bed977211809143847ecfb51620e12");
 
-        // B 只传必填字段：heading / page_from / page_to 为 null
+        // B 只传必填字段：heading 为 null
         ok &= check(
                 "B 只传必填字段（null 填充，不省略键）",
-                Arrays.asList(new Chunk(1, null, "重置密码：在自助门户提交工单，5 分钟内生效。", null, null)),
-                "sha256:005f0e403239f714c1fb922acdda1e213035c786fb7329ea6f51bf2077bce621");
+                Arrays.asList(new Chunk(1, null, "重置密码：在自助门户提交工单，5 分钟内生效。")),
+                "sha256:86e0ae60d0e1257c6a0543a9d9c4c22b6a82375b16e93a2ce49406ee357159ae");
 
         // C 输入顺序颠倒：seq=2 在前，结果必须与升序一致
         ok &= check(
                 "C 输入顺序颠倒（按 seq 排序）",
                 Arrays.asList(
-                        new Chunk(2, "二", "第二段。", 2, 2),
-                        new Chunk(1, "一", "第一段。", 1, 1)),
-                "sha256:cb2924599b01161989d789329d8fc18df9fe7bfc4a5679cc9ed0a0357df88b57");
+                        new Chunk(2, "二", "第二段。"),
+                        new Chunk(1, "一", "第一段。")),
+                "sha256:45dc1d78f73cb0a002b92380504911596b350e58166dfa7ed04ffc8b611d3e14");
 
         // D 显式 null 与缺省等价（本实现里两者都是 null 入参）
         ok &= check(
                 "D 显式 null 与缺省等价",
-                Arrays.asList(new Chunk(1, null, "无小标题正文。", null, null)),
-                "sha256:05d4ef3491dfa2b1ed471a964dcd26ef3869cefd1e286c7860171b23af3d3546");
+                Arrays.asList(new Chunk(1, null, "无小标题正文。")),
+                "sha256:406b37a8a3a826beee615fe908600e228adb0580167583cbfc282391773e58d2");
 
-        // E chunk_id 不参与摘要：Chunk 不含 id 字段，带 id 的实体只投影 5 个字段（结果应等于 A）
+        // E chunk_id 与页码都不参与摘要：Chunk 不含 id / 页码字段，带它们的实体只投影 3 个字段（结果应等于 A）
         ok &= check(
-                "E chunk_id 不参与摘要（与 A 同值）",
-                Arrays.asList(new Chunk(1, "VPN 申请流程", "在服务台提交 VPN 申请，由负责人审核后开通账号。", 1, 1)),
-                "sha256:eb974d9b9de62497d78e898054174a52ae6bb75e269d60aa851c216b328284a7");
+                "E chunk_id 与页码不参与摘要（与 A 同值）",
+                Arrays.asList(new Chunk(1, "VPN 申请流程", "在服务台提交 VPN 申请，由负责人审核后开通账号。")),
+                "sha256:fee259878a99e26345a9c75dcc47e4cc87bed977211809143847ecfb51620e12");
 
         // F 空集合：03.1/03.3 请求本身不接受空 chunks（400），此值仅供规则完备性自测
         ok &= check(
