@@ -31,11 +31,10 @@ _PIECE_SEPARATOR = "\n"
 
 @dataclass(frozen=True)
 class FaqSegment:
-    """一段待抽取的正文与它覆盖的页号（页码是全局的，重编号不在本层做）。"""
+    """一段待抽取的正文（页码是全局的，就在正文的页标记里，不另行记录）。"""
 
     index: int
     text: str
-    pages: tuple[int, ...]
 
 
 def split_faq_segments(text: str, *, max_chars: int) -> list[FaqSegment]:
@@ -70,7 +69,7 @@ def split_faq_segments(text: str, *, max_chars: int) -> list[FaqSegment]:
         groups.append(current)
 
     return [
-        FaqSegment(index=index, text=_PIECE_SEPARATOR.join(items), pages=_pages(items))
+        FaqSegment(index=index, text=_PIECE_SEPARATOR.join(items))
         for index, items in enumerate(groups)
     ]
 
@@ -144,14 +143,3 @@ def _cut_after_line(text: str, room: int) -> int:
         return len(text)
     edge = text.rfind("\n", 0, room + 1)
     return edge + 1 if edge >= room // 2 else room
-
-
-def _pages(blocks: Sequence[str]) -> tuple[int, ...]:
-    """按出现顺序收集该段的页号（去重），供日志与覆盖指标使用。"""
-    pages: list[int] = []
-    for block in blocks:
-        for value in PAGE_MARKER_RE.findall(block):
-            page = int(value)
-            if page not in pages:
-                pages.append(page)
-    return tuple(pages)

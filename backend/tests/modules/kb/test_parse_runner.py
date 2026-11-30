@@ -476,6 +476,36 @@ async def test_faq_step_extracts_only_missing_segments_on_resume(monkeypatch) ->
     assert ledger.rows[STEP_FAQ]["output"]["chunks"] == state.chunks
 
 
+async def test_faq_step_passes_page_count_as_pages_not_layout_blocks(monkeypatch) -> None:
+    """页号上界是页数（``max(页号)+1``），不是版面块数：一页多块时块数远多于页数。"""
+    seen: list[dict[str, Any]] = []
+    assets = SimpleNamespace(
+        template=SimpleNamespace(render=lambda overrides: seen.append(dict(overrides)) or "FAQ 骨架"),
+        profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
+        label="parse-faq_v2",
+    )
+
+    class _Runtime:
+        async def scene(self, scene_key: str) -> Any:
+            return assets
+
+    monkeypatch.setattr(runner, "get_agent_runtime", lambda: _Runtime())
+    _install_ledger(monkeypatch)
+
+    async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        return [_faq_row(1)], []
+
+    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(2)
+    # 两页各三块：块数 6，页数 2；拿块数当页数会让模型以为还有 4 页可报
+    state.page_map = [("a", 0), ("b", 0), ("c", 0), ("d", 1), ("e", 1), ("f", 1)]
+
+    await runner._step_faq(state)
+
+    assert seen[0]["page_count"] == 2
+
+
 async def test_segment_progress_interpolates_between_artifacts_and_faq(monkeypatch) -> None:
     """分段进度落在 artifacts..faq 之间：长文档抽取期间页面不能一直不动。"""
     service = _NullJobService()

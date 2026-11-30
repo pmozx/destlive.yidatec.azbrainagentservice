@@ -68,9 +68,9 @@
 
 **解析请求（parse request）** —— 一次执行的全部输入，不可变值对象。三类字段：任务身份（`job_id` / `attempt` / `from_step`）、原件来源（`data` / `object_key` / `file_url`；`data` 为空表示流水线自己按后两者取）、产物口径（`resource_type` / `chunk_enabled` / `prompt_text` / `model_key` / `metadata` / `language`）。`failure_code` / `failure_message` 没有默认值：它们要落库并按契约 `#02` 原样回传，属于调用方的词汇，领域层不预设。
 
-**跨步状态（parse state）** —— 步骤之间流转的东西，**只装产物**：正文、页码映射、告警、切片、页图、归档产物、建议，以及三个不进快照的中间对象（原件字节、预处理结果、解析器对象）。步骤序号与剩余步骤不计入——顺序属于执行器。
+**跨步状态（parse state）** —— 步骤之间流转的东西，**只装产物**：正文、页码映射、告警、切片、页图、归档产物、建议，以及 FAQ 分段抽取已完成的那几段（失败重跑只补缺段用）；另有三个不进快照的中间对象（原件字节、预处理结果、解析器对象）。步骤序号与剩余步骤不计入——顺序属于执行器。
 
-**续跑快照（resume snapshot）** —— 步骤台账 `output` 列里可 JSON 化的那部分，是续跑的唯一依据。`source` / `preprocessed` / `document` / `chunked` 不进快照，所以 `preprocess` / `extract` / `artifacts` 必须同轮执行（`_resume_point` 强制把起点回退到 0）；`chunk` 不受此限，它只需要正文。
+**续跑快照（resume snapshot）** —— 步骤台账 `output` 列里可 JSON 化的那部分，是续跑的唯一依据。`source` / `preprocessed` / `document` / `chunked` 不进快照，所以 `preprocess` / `extract` / `artifacts` 必须同轮执行（`_resume_point` 强制把起点回退到 0）；`chunk` 不受此限，它只需要正文。`faq` 是分段抽取，失败那一轮的快照保留已完成段，重跑读回来只补缺段。
 
 **页标记（page marker）** —— 解析中间态正文里独占一行的 `<<<PAGE n>>>`，由服务端按版面块生成，是页码的唯一来源。它不是正文的一部分：切片正文、向量与内容摘要都必须先剥离它。页码不是「算出来的」，而是「标记给出来的」——这条区分是整个页码链路的立命之本。
 

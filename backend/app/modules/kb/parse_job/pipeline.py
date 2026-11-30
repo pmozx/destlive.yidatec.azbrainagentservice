@@ -53,7 +53,7 @@ from app.core.rag import parse_and_chunk  # noqa: F401  runner 与测试经本�
 from app.core.rag.page_render import render_pdf_pages
 
 from ..parse_result.preview import upload_pages
-from .page_marks import strip_markers
+from .page_marks import leading_page, strip_markers
 from .service import KbParseJobService
 from .step import KbParseStepService
 
@@ -153,12 +153,14 @@ def build_result_chunks(
     *,
     enabled: bool,
 ) -> list[dict[str, Any]]:
-    """把分片投影成产物结构：``seq`` 从 1 起，页码由片内页标记读出。
+    """把分片投影成产物结构：``seq`` 从 1 起，页码由片首页标记读出。
 
     页码口径（见 :mod:`app.modules.kb.parse_job.page_marks`）：
 
-    - 片内有标记：取**第一个**页号，跨页分片按起始页归属，``page_to`` 恒等于它；
-    - 片内无标记：沿用前一片的页号（标记只标页首，正文延续不会重复标）；
+    - **片首即标记**：本片从该页起头，取它，``page_to`` 恒等于它；
+    - 片内后段才出现标记（跨页分片）：记**起始页**，即沿用前一片的页号——片内那个
+      标记属于下一页，拿它当本片页码会整体往后推一页；
+    - 片内无标记：同样沿用前一片（标记只标页首，正文延续不会重复标）；
     - 全文无标记（txt/md/csv 等无分页文档）：恒为第 1 页。
 
     标记是定位用的脚手架：投影前必须剥离，``content`` 与向量都不能带它。
@@ -175,9 +177,10 @@ def build_result_chunks(
     rows: list[dict[str, Any]] = []
     current_page = 1
     for chunk in pieces:
-        content, pages = strip_markers(chunk.content)
-        if pages:
-            current_page = pages[0]
+        start_page = leading_page(chunk.content)
+        if start_page is not None:
+            current_page = start_page
+        content, _ = strip_markers(chunk.content)
         item: dict[str, Any] = {
             "seq": chunk.index + 1,
             "content": content,
@@ -224,11 +227,12 @@ def _page_int(value: Any) -> int | None:
 
 
 def _faq_page(item: dict[str, Any], page_count: int) -> tuple[int, int] | None:
-    """从 ``pages`` 取最小页，返回 ``(页号, 越界元素数)``；没有可用页码返回 ``None``。
+    """从 ``pages`` 取最小页，返回 ``(页号, 越界元素数)``；有分页但没可用页码返回 ``None``。
 
-    GSI 口径：跨页取最小页、不接受区间。``page_count`` 为 0 表示该文档没有分页信息，
-    此时模型回报的任何页码都不可校验，统一按第 1 页记；否则越界元素夹取到 1..N
-    并计数（每个元素一次），由调用方汇总进告警。
+    GSI 口径：跨页取最小页、不接受区间。``page_count`` 为 0 表示该文档没有分页信息：
+    正文里没有标记可供模型指认，所以**不要求**它回报页码——给了也只按第 1 页记，
+    没给同样记第 1 页（否则无分页文档的 FAQ 会因缺页码整份被跳过、最终 502）。
+    有分页时越界元素夹取到 1..N 并计数（每个元素一次），由调用方汇总进告警。
     """
     raw = item.get("pages")
     values = raw if isinstance(raw, list) else [raw]
@@ -242,10 +246,10 @@ def _faq_page(item: dict[str, Any], page_count: int) -> tuple[int, int] | None:
             out_of_range += 1
             page = min(max(page, 1), page_count)
         pages.append(page)
-    if not pages:
-        return None
     if page_count < 1:
         return 1, 0
+    if not pages:
+        return None
     return min(pages), out_of_range
 
 
@@ -311,7 +315,8 @@ async def build_faq_chunks(
         bone: 骨架正文（模板发布版，调用方已按本轮语言渲染）。
         profile: 本场景的模型档案（模型键、采样参数、预算）。
         language: 文档语言，随正文一起交给模型。
-        page_count: 文档总页数，即模型可回报的页号上界；0 表示该文档没有分页信息。
+        page_count: 文档总页数，即模型可回报的页号上界；0 表示该文档没有分页信息，
+                    此时 HumanMessage 明说页码一律写 1，``_faq_page`` 也不再校验。
 
     Returns:
         ``(chunks, warnings)``：切好的 FAQ 切片与被截断、跳条、越界夹取等提示语。
@@ -325,11 +330,15 @@ async def build_faq_chunks(
         )
 
     client = get_llm_client()
+    # 无分页文档（txt/md/csv）正文里没有任何页标记：必须明说「页码写 1」，
+    # 否则模板要求 pages 非空、正文又不给标记，模型只能交白卷（整份 0 条 → 502）
+    if page_count:
+        page_hint = f"文档共 {page_count} 页，页码取值 1..{page_count}。"
+    else:
+        page_hint = "文档没有分页信息，pages 一律写 [1]。"
     messages = [
         SystemMessage(content=compose_system_prompt(bone, prompt_text)),
-        HumanMessage(
-            content=f"文档语言：{language}\n文档共 {max(page_count, 1)} 页\n\n文档正文：\n{text}"
-        ),
+        HumanMessage(content=f"文档语言：{language}\n{page_hint}\n\n文档正文：\n{text}"),
     ]
     # 档案的预算由用途决定（PARSE_FAQ_TIMEOUT）；档案没写时按配置兜底，读数口径与旧版一致
     timeout = profile.timeout or settings.PARSE_FAQ_TIMEOUT

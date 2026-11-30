@@ -42,6 +42,31 @@ class FaqExtractionSink:
     done_segments: int = 0
     total_segments: int = 0
 
+    def snapshot(self) -> dict[str, Any]:
+        """续跑快照：只装已完成段的切片、告警与段数，全部可 JSON 化。
+
+        快照与恢复必须是同一份形状：失败时写它、重跑时读它，两边只认这三个键。
+        """
+        return {
+            "chunks": self.chunks,
+            "warnings": self.warnings,
+            "done_segments": self.done_segments,
+        }
+
+    @classmethod
+    def from_snapshot(cls, data: dict[str, Any] | None) -> "FaqExtractionSink":
+        """按上一轮的快照恢复进度落点；缺字段一律按「没做过」处理。
+
+        Args:
+            data: 上一轮失败时写入的快照；``None`` 或空表表示从头抽取。
+        """
+        payload = data or {}
+        return cls(
+            chunks=list(payload.get("chunks") or []),
+            warnings=list(payload.get("warnings") or []),
+            done_segments=int(payload.get("done_segments") or 0),
+        )
+
 
 async def extract_faq(
     document_text: str,

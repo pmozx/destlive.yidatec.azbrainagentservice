@@ -486,6 +486,21 @@ def test_faq_chunks_skips_entries_without_page() -> None:
     assert skipped == 3
 
 
+def test_faq_chunks_feeds_unpaginated_documents_page_one() -> None:
+    """无分页文档（page_count=0）：模型不给 pages 也记第 1 页，不能整份被跳过。
+
+    正文里没有页标记可指认，模板又要求 pages 非空；若这里仍按「缺页码」丢条，
+    txt/md 的 FAQ 会一条不剩并最终 502。
+    """
+    chunks, skipped, out_of_range = pipeline._faq_chunks(
+        [{"question": "纯文本的问题？", "answer": "答案正文完整。"}],
+        page_count=0,
+    )
+
+    assert skipped == 0 and out_of_range == 0
+    assert (chunks[0]["page_from"], chunks[0]["page_to"]) == (1, 1)
+
+
 def test_file_size_limit_allows_the_documented_200mb(monkeypatch) -> None:
     """200MB 可受理、+1 字节按超限拒绝：上限与第三方解析服务的单文件上限对齐。"""
     monkeypatch.setattr(settings, "PARSE_MAX_FILE_BYTES", 200 * 1024 * 1024)
@@ -581,7 +596,7 @@ def _piece(index: int, content: str) -> TextChunk:
 
 
 def test_build_result_chunks_reads_pages_from_markers() -> None:
-    """片内有标记取首个页号；片内无标记沿用前一片；正文剥离标记。"""
+    """片首即标记取该页号；片内无标记沿用前一片；正文剥离标记。"""
     pieces = [
         _piece(0, "<<<PAGE 2>>>\n跨页开始，终于第 3 页。"),
         _piece(1, "承接上一页的正文。"),
@@ -593,6 +608,24 @@ def test_build_result_chunks_reads_pages_from_markers() -> None:
     assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (7, 7)]
     assert all("<<<PAGE" not in row["content"] for row in rows)
     assert [row["seq"] for row in rows] == [1, 2, 3]
+
+
+def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> None:
+    """跨页分片记起始页：片内后段的标记属于下一页，不能拿来当本片页码。
+
+    切块边界与页边界无关，一个分片常常从页中起头、又跨进下一页；这时片首没有标记，
+    页码必须沿用前一片（= 本片起始页），否则整条链路的页码都会晚一页。
+    """
+    pieces = [
+        _piece(0, "<<<PAGE 2>>>\n页 2 的前半。"),
+        _piece(1, "页 2 的后半。\n<<<PAGE 3>>>\n页 3 的前半。"),
+        _piece(2, "<<<PAGE 3>>>\n页 3 从页首开始的分片。"),
+    ]
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (3, 3)]
+    assert all("<<<PAGE" not in row["content"] for row in rows)
 
 
 def test_build_result_chunks_defaults_to_page_one_without_markers() -> None:

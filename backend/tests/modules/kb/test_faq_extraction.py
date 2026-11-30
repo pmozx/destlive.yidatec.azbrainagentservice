@@ -31,6 +31,16 @@ def _page_of(text: str) -> int:
     return int(match.group(1))
 
 
+def _pages_of(text: str) -> tuple[int, ...]:
+    """段内页标记按出现顺序去重：段覆盖哪些页只看正文里的标记。"""
+    pages: list[int] = []
+    for value in PAGE_MARKER_RE.findall(text):
+        page = int(value)
+        if page not in pages:
+            pages.append(page)
+    return tuple(pages)
+
+
 def _row(page: int) -> dict:
     """一条最简 FAQ 切片：页码取页标记，方便断言每段各回来一条。"""
     return {
@@ -55,7 +65,7 @@ def test_split_faq_segments_overlaps_one_page_between_segments() -> None:
 
     segments = split_faq_segments(text, max_chars=len(blocks[0]) * 2 + 2)
 
-    assert [segment.pages for segment in segments] == [(1, 2), (2, 3), (3, 4)]
+    assert [_pages_of(segment.text) for segment in segments] == [(1, 2), (2, 3), (3, 4)]
     # 重叠只在段与段之间：第二段以上一段最后一页开头
     assert segments[1].text.startswith(blocks[1])
     assert [segment.index for segment in segments] == [0, 1, 2]
@@ -68,7 +78,7 @@ def test_split_faq_segments_hard_splits_an_oversized_page() -> None:
     segments = split_faq_segments(page, max_chars=200)
 
     assert len(segments) > 1
-    assert all(segment.pages == (7,) for segment in segments)
+    assert all(_pages_of(segment.text) == (7,) for segment in segments)
     assert all(segment.text.lstrip().startswith("<<<PAGE 7>>>") for segment in segments)
     # 余量只来自片间补的标记与换行，不应出现「整页塞进一段」
     assert all(len(segment.text) <= 200 + len("\n<<<PAGE 7>>>") for segment in segments)

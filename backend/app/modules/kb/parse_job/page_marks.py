@@ -110,8 +110,8 @@ def _missing_warning(missing: Sequence[int]) -> str:
 def strip_markers(content: str) -> tuple[str, list[int]]:
     """剥离正文里的页标记，返回 ``(干净正文, 出现过的页号)``。
 
-    页号按出现顺序返回：调用方用第一个页号作为该切片的 ``page_from``（跨页取起始页），
-    用最后一个页号推进「下一页」的游标。
+    页号按出现顺序返回：调用方先用 :func:`leading_page` 判断本片是否从页首开始，
+    再用返回值做正文剥离（跨页分片按起始页归属）。
 
     Args:
         content: 可能含标记的正文片段。
@@ -126,13 +126,17 @@ def strip_markers(content: str) -> tuple[str, list[int]]:
     return _BLANK_LINES.sub("\n\n", cleaned).strip(), pages
 
 
-def has_markers(text: str) -> bool:
-    """正文是否带页标记（FAQ 侧据此决定是否要求模型自报页码）。
+def leading_page(content: str) -> int | None:
+    """分片**从页首开始**时返回该页号，否则 ``None``。
+
+    跨页分片（页尾起头、页中又出现下一页标记）必须记起始页：片内后段的标记属于
+    下一页，拿它当本片页码会把页码整体往前推一页。
 
     Args:
-        text: 待检查的正文。
+        content: 可能以页标记开头的一个分片。
 
     Returns:
-        bool: 至少出现一个页标记时为 True。
+        int | None: 首个标记的页号；分片不是从页首开始时为 ``None``。
     """
-    return bool(text and PAGE_MARKER_RE.search(text))
+    match = PAGE_MARKER_RE.match(content.lstrip())
+    return int(match.group(1)) if match else None

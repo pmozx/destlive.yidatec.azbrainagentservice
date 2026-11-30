@@ -19,7 +19,7 @@
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -394,6 +394,15 @@ async def _step_preprocess(state: ParseState) -> None:
         tracker.record(detail=detail, output=snapshot)
 
 
+def _page_total(page_map: Sequence[tuple[str, int]]) -> int:
+    """页码映射覆盖的总页数（``max(页号) + 1``，从 0 起编号；空映射为 0）。
+
+    不能取 ``len(page_map)``：映射是**版面块**到页号的投影，一页多块时块数远多于页数。
+    页数只用于两处口径——单任务规模闸门与 FAQ 的页号上界——两处必须同源。
+    """
+    return max((page for _, page in page_map), default=-1) + 1
+
+
 async def _step_extract(state: ParseState) -> None:
     """解析：优先吃预处理给的归一化字节，产出正文、页码映射与告警。"""
     request = state.request
@@ -430,7 +439,7 @@ async def _step_extract(state: ParseState) -> None:
         state.page_map = page_map
         # 单任务规模闸门：页数与正文长度解析完才知道，超限让任务 failed 并写清拆分建议
         # （不截断——截断后的产物会被当成完整内容入库）
-        page_total = max((page for _, page in page_map), default=-1) + 1
+        page_total = _page_total(page_map)
         limit_error = pipeline.document_limit_error(pages=page_total, chars=len(text))
         if limit_error:
             raise CustomException(
@@ -518,18 +527,15 @@ async def _step_faq(state: ParseState) -> None:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
-        # 页号上界来自版面块数；模板 v2 的 {{page_count}} 与 v1 的 {{language}} 都按本轮重渲染
-        page_count = len(state.page_map)
+        # 页号上界来自页码映射覆盖的页数；模板 v2 的 {{page_count}} 与 v1 的 {{language}}
+        # 都按本轮重渲染
+        page_count = _page_total(state.page_map)
         bone = assets.template.render(
             {"language": request.language, "page_count": max(page_count, 1)}
         )
         # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
         profile = assets.profile
-        sink = faq_extract.FaqExtractionSink(
-            chunks=list(state.faq_resume.get("chunks") or []),
-            warnings=list(state.faq_resume.get("warnings") or []),
-            done_segments=int(state.faq_resume.get("done_segments") or 0),
-        )
+        sink = faq_extract.FaqExtractionSink.from_snapshot(state.faq_resume)
         try:
             chunks, faq_warnings = await faq_extract.extract_faq(
                 state.text,
@@ -543,13 +549,7 @@ async def _step_faq(state: ParseState) -> None:
             )
         except Exception:
             # 已完成段必须留下：否则一次上游抖动会让整份文档从头再调一遍模型
-            tracker.record(
-                output={
-                    "chunks": sink.chunks,
-                    "warnings": sink.warnings,
-                    "done_segments": sink.done_segments,
-                }
-            )
+            tracker.record(output=sink.snapshot())
             raise
         state.chunks = chunks
         state.warnings.extend(faq_warnings)
@@ -559,7 +559,11 @@ async def _step_faq(state: ParseState) -> None:
                 "segments": sink.total_segments,
                 "template": assets.label,
             },
-            output={"chunks": chunks, "warnings": state.warnings},
+            output={
+                "chunks": chunks,
+                "warnings": state.warnings,
+                "done_segments": sink.total_segments,
+            },
         )
 
 
