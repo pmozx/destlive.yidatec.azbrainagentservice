@@ -21,13 +21,27 @@ from app.core.validator import DateTimeStr, ensure_non_blank
 # §一  领域层 dataclass（契约写入/删除/回执/基线查询）
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-# content_hash 的固定序列化字段（顺序无关，JSON 键排序后拼接）；chunk_id 由 AI 分配，故不参与。
+# content_hash 的固定序列化字段（顺序无关，JSON 键排序后拼接）。
+# 页码（page_from / page_to）是参考信息、不是内容：重解析或换标注口径都会改页码，算进摘要
+# 会让「只改了页码」表现为内容变更（见 04-content_hash计算规则对齐确认单 v1.2 的 R1/R2）。
+# chunk_id 由 AI 分配、提交前拿不到，同样不参与。
 # 契约 03.1/03.3 与管理端正文写入共用这一份口径：各写一版会让同一份切片算出不同摘要。
-ENTRY_HASH_FIELDS: tuple[str, ...] = ("seq", "heading", "content", "page_from", "page_to")
+ENTRY_HASH_FIELDS: tuple[str, ...] = ("seq", "heading", "content")
 
 
 def canonical_content_hash(chunks: Iterable[Any]) -> str:
-    """按固定规则计算整包摘要：按 ``seq`` 排序后对确定字段做 JSON（键排序、紧凑分隔符）。"""
+    """按固定规则计算整包摘要：按 ``seq`` 排序后对 :data:`ENTRY_HASH_FIELDS` 做 JSON。
+
+    序列化口径（与 GSI 对齐的字节级约定）：键按字典序、紧凑分隔符、非 ASCII 原样输出、
+    缺省字段输出 ``null`` 不省略键；摘要为小写十六进制并加 ``sha256:`` 前缀。
+
+    Args:
+        chunks: 完整切片集合（``dict`` 或 Pydantic 模型）；只取 :data:`ENTRY_HASH_FIELDS`
+            列出的键，其余字段一概不进摘要。
+
+    Returns:
+        str: 形如 ``sha256:<64 位小写十六进制>`` 的整包摘要。
+    """
     rows: list[dict[str, Any]] = []
     for chunk in chunks:
         item = chunk.model_dump() if isinstance(chunk, BaseModel) else dict(chunk)

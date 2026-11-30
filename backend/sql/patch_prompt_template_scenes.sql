@@ -10,6 +10,8 @@
 -- 建议元数据降级为规则推导；证据二判 fail-open（按「资料够答」处理）。
 --
 -- 回滚（会删掉运维在该窗口内的手工改动，先备份）：
+--   UPDATE sbp_ai_system_prompt_template SET status = 'retired'
+--     WHERE name = 'parse_faq_extract' AND version = 2;    -- 先回落 v1
 --   DELETE FROM sbp_ai_system_agent_config WHERE agent_key IN ('parse-faq','parse-suggest','kb-grade-judge');
 --   DELETE FROM sbp_ai_system_prompt_template WHERE version = 1
 --     AND name IN ('parse_faq_extract','parse_suggested_meta','kb_grade_judge');
@@ -103,6 +105,37 @@ FROM (VALUES
 ) AS v(uuid, agent_key, agent_name, prompt_template_name, sort, description)
 WHERE NOT EXISTS (
     SELECT 1 FROM sbp_ai_system_agent_config a WHERE a.agent_key = v.agent_key
+);
+
+-- FAQ 提取模板 v2：输出增加 pages 数组（页码来自正文的 <<<PAGE n>>> 标记）
+-- 只插缺失的 name@v2；场景行 prompt_template_version 保持 0（跟随发布版，取 active 中最大版本）。
+-- 回滚：把本行 status 改回 'retired' 即回落 v1，不必删行。
+INSERT INTO sbp_ai_system_prompt_template
+    (uuid, name, module, version, template, variables, remark, status, created_time, updated_time)
+SELECT
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a74',
+    'parse_faq_extract',
+    'kb',
+    2,
+    '请从给定文档中提取常见问题（FAQ）。只依据原文作答，不得编造原文没有的事实。
+文档正文里用 <<<PAGE n>>> 标出每一页的起始位置，n 是页码，取值范围 1 到 {{page_count}}。
+输出必须是严格的 JSON 数组，每项形如 {"question": "问题标题", "answer": "答案正文", "pages": [11, 32]}；不要输出 JSON 以外的任何解释文字。
+每条必须同时满足以下要求，不满足就整条不输出，不要交半成品：
+1. question 是完整、脱离原文也能看懂的独立问句：主语或对象要写具体（文档标题、系统名、研究方法、数据集等），不得用「该研究」「本文」「上述」「它」这类没有指代的说法，也不要输出「目的是什么？」这种缺少主语的泛问；
+2. answer 必须是完整的句子，能独立回答 question：不得停在「旨在」「来自」「包括」「如下」「以及」这类话没说完的地方，不得用省略号截断，不得只写「同上」「参见上文」；
+3. answer 要给出具体的结论、名称、数值或步骤，不能只是把问题换个说法复述一遍；
+4. pages 必须是非空的整数数组，逐页列出答案内容真正出自的页（跨页就都列上，不要写成区间），只写页码数字；
+5. 答案依据落在哪一页说不清、又不是无分页文档时，跳过该条，不要猜页码；文档正文没有任何页标记（无分页文档）时，pages 一律写 [1]；
+6. 原文本身断句不完整或缺关键信息时，跳过该条，不要猜测，也不要用自己的解释去补全。
+问题与答案都使用{{language}}表述。',
+    '{"language":"中文","page_count":"1"}'::jsonb,
+    'v2：输出增加 pages 数组（答案依据所在页，服务端取最小值）；页码来自正文的 <<<PAGE n>>> 标记，无标记文档 pages 写 [1]',
+    'active',
+    now(),
+    now()
+WHERE NOT EXISTS (
+    SELECT 1 FROM sbp_ai_system_prompt_template t
+    WHERE t.name = 'parse_faq_extract' AND t.version = 2
 );
 
 COMMIT;

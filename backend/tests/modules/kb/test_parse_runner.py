@@ -4,9 +4,16 @@
 ``test_parse_job.py`` / ``test_parse_job_admin.py`` 的端到端用例分开写。
 """
 
+import re
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from app.config.setting import settings
+from app.core.agents import PURPOSE_PARSE_FAQ, build_profile
 from app.core.exceptions import CustomException
+from app.core.rag.parsers import ParsedDocument
 from app.modules.kb.parse_job import runner
 from app.modules.kb.parse_job.runner import ParseRequest, ParseState, run_parse_job
 from app.modules.kb.parse_job.step import (
@@ -18,6 +25,7 @@ from app.modules.kb.parse_job.step import (
     STEP_PAGES,
     STEP_PERSIST,
     STEP_PREPROCESS,
+    STEP_PROGRESS,
     STEP_SUGGEST,
 )
 
@@ -132,9 +140,14 @@ class _NullJobService:
 
     def __init__(self) -> None:
         self.failures: list[dict[str, Any]] = []
+        self.progress: list[int] = []
 
     async def mark_running(self, job_id: str, *, attempt: int) -> None:
         """替身：任务行已由调用方建好。"""
+
+    async def update_progress(self, job_id: str, progress: int, *, attempt: int) -> None:
+        """记下进度推进，供分段进度的用例断言。"""
+        self.progress.append(progress)
 
     async def fail(
         self, job_id: str, *, error_code: str, error_message: str, attempt: int
@@ -143,6 +156,54 @@ class _NullJobService:
         self.failures.append(
             {"job_id": job_id, "error_code": error_code, "error_message": error_message}
         )
+
+
+class _LedgerStepService:
+    """步骤台账替身：按步骤名记下 ``finish`` 的明细与续跑快照，不碰数据库。"""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.outputs: dict[str, dict[str, Any]] = {}
+        self._step = ""
+        self._seq = 0
+
+    async def last_output(self, job_id: str, *, step: str, attempt: int) -> dict[str, Any]:
+        """替身：续跑快照由用例预置在 ``outputs`` 里。"""
+        return dict(self.outputs.get(step) or {})
+
+    async def start(
+        self, *, job_id: str, attempt: int, step: str, detail: dict[str, Any] | None = None
+    ) -> int:
+        """每一步开一行，返回自增 id（内容用不上）。"""
+        self._seq += 1
+        self._step = step
+        return self._seq
+
+    async def finish(
+        self,
+        step_id: int,
+        *,
+        status: str = "succeeded",
+        detail: dict[str, Any] | None = None,
+        output: dict[str, Any] | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """按步骤名归档本步终态；同名步骤只留最后一次（单步用例足够）。"""
+        self.rows[self._step] = {
+            "status": status,
+            "detail": detail,
+            "output": output,
+            "error_message": error_message,
+        }
+
+
+def _install_ledger(monkeypatch) -> _LedgerStepService:
+    """装上步骤台账与任务服务替身，返回台账供断言。"""
+    ledger = _LedgerStepService()
+    monkeypatch.setattr(runner.pipeline, "STEP_SERVICE", ledger)
+    monkeypatch.setattr(runner.pipeline, "PARSE_JOB_SERVICE", _NullJobService())
+    return ledger
 
 
 def _recorder(step: str, calls: list[str], failures: dict[str, BaseException]):
@@ -229,3 +290,263 @@ async def test_unexpected_failure_uses_caller_message(monkeypatch) -> None:
             "error_message": "文档解析失败。",
         }
     ]
+
+
+def _parsed_document(text: str, page_map: list[tuple[str, int]]) -> ParsedDocument:
+    """造一份解析结果：只要正文、页码映射与足够短的 meta，够 extract 步用。"""
+    return ParsedDocument(
+        text=text,
+        source="guide.pdf",
+        suffix=".pdf",
+        meta={"parser": "mineru", "pages": 2},
+        page_map=page_map,
+    )
+
+
+def _stub_parse(monkeypatch, document: ParsedDocument) -> None:
+    """把 ``parse_and_chunk`` 换成只回文档的替身：extract 步只需要 document。"""
+
+    async def fake_parse(path: Any, *, data: bytes) -> SimpleNamespace:
+        return SimpleNamespace(document=document, chunks=[])
+
+    monkeypatch.setattr(runner.pipeline, "parse_and_chunk", fake_parse)
+
+
+async def test_extract_marks_pages_in_body_before_chunking(monkeypatch) -> None:
+    """解析步把页标记写进正文快照：续跑只重切片时页码也能读出来。"""
+    document = _parsed_document(
+        "# 标题\n\n第一页的正文段落，足够长。\n\n第二页的正文段落，同样足够长。",
+        [("标题", 0), ("第一页的正文段落", 0), ("第二页的正文段落", 1)],
+    )
+    _stub_parse(monkeypatch, document)
+    ledger = _install_ledger(monkeypatch)
+    state = ParseState(request=_request())
+    state.source = b"%PDF-1.4"
+
+    await runner._step_extract(state)
+
+    assert "<<<PAGE 1>>>" in state.text and "<<<PAGE 2>>>" in state.text
+    assert ledger.rows[STEP_EXTRACT]["output"]["text"] == state.text
+    assert state.warnings == []
+
+
+async def test_extract_warns_when_document_has_no_pages(monkeypatch) -> None:
+    """无版面块（txt/md/csv）不插标记，页码口径用一条告警说清。"""
+    document = _parsed_document("纯文本正文段落，长度超过二十个字符。", [])
+    _stub_parse(monkeypatch, document)
+    _install_ledger(monkeypatch)
+    state = ParseState(request=_request())
+    state.source = b"plain text"
+
+    await runner._step_extract(state)
+
+    assert "<<<PAGE" not in state.text
+    assert runner._NO_PAGINATION_WARNING in state.warnings
+
+
+async def test_chunk_reads_pages_from_marked_body(monkeypatch) -> None:
+    """切片步按带标记正文现切，投影出的页码来自标记，正文里不留标记。"""
+    _install_ledger(monkeypatch)
+    state = ParseState(request=_request(chunk_enabled=True))
+    state.text = "<<<PAGE 4>>>\n第一段正文，长度够。\n\n第二段正文，长度也够。"
+
+    await runner._step_chunk(state)
+
+    assert state.chunks and all(row["page_from"] == 4 for row in state.chunks)
+    assert all(row["page_to"] == row["page_from"] for row in state.chunks)
+    assert all("<<<PAGE" not in row["content"] for row in state.chunks)
+
+
+async def test_extract_fails_when_document_exceeds_the_page_limit(monkeypatch) -> None:
+    """超页数：解析步直接失败并给出拆分提示，不产出一份被截断的结果。"""
+    document = _parsed_document(
+        "第一页正文足够长。\n\n第二页正文足够长。\n\n第三页正文足够长。",
+        [("第一页", 0), ("第二页", 1), ("第三页", 2)],
+    )
+    _stub_parse(monkeypatch, document)
+    ledger = _install_ledger(monkeypatch)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 2)
+    state = ParseState(request=_request())
+    state.source = b"%PDF-1.4"
+
+    with pytest.raises(CustomException) as exc_info:
+        await runner._step_extract(state)
+
+    assert "拆分为多个解析任务" in exc_info.value.msg
+    assert ledger.rows[STEP_EXTRACT]["status"] == "failed"
+
+
+def _faq_scene(monkeypatch) -> None:
+    """FAQ 场景替身：模板渲染与档案固定，只验编排不验提示词。"""
+    assets = SimpleNamespace(
+        template=SimpleNamespace(render=lambda overrides: "FAQ 骨架"),
+        profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
+        label="parse-faq_v2",
+    )
+
+    class _Runtime:
+        async def scene(self, scene_key: str) -> Any:
+            return assets
+
+    monkeypatch.setattr(runner, "get_agent_runtime", lambda: _Runtime())
+
+
+def _faq_document(pages: int = 3) -> str:
+    """每页一块等长正文：预算设成一块大小，切出来就是一段一页。"""
+    return "\n".join(
+        f"<<<PAGE {page}>>>\n第{page}页正文" + "。" * 30 for page in range(1, pages + 1)
+    )
+
+
+def _faq_row(page: int) -> dict[str, Any]:
+    """一条最简 FAQ 切片，页码取自页标记。"""
+    return {
+        "seq": 1,
+        "heading": f"第{page}页的问题？",
+        "content": "答案正文完整。",
+        "source_type": "text",
+        "page_from": page,
+        "page_to": page,
+    }
+
+
+def _page_of(text: str) -> int:
+    """从片段正文读出页标记，给桩回答编号。"""
+    match = re.search(r"<<<PAGE (\d+)>>>", text)
+    assert match, text
+    return int(match.group(1))
+
+
+async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypatch) -> None:
+    """分段抽取中途失败：任务失败，但已完成段必须写进续跑快照。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    _faq_scene(monkeypatch)
+    ledger = _install_ledger(monkeypatch)
+
+    async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        page = _page_of(text)
+        if page == 2:
+            raise CustomException(msg="上游抖动。", status_code=502)
+        return [_faq_row(page)], []
+
+    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(3)
+
+    with pytest.raises(CustomException):
+        await runner._step_faq(state)
+
+    row = ledger.rows[STEP_FAQ]
+    assert row["status"] == "failed"
+    assert row["output"]["done_segments"] == 1
+    assert [item["heading"] for item in row["output"]["chunks"]] == ["第1页的问题？"]
+
+
+async def test_faq_step_extracts_only_missing_segments_on_resume(monkeypatch) -> None:
+    """带上一轮快照重跑：已完成段不再调模型，合并后仍按序编号。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    _faq_scene(monkeypatch)
+    ledger = _install_ledger(monkeypatch)
+    called: list[int] = []
+
+    async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        page = _page_of(text)
+        called.append(page)
+        return [_faq_row(page)], []
+
+    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(3)
+    state.faq_resume = {
+        "chunks": [_faq_row(1)],
+        "warnings": ["上一轮的告警"],
+        "done_segments": 1,
+    }
+
+    await runner._step_faq(state)
+
+    assert called == [2, 3]
+    assert [item["heading"] for item in state.chunks] == [
+        "第1页的问题？",
+        "第2页的问题？",
+        "第3页的问题？",
+    ]
+    assert [item["seq"] for item in state.chunks] == [1, 2, 3]
+    assert "上一轮的告警" in state.warnings
+    assert ledger.rows[STEP_FAQ]["output"]["chunks"] == state.chunks
+
+
+async def test_faq_step_passes_page_count_as_pages_not_layout_blocks(monkeypatch) -> None:
+    """页号上界是页数（``max(页号)+1``），不是版面块数：一页多块时块数远多于页数。"""
+    seen: list[dict[str, Any]] = []
+    assets = SimpleNamespace(
+        template=SimpleNamespace(render=lambda overrides: seen.append(dict(overrides)) or "FAQ 骨架"),
+        profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
+        label="parse-faq_v2",
+    )
+
+    class _Runtime:
+        async def scene(self, scene_key: str) -> Any:
+            return assets
+
+    monkeypatch.setattr(runner, "get_agent_runtime", lambda: _Runtime())
+    _install_ledger(monkeypatch)
+
+    async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        return [_faq_row(1)], []
+
+    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(2)
+    # 两页各三块：块数 6，页数 2；拿块数当页数会让模型以为还有 4 页可报
+    state.page_map = [("a", 0), ("b", 0), ("c", 0), ("d", 1), ("e", 1), ("f", 1)]
+
+    await runner._step_faq(state)
+
+    assert seen[0]["page_count"] == 2
+
+
+async def test_segment_progress_interpolates_between_artifacts_and_faq(monkeypatch) -> None:
+    """分段进度落在 artifacts..faq 之间：长文档抽取期间页面不能一直不动。"""
+    service = _NullJobService()
+    monkeypatch.setattr(runner.pipeline, "PARSE_JOB_SERVICE", service)
+    floor = STEP_PROGRESS[STEP_ARTIFACTS]
+    ceiling = STEP_PROGRESS[STEP_FAQ]
+
+    await runner._segment_progress(_request(attempt=2), 1, 4)
+    await runner._segment_progress(_request(attempt=2), 4, 4)
+
+    assert service.progress == [floor + (ceiling - floor) // 4, ceiling]
+
+
+async def test_run_parse_job_loads_faq_resume_only_from_a_faq_resume_point(monkeypatch) -> None:
+    """从 FAQ 续跑才带回已完成段；从更早步骤重跑不带（正文可能已经变了）。"""
+    snapshots: list[dict[str, Any]] = []
+
+    async def handler(state: ParseState) -> None:
+        snapshots.append(dict(state.faq_resume))
+
+    async def resume_at_faq(
+        request: ParseRequest, steps: tuple[str, ...]
+    ) -> tuple[int, dict[str, dict[str, Any]]]:
+        return steps.index(STEP_FAQ), {}
+
+    async def resume_at_pages(
+        request: ParseRequest, steps: tuple[str, ...]
+    ) -> tuple[int, dict[str, dict[str, Any]]]:
+        return steps.index(STEP_PAGES), {}
+
+    ledger = _LedgerStepService()
+    ledger.outputs[STEP_FAQ] = {"chunks": [_faq_row(1)], "done_segments": 1}
+    monkeypatch.setattr(runner, "_STEP_HANDLERS", {step: handler for step in PARSE_STEPS})
+    monkeypatch.setattr(runner.pipeline, "STEP_SERVICE", ledger)
+    monkeypatch.setattr(runner.pipeline, "PARSE_JOB_SERVICE", _NullJobService())
+
+    monkeypatch.setattr(runner, "_resume_point", resume_at_faq)
+    await run_parse_job(_request(resource_type="faq"))
+    assert snapshots[0] == {"chunks": [_faq_row(1)], "done_segments": 1}
+
+    snapshots.clear()
+    monkeypatch.setattr(runner, "_resume_point", resume_at_pages)
+    await run_parse_job(_request(resource_type="faq"))
+    assert snapshots[0] == {}

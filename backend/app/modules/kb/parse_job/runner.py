@@ -13,14 +13,16 @@
    的一部分，不能改成并行或重排。
 3. **skip 只作用于本步**：``tracker.skip()`` 之后本步不再做事，后续步骤照跑；所以
    「预处理没跑」必须让 pages 步自己看见 ``state.preprocessed is None`` 再 skip 一次。
-4. **进度只由 ``_track_step`` 推进**：失败路径不推进——那一步并没有完成。
+4. **进度只由 ``_track_step`` 与 FAQ 分段回调推进**：失败路径不推进——那一步并没有完成；
+   分段抽取期间按已完成段数在 artifacts..faq 之间插值（长文档要跑满每段模型调用）。
 """
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -37,13 +39,14 @@ from app.core.rag.page_render import extract_page_map
 from app.core.rag.parsers import ParsedDocument
 
 from ..parse_result.preview import preview_available
-from . import pipeline
+from . import faq_extract, pipeline
 from .artifacts import (
     archive_document,
     archive_normalized,
     artifacts_available,
     load_normalized,
 )
+from .page_marks import mark_pages
 from .step import (
     PARSE_STEPS,
     STEP_ARTIFACTS,
@@ -59,6 +62,10 @@ from .step import (
     STEP_SUCCEEDED,
     STEP_SUGGEST,
 )
+
+
+#: 无分页文档（txt / md / csv 等）的页码口径：没有版面块就没有页边界，统一记第 1 页
+_NO_PAGINATION_WARNING = "该文档无分页信息，页码统一记为第 1 页。"
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,7 @@ class ParseState:
     document: ParsedDocument | None = None
     chunked: ChunkedDocument | None = None
     restored_preprocess: dict[str, Any] = field(default_factory=dict)
+    faq_resume: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_snapshots(
@@ -248,11 +256,13 @@ async def _track_step(request: ParseRequest, step: str) -> AsyncIterator[_StepTr
     try:
         yield tracker
     except Exception as exc:
-        detail, _ = tracker.payload()
+        # 失败也要落快照：FAQ 分段抽取的「已完成段」全在这里，重跑只补缺段
+        detail, output = tracker.payload()
         await pipeline.STEP_SERVICE.finish(
             step_id,
             status=STEP_FAILED,
             detail=detail,
+            output=output,
             error_code=_error_code(exc, step),
             error_message=_error_message(exc),
         )
@@ -384,6 +394,15 @@ async def _step_preprocess(state: ParseState) -> None:
         tracker.record(detail=detail, output=snapshot)
 
 
+def _page_total(page_map: Sequence[tuple[str, int]]) -> int:
+    """页码映射覆盖的总页数（``max(页号) + 1``，从 0 起编号；空映射为 0）。
+
+    不能取 ``len(page_map)``：映射是**版面块**到页号的投影，一页多块时块数远多于页数。
+    页数只用于两处口径——单任务规模闸门与 FAQ 的页号上界——两处必须同源。
+    """
+    return max((page for _, page in page_map), default=-1) + 1
+
+
 async def _step_extract(state: ParseState) -> None:
     """解析：优先吃预处理给的归一化字节，产出正文、页码映射与告警。"""
     request = state.request
@@ -404,7 +423,6 @@ async def _step_extract(state: ParseState) -> None:
             raise CustomException(
                 msg="文档解析后无有效内容。", status_code=status.HTTP_400_BAD_REQUEST
             )
-        state.text = text
         page_map = list(state.document.page_map)
         page_map_source = "mineru" if page_map else ""
         # MinerU flash 模式不返回版面块，页图/目录会因缺页码而无法联动：
@@ -419,9 +437,25 @@ async def _step_extract(state: ParseState) -> None:
             else:
                 page_map_source = "pdf-text" if page_map else ""
         state.page_map = page_map
+        # 单任务规模闸门：页数与正文长度解析完才知道，超限让任务 failed 并写清拆分建议
+        # （不截断——截断后的产物会被当成完整内容入库）
+        page_total = _page_total(page_map)
+        limit_error = pipeline.document_limit_error(pages=page_total, chars=len(text))
+        if limit_error:
+            raise CustomException(
+                msg=limit_error, status_code=status.HTTP_400_BAD_REQUEST
+            )
+        # 页标记：把「这一页从哪开始」变成正文里的事实，切片与 FAQ 都只数标记，
+        # 不再拿正文回版面块做逐字反查（跨语种必落空）。标记进入 extract 快照，
+        # 续跑只重切片时也能直接读出页码。
+        marked_text, mark_warnings = mark_pages(text, page_map)
+        if not page_map:
+            mark_warnings = [_NO_PAGINATION_WARNING]
+        state.text = marked_text
         # preprocess 的告警（转换回退 / 编码归一）必须保留，不能在这里覆盖掉
         if len(text) < 20:
             state.warnings.append("解析内容过短，请人工确认解析质量。")
+        state.warnings.extend(mark_warnings)
         tracker.record(
             detail={
                 "parser": str(state.document.meta.get("parser") or ""),
@@ -432,7 +466,7 @@ async def _step_extract(state: ParseState) -> None:
                 "page_map_source": page_map_source,
             },
             output={
-                "text": text,
+                "text": marked_text,
                 "page_map": [[key, page] for key, page in page_map],
                 "warnings": state.warnings,
                 "meta": dict(state.document.meta),
@@ -465,8 +499,26 @@ async def _step_artifacts(state: ParseState) -> None:
             )
 
 
+async def _segment_progress(request: ParseRequest, done: int, total: int) -> None:
+    """分段抽取的进度回调：按已完成段数在 artifacts..faq 之间线性插值。
+
+    长文档每段都要等一次模型返回；不推进的话页面会一直停在 artifacts 的 45%。
+    """
+    if total <= 0:
+        return
+    floor = STEP_PROGRESS[STEP_ARTIFACTS]
+    ceiling = STEP_PROGRESS[STEP_FAQ]
+    await pipeline.PARSE_JOB_SERVICE.update_progress(
+        request.job_id, floor + (ceiling - floor) * done // total, attempt=request.attempt
+    )
+
+
 async def _step_faq(state: ParseState) -> None:
-    """FAQ 提取：骨架与档案取自 ``parse-faq`` 场景，契约 ``prompt_text`` 仍是业务约束。"""
+    """FAQ 提取：分段调模型 → 合并去重；中途失败把已完成段写进续跑快照。
+
+    长文档一次喂不完模型：编排层按页边界切段，这里只负责把「要调谁、进度往哪推、
+    失败了留什么」接上。已完成段落在 ``state.faq_resume`` 里，重跑只补缺段。
+    """
     request = state.request
     async with _track_step(request, STEP_FAQ) as tracker:
         if not request.prompt_text:
@@ -475,49 +527,61 @@ async def _step_faq(state: ParseState) -> None:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
-        # 骨架按本轮语言重渲染：{{language}} 是模板变量，不是调用方拼进去的字符串
-        bone = assets.template.render({"language": request.language})
+        # 页号上界来自页码映射覆盖的页数；模板 v2 的 {{page_count}} 与 v1 的 {{language}}
+        # 都按本轮重渲染
+        page_count = _page_total(state.page_map)
+        bone = assets.template.render(
+            {"language": request.language, "page_count": max(page_count, 1)}
+        )
         # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
         profile = assets.profile
-        chunks, faq_warnings = await pipeline.build_faq_chunks(
-            state.text,
-            prompt_text=request.prompt_text,
-            bone=bone,
-            profile=profile,
-            language=request.language,
-            page_map=state.page_map,
-        )
+        sink = faq_extract.FaqExtractionSink.from_snapshot(state.faq_resume)
+        try:
+            chunks, faq_warnings = await faq_extract.extract_faq(
+                state.text,
+                prompt_text=request.prompt_text,
+                bone=bone,
+                profile=profile,
+                language=request.language,
+                page_count=page_count,
+                sink=sink,
+                on_progress=partial(_segment_progress, request),
+            )
+        except Exception:
+            # 已完成段必须留下：否则一次上游抖动会让整份文档从头再调一遍模型
+            tracker.record(output=sink.snapshot())
+            raise
         state.chunks = chunks
         state.warnings.extend(faq_warnings)
         tracker.record(
-            detail={"chunks": len(chunks), "template": assets.label},
-            output={"chunks": chunks, "warnings": state.warnings},
+            detail={
+                "chunks": len(chunks),
+                "segments": sink.total_segments,
+                "template": assets.label,
+            },
+            output={
+                "chunks": chunks,
+                "warnings": state.warnings,
+                "done_segments": sink.total_segments,
+            },
         )
 
 
 async def _step_chunk(state: ParseState) -> None:
-    """文档切片：首次解析复用 extract 已切好的分片，续跑按快照正文现切。"""
+    """文档切片：始终按「带页标记的正文」现切，切片与页码一次算清。
+
+    不再复用 extract 步切好的 ``state.chunked.chunks``：那些分片来自未标记正文，
+    页码读不出来。重切一次是毫秒级成本，换来「首次解析与只重切片走同一条路径」。
+    """
     request = state.request
     async with _track_step(request, STEP_CHUNK) as tracker:
-        if state.chunked is not None:
-            # 首次解析：复用 extract 已切好的分片；页码优先用 extract 步回填后的映射
-            # （MinerU 无版面块时已由 PDF 页文本兜底）
-            pieces, page_source = (
-                state.chunked.chunks,
-                state.page_map or state.chunked.document.page_map,
+        if not state.text:
+            raise CustomException(
+                msg="续跑缺少解析快照，请从「解析」步骤重跑。",
+                status_code=status.HTTP_400_BAD_REQUEST,
             )
-        else:
-            # 续跑（仅重切片）：按快照正文现切，切片策略只在 core.rag 一处
-            if not state.text:
-                raise CustomException(
-                    msg="续跑缺少解析快照，请从「解析」步骤重跑。",
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                )
-            pieces = await asyncio.to_thread(split_text, state.text)
-            page_source = state.page_map
-        chunks = pipeline.build_result_chunks(
-            pieces, page_source, enabled=request.chunk_enabled
-        )
+        pieces = await asyncio.to_thread(split_text, state.text)
+        chunks = pipeline.build_result_chunks(pieces, enabled=request.chunk_enabled)
         if request.chunk_enabled and not chunks:
             raise CustomException(
                 msg="文档解析后未生成有效切片。",
@@ -656,6 +720,11 @@ async def run_parse_job(request: ParseRequest) -> None:
     try:
         # 快照恢复放在 try 内：脏快照与步骤失败一样，都该落成任务 failed 而不是飘进后台日志
         state = ParseState.from_snapshots(request, outputs)
+        if steps[index] == STEP_FAQ:
+            # 从 FAQ 步续跑时把上一轮已完成的段找回来：分段抽取的失败必须只补缺段
+            state.faq_resume = await pipeline.STEP_SERVICE.last_output(
+                request.job_id, step=STEP_FAQ, attempt=request.attempt
+            )
         for step_name in steps[index:]:
             await _STEP_HANDLERS[step_name](state)
     except Exception as exc:

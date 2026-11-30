@@ -124,12 +124,19 @@ def scene_params(purpose: str) -> Mapping[str, Any]:
     FAQ 抽取与建议元数据是这里的条目：同一份文档要抽出一致的结果，低温是场景要求而不是
     模型的默认脾气，所以它不该被某个模型行改掉。
 
+    问答的 ``max_tokens`` 也钉在这里：问答与 FAQ 共用同一行模型配置，行上的输出上限要为
+    FAQ 放宽；问答的口径由 ``KB_ANSWER_MAX_TOKENS`` 决定，契约的
+    ``options.max_output_tokens`` 再作为最内层单次覆盖。因此问答的 ``temperature`` 走
+    :func:`builtin_params`（允许被模型行调），``max_tokens`` 只在这里钉一次。
+
     Args:
         purpose: 模型用途标识，见 ``PURPOSES``。
 
     Returns:
         需要覆盖的生成参数；该用途没有硬性要求时是空映射。
     """
+    if purpose == PURPOSE_KB_ANSWER:
+        return {"max_tokens": settings.KB_ANSWER_MAX_TOKENS}
     if purpose == PURPOSE_PARSE_FAQ:
         return {"temperature": 0.1}
     if purpose == PURPOSE_PARSE_SUGGESTED:
@@ -143,6 +150,9 @@ def builtin_params(purpose: str) -> Mapping[str, Any]:
     这是**逐键**兜底而不是整份替换：既有部署普遍只改了配置表里的连接方式，没抄采样参数，
     整份替换会让问答默默从 ``temperature=0.2`` 变成网关默认值。
 
+    问答的输出上限不在这里：它由 :func:`scene_params` 单独钉住（判定层是场景硬性要求），
+    两处都写同一个值只会让「改哪一处才生效」变成两个答案。
+
     Args:
         purpose: 模型用途标识，见 ``PURPOSES``。
 
@@ -150,7 +160,7 @@ def builtin_params(purpose: str) -> Mapping[str, Any]:
         该用途的内置生成参数；没有内置要求时是空映射。
     """
     if purpose == PURPOSE_KB_ANSWER:
-        return {"temperature": settings.KB_ANSWER_TEMPERATURE, "max_tokens": settings.KB_ANSWER_MAX_TOKENS}
+        return {"temperature": settings.KB_ANSWER_TEMPERATURE}
     return {}
 
 

@@ -132,6 +132,23 @@ def test_scene_params_beat_table_defaults() -> None:
     assert merged["top_p"] == 0.5, "场景没声明的键照常沿用表值"
 
 
+def test_faq_uses_the_raised_row_max_tokens() -> None:
+    """FAQ 取行上的 max_tokens（放宽到 4096）：场景只管温度，不压输出上限。"""
+    merged: dict[str, Any] = merge_params(PURPOSE_PARSE_FAQ, {"max_tokens": 4096})
+
+    assert merged["max_tokens"] == 4096
+
+
+def test_chat_max_tokens_stays_on_the_purpose_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """问答与 FAQ 共用一行模型配置：行上的上限为 FAQ 放宽，问答口径仍由用途配置钉住。"""
+    monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)
+
+    merged: dict[str, Any] = merge_params(PURPOSE_KB_ANSWER, {"max_tokens": 4096, "temperature": 0.7})
+
+    assert merged["max_tokens"] == 1500
+    assert merged["temperature"] == 0.7, "场景没声明的键照常沿用表值"
+
+
 def test_unknown_config_keys_are_dropped_with_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     """连接类与流式开关不在白名单：丢弃并告警，不能让它改掉网关或落库前置条件。"""
     recorder = _Recorder()
@@ -157,7 +174,9 @@ async def test_matching_key_supplies_connection_and_defaults(monkeypatch: pytest
     assert profile.label == "deepseek-flash", "指标按模型标识归集"
     assert (profile.provider, profile.base_url, profile.api_key) == ("openai", "http://gateway.local/v1", "sk-row")
     assert profile.params["temperature"] == 0.7
-    assert profile.params["max_tokens"] == 800
+    assert profile.params["max_tokens"] == settings.KB_ANSWER_MAX_TOKENS, (
+        "行上的 max_tokens 是给 FAQ 抽取放宽的；问答口径由用途配置钉住"
+    )
     assert profile.timeout == settings.KB_LLM_TIMEOUT
 
 

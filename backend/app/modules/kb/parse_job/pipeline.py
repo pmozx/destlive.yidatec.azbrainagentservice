@@ -51,9 +51,9 @@ from app.core.messages import content_text
 from app.core.rag import TextChunk, supported_suffixes
 from app.core.rag import parse_and_chunk  # noqa: F401  runner 与测试经本模块属性取用，测试会替换它
 from app.core.rag.page_render import render_pdf_pages
-from app.utils.page_locator import PageLocator
 
 from ..parse_result.preview import upload_pages
+from .page_marks import leading_page, strip_markers
 from .service import KbParseJobService
 from .step import KbParseStepService
 
@@ -90,7 +90,7 @@ class ParseFileTooLargeError(Exception):
 
 
 def max_file_bytes() -> int:
-    """当前生效的单文件上限：取配置 ``PARSE_MAX_FILE_BYTES``（默认 150MB），运行时读取。"""
+    """当前生效的单文件上限：取配置 ``PARSE_MAX_FILE_BYTES``（默认 200MB），运行时读取。"""
     return settings.PARSE_MAX_FILE_BYTES
 
 
@@ -104,6 +104,32 @@ def validate_file_request(file_name: str, file_size: int | None) -> None:
     limit = max_file_bytes()
     if file_size is not None and file_size > limit:
         raise ParseFileTooLargeError(f"文件超过 {limit // (1024 * 1024)}MB 上限。")
+
+
+def document_limit_error(*, pages: int, chars: int) -> str | None:
+    """单任务规模判定：返回给调用方看的拒绝话术，未超限返回 ``None``。
+
+    页数与正文长度只有解析完才知道，所以这是**事后**判定：任务直接 failed 并写清
+    原因，不静默截断——截断后的产物会被当成完整内容写库，那比拒绝更难发现。
+
+    Args:
+        pages: 解析出的实际页数；0 表示该文档没有分页信息（txt/md/csv），不计页数。
+        chars: 解析出的正文字符数。
+
+    Returns:
+        str | None: 超限提示（含拆分建议），未超限为 ``None``。
+    """
+    if pages > settings.PARSE_MAX_DOC_PAGES:
+        return (
+            f"文档共 {pages} 页，超过单任务上限 {settings.PARSE_MAX_DOC_PAGES} 页；"
+            "请按章节拆分为多个解析任务后分别提交。"
+        )
+    if chars > settings.PARSE_MAX_DOC_CHARS:
+        return (
+            f"文档正文 {chars} 字符，超过单任务上限 {settings.PARSE_MAX_DOC_CHARS} 字符；"
+            "请按章节拆分为多个解析任务后分别提交。"
+        )
+    return None
 
 
 async def fetch_file(url: str, *, max_bytes: int | None = None) -> bytes:
@@ -124,29 +150,44 @@ async def fetch_file(url: str, *, max_bytes: int | None = None) -> bytes:
 
 def build_result_chunks(
     pieces: Sequence[TextChunk],
-    page_map: Sequence[tuple[str, int]],
     *,
     enabled: bool,
 ) -> list[dict[str, Any]]:
-    """把分片投影成产物结构：``seq`` 从 1 起，页码/小标题有信息才回填（无则省略）。
+    """把分片投影成产物结构：``seq`` 从 1 起，页码由片首页标记读出。
 
-    ``pieces`` 由调用方给，本函数只做投影、不承担切片策略：首次解析直接用 extract
-    步切好的分片（保住原有顺序），换切块口径重跑 chunk 步时用 ``split_text`` 现切。
+    页码口径（见 :mod:`app.modules.kb.parse_job.page_marks`）：
+
+    - **片首即标记**：本片从该页起头，取它，``page_to`` 恒等于它；
+    - 片内后段才出现标记（跨页分片）：记**起始页**，即沿用前一片的页号——片内那个
+      标记属于下一页，拿它当本片页码会整体往后推一页；
+    - 片内无标记：同样沿用前一片（标记只标页首，正文延续不会重复标）；
+    - 全文无标记（txt/md/csv 等无分页文档）：恒为第 1 页。
+
+    标记是定位用的脚手架：投影前必须剥离，``content`` 与向量都不能带它。
+
+    Args:
+        pieces: 有序分片（切块策略在 ``core.rag``，本函数只做投影）。
+        enabled: 调用方是否要切片；关掉时返回空列表。
+
+    Returns:
+        list[dict[str, Any]]: 产物切片，``seq`` 连续、页码为 1 起整数。
     """
     if not enabled:
         return []
-    locator = PageLocator(list(page_map))
     rows: list[dict[str, Any]] = []
+    current_page = 1
     for chunk in pieces:
+        start_page = leading_page(chunk.content)
+        if start_page is not None:
+            current_page = start_page
+        content, _ = strip_markers(chunk.content)
         item: dict[str, Any] = {
             "seq": chunk.index + 1,
-            "content": chunk.content,
+            "content": content,
             "source_type": "text",
+            "page_from": current_page,
+            "page_to": current_page,
         }
-        page_no = locator.locate(chunk.content)
-        if page_no is not None:
-            item["page_from"] = page_no
-            item["page_to"] = page_no
         heading = str(chunk.meta.get("section_title") or "").strip()
         if heading:
             item["heading"] = heading
@@ -173,14 +214,55 @@ def _json_array(raw: str) -> list[Any]:
     raise CustomException(msg="FAQ 提取结果不是合法的 JSON 数组。", status_code=status.HTTP_502_BAD_GATEWAY)
 
 
-def _faq_chunks(items: list[Any], *, page_map: list[tuple[str, int]]) -> tuple[list[dict[str, Any]], int]:
-    """把模型返回的问答对投影成产物切片，返回 ``(chunks, 跳过条数)``。
+def _page_int(value: Any) -> int | None:
+    """把模型给的页码归一成整数：布尔、小数与非数字文本都不算页码。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    text = str(value).strip()
+    return int(text) if re.fullmatch(r"[+-]?\d+", text) else None
 
-    跳过三类条目：非对象、缺问题或答案、答案是半句话（见 :data:`_INCOMPLETE_ANSWER_TAIL`）。
+
+def _faq_page(item: dict[str, Any], page_count: int) -> tuple[int, int] | None:
+    """从 ``pages`` 取最小页，返回 ``(页号, 越界元素数)``；有分页但没可用页码返回 ``None``。
+
+    GSI 口径：跨页取最小页、不接受区间。``page_count`` 为 0 表示该文档没有分页信息：
+    正文里没有标记可供模型指认，所以**不要求**它回报页码——给了也只按第 1 页记，
+    没给同样记第 1 页（否则无分页文档的 FAQ 会因缺页码整份被跳过、最终 502）。
+    有分页时越界元素夹取到 1..N 并计数（每个元素一次），由调用方汇总进告警。
     """
-    locator = PageLocator(page_map)
+    raw = item.get("pages")
+    values = raw if isinstance(raw, list) else [raw]
+    pages: list[int] = []
+    out_of_range = 0
+    for value in values:
+        page = _page_int(value)
+        if page is None:
+            continue
+        if page_count >= 1 and not 1 <= page <= page_count:
+            out_of_range += 1
+            page = min(max(page, 1), page_count)
+        pages.append(page)
+    if page_count < 1:
+        return 1, 0
+    if not pages:
+        return None
+    return min(pages), out_of_range
+
+
+def _faq_chunks(items: list[Any], *, page_count: int) -> tuple[list[dict[str, Any]], int, int]:
+    """把模型返回的问答对投影成产物切片，返回 ``(chunks, 跳过条数, 越界页数)``。
+
+    跳过四类条目：非对象、缺问题或答案、答案是半句话（见 :data:`_INCOMPLETE_ANSWER_TAIL`）、
+    以及没有可用 ``pages`` 的条目。页码不再反查正文：模型按模板回报答案依据所在的页，
+    服务端取最小值写入 ``page_from``，``page_to`` 恒等于它。
+    """
     chunks: list[dict[str, Any]] = []
     skipped = 0
+    out_of_range = 0
     for item in items:
         if not isinstance(item, dict):
             skipped += 1
@@ -190,18 +272,22 @@ def _faq_chunks(items: list[Any], *, page_map: list[tuple[str, int]]) -> tuple[l
         if not question or not answer or _INCOMPLETE_ANSWER_TAIL.search(answer):
             skipped += 1
             continue
+        located = _faq_page(item, page_count)
+        if located is None:
+            skipped += 1
+            continue
+        page_no, clamped = located
+        out_of_range += clamped
         row: dict[str, Any] = {
             "seq": len(chunks) + 1,
             "heading": question,
             "content": answer,
             "source_type": "text",
+            "page_from": page_no,
+            "page_to": page_no,
         }
-        page_no = locator.locate(answer)
-        if page_no is not None:
-            row["page_from"] = page_no
-            row["page_to"] = page_no
         chunks.append(row)
-    return chunks, skipped
+    return chunks, skipped, out_of_range
 
 
 async def build_faq_chunks(
@@ -211,7 +297,7 @@ async def build_faq_chunks(
     bone: str,
     profile: ModelProfile,
     language: str,
-    page_map: list[tuple[str, int]],
+    page_count: int,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """把「业务约束 + 骨架」发给模型提取 FAQ；返回 ``(chunks, warnings)``。
 
@@ -223,15 +309,17 @@ async def build_faq_chunks(
     配置表，只负责合成与一次调用——这样「改模板就改行为」对 FAQ 与问答是同一份保证。
 
     Args:
-        document_text: 已归一化的文档正文，超长时按 ``PARSE_FAQ_MAX_CHARS`` 截断。
+        document_text: 一段待抽取的正文；分段由调用方负责，本函数只在超出
+            ``PARSE_FAQ_MAX_CHARS`` 时做兜底截断（重叠与标记开销可能让某段略超预算）。
         prompt_text: 契约下发的业务约束原文。
         bone: 骨架正文（模板发布版，调用方已按本轮语言渲染）。
         profile: 本场景的模型档案（模型键、采样参数、预算）。
         language: 文档语言，随正文一起交给模型。
-        page_map: ``(片段原文, 页码)`` 列表，用于回填 FAQ 切片的页码。
+        page_count: 文档总页数，即模型可回报的页号上界；0 表示该文档没有分页信息，
+                    此时 HumanMessage 明说页码一律写 1，``_faq_page`` 也不再校验。
 
     Returns:
-        ``(chunks, warnings)``：切好的 FAQ 切片与被截断等提示语。
+        ``(chunks, warnings)``：切好的 FAQ 切片与被截断、跳条、越界夹取等提示语。
     """
     text = document_text.strip()
     warnings: list[str] = []
@@ -242,9 +330,15 @@ async def build_faq_chunks(
         )
 
     client = get_llm_client()
+    # 无分页文档（txt/md/csv）正文里没有任何页标记：必须明说「页码写 1」，
+    # 否则模板要求 pages 非空、正文又不给标记，模型只能交白卷（整份 0 条 → 502）
+    if page_count:
+        page_hint = f"文档共 {page_count} 页，页码取值 1..{page_count}。"
+    else:
+        page_hint = "文档没有分页信息，pages 一律写 [1]。"
     messages = [
         SystemMessage(content=compose_system_prompt(bone, prompt_text)),
-        HumanMessage(content=f"文档语言：{language}\n\n文档正文：\n{text}"),
+        HumanMessage(content=f"文档语言：{language}\n{page_hint}\n\n文档正文：\n{text}"),
     ]
     # 档案的预算由用途决定（PARSE_FAQ_TIMEOUT）；档案没写时按配置兜底，读数口径与旧版一致
     timeout = profile.timeout or settings.PARSE_FAQ_TIMEOUT
@@ -267,11 +361,17 @@ async def build_faq_chunks(
     answer = content_text(message.content)
     if not answer:
         raise empty_answer()
-    chunks, skipped = _faq_chunks(_json_array(answer), page_map=page_map)
+    chunks, skipped, out_of_range = _faq_chunks(_json_array(answer), page_count=page_count)
     if skipped:
-        warnings.append(f"FAQ 提取结果中有 {skipped} 条缺少问题或答案、或答案未写完，已跳过。")
-    if not chunks:
-        raise CustomException(msg="FAQ 提取结果为空：未找到有效的问题与答案。", status_code=status.HTTP_502_BAD_GATEWAY)
+        warnings.append(
+            f"FAQ 提取结果中有 {skipped} 条缺少问题或答案、答案未写完或未给出页码，已跳过。"
+        )
+    if out_of_range:
+        warnings.append(
+            f"FAQ 提取结果中有 {out_of_range} 个页码超出 1..{page_count}，已夹取到边界。"
+        )
+    # 空结果不算失败：单段为空是正常的（模型在这段确实没找到问答），
+    # 「整份文档一条都没抽到」由分段编排层在合并去重之后统一判定
     return chunks, warnings
 
 

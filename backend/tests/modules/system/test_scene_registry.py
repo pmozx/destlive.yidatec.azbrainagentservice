@@ -69,15 +69,24 @@ def test_every_scene_has_one_enabled_config_row() -> None:
 
 
 def test_scene_templates_are_published_in_seed() -> None:
-    """场景引用的模板在模板种子里存在且都是 ``active`` 的 v1（装配只认发布版）。"""
-    templates = {row["name"]: row for row in _rows(TEMPLATE_SEED)}
+    """场景引用的模板在模板种子里存在且有 ``active`` 版本（装配取 active 中最大版本）。
+
+    同名模板允许带多版本（FAQ 模板 v2 起），所以这里按 name 分组，只要求发布版存在，
+    不再要求「恰好一条 v1」——否则升版就得改这条断言，等于把版本号钉死在测试里。
+    """
+    templates: dict[str, list[dict[str, Any]]] = {}
+    for row in _rows(TEMPLATE_SEED):
+        templates.setdefault(row["name"], []).append(row)
     agent_rows = {row["agent_key"]: row for row in _rows(AGENT_SEED)}
 
     for key in SCENES:
         name = agent_rows[key]["prompt_template_name"]
         assert name in templates, f"{key} 引用的模板 {name} 不在模板种子里"
-        seed = templates[name]
-        assert (seed["module"], seed["version"], seed["status"]) == ("kb", 1, "active")
+        versions = templates[name]
+        assert all(row["module"] == "kb" for row in versions)
+        published = [row for row in versions if row["status"] == "active"]
+        assert published, f"{name} 没有 active 版本：新库装配期取不到骨架"
+        assert max(row["version"] for row in published) >= 1
 
 
 def test_scene_model_keys_exist_and_are_chat_models() -> None:

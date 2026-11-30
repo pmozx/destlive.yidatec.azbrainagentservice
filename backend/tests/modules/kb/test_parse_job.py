@@ -14,10 +14,11 @@ from langchain_core.messages import AIMessage
 
 from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_profile
-from app.core.rag import embedding_text, split_text
+from app.core.rag import TextChunk, embedding_text, split_text
 from app.core.rag.page_render import render_pdf_pages
 from app.core.security_signature import build_signed_headers
 from app.modules.kb.parse_job import pipeline, runner as runner_module
+from app.modules.kb.parse_job.page_marks import mark_pages, strip_markers
 from app.modules.kb.parse_job.pipeline import ParseFileTooLargeError, fetch_file
 from app.modules.kb.parse_result import preview
 from app.modules.system.prompt_template.service import RenderedPrompt
@@ -102,12 +103,16 @@ async def test_parse_job_accepts_then_reaches_succeeded(monkeypatch) -> None:
             assert payload["progress"] == 100
             assert payload["result"]["file_name"] == "vpn-guide.md"
             assert payload["result"]["pages"] == []
-            assert payload["result"]["warnings"] == []
+            # .md 没有版面块：页码口径由一条告警说清，切片页码统一为 1
+            assert payload["result"]["warnings"] == [
+                "该文档无分页信息，页码统一记为第 1 页。"
+            ]
             assert payload["result"]["chunks"]
             first_chunk = payload["result"]["chunks"][0]
             assert first_chunk["seq"] == 1
             assert first_chunk["source_type"] == "text"
             assert first_chunk["content"]
+            assert (first_chunk["page_from"], first_chunk["page_to"]) == (1, 1)
     finally:
         await _cleanup_parse_job(job_id)
 
@@ -428,17 +433,208 @@ def test_build_suggested_prefers_page_metadata() -> None:
 
 def test_faq_chunks_drops_unfinished_answers() -> None:
     """答案只写了半句话的条目直接丢弃（提示词约束失效时的兜底），不落成切片。"""
-    chunks, skipped = pipeline._faq_chunks(
+    chunks, skipped, out_of_range = pipeline._faq_chunks(
         [
-            {"question": "研究使用了哪些流域数据？", "answer": "研究使用了来自"},
-            {"question": "研究目的是什么？", "answer": "该研究旨在评估退耕还林对径流的影响。"},
-            {"question": "空答案", "answer": "   "},
+            {"question": "研究使用了哪些流域数据？", "answer": "研究使用了来自", "pages": [3]},
+            {"question": "研究目的是什么？", "answer": "该研究旨在评估退耕还林对径流的影响。", "pages": [4]},
+            {"question": "空答案", "answer": "   ", "pages": [5]},
         ],
-        page_map=[],
+        page_count=10,
     )
     assert [item["content"] for item in chunks] == ["该研究旨在评估退耕还林对径流的影响。"]
     assert [item["seq"] for item in chunks] == [1]
+    assert [item["page_from"] for item in chunks] == [4]
     assert skipped == 2
+    assert out_of_range == 0
+
+
+def test_faq_chunks_takes_min_page_from_pages_array() -> None:
+    """跨页问答取最小页（GSI 口径，不接受区间）；page_to 恒等于 page_from。"""
+    chunks, skipped, out_of_range = pipeline._faq_chunks(
+        [{"question": "退耕还林的效果？", "answer": "径流量下降约三成。", "pages": [11, 32]}],
+        page_count=64,
+    )
+
+    assert skipped == 0 and out_of_range == 0
+    assert (chunks[0]["page_from"], chunks[0]["page_to"]) == (11, 11)
+
+
+def test_faq_chunks_clamps_out_of_range_pages() -> None:
+    """越界元素夹取到 1..N 并计数，取夹取后的最小值。"""
+    chunks, _, out_of_range = pipeline._faq_chunks(
+        [{"question": "边界之外的页？", "answer": "答案正文完整。", "pages": [0, 99]}],
+        page_count=64,
+    )
+
+    assert (chunks[0]["page_from"], chunks[0]["page_to"]) == (1, 1)
+    assert out_of_range == 2
+
+
+def test_faq_chunks_skips_entries_without_page() -> None:
+    """pages 缺失 / 空 / 全非整数：该条跳过并计数，不影响其它条目。"""
+    chunks, skipped, _ = pipeline._faq_chunks(
+        [
+            {"question": "没有页码？", "answer": "答案正文完整。"},
+            {"question": "页码为空？", "answer": "答案正文完整。", "pages": []},
+            {"question": "页码不是整数？", "answer": "答案正文完整。", "pages": ["甲", None, 1.5]},
+            {"question": "正常条目？", "answer": "答案正文完整。", "pages": [7]},
+        ],
+        page_count=10,
+    )
+
+    assert [item["heading"] for item in chunks] == ["正常条目？"]
+    assert skipped == 3
+
+
+def test_faq_chunks_feeds_unpaginated_documents_page_one() -> None:
+    """无分页文档（page_count=0）：模型不给 pages 也记第 1 页，不能整份被跳过。
+
+    正文里没有页标记可指认，模板又要求 pages 非空；若这里仍按「缺页码」丢条，
+    txt/md 的 FAQ 会一条不剩并最终 502。
+    """
+    chunks, skipped, out_of_range = pipeline._faq_chunks(
+        [{"question": "纯文本的问题？", "answer": "答案正文完整。"}],
+        page_count=0,
+    )
+
+    assert skipped == 0 and out_of_range == 0
+    assert (chunks[0]["page_from"], chunks[0]["page_to"]) == (1, 1)
+
+
+def test_file_size_limit_allows_the_documented_200mb(monkeypatch) -> None:
+    """200MB 可受理、+1 字节按超限拒绝：上限与第三方解析服务的单文件上限对齐。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_FILE_BYTES", 200 * 1024 * 1024)
+
+    pipeline.validate_file_request("big.md", 200 * 1024 * 1024)
+
+    with pytest.raises(ParseFileTooLargeError):
+        pipeline.validate_file_request("big.md", 200 * 1024 * 1024 + 1)
+
+
+def test_document_limit_error_rejects_too_many_pages(monkeypatch) -> None:
+    """超页数：拒绝话术带实际页数与拆分建议，不静默截断。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 300)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_CHARS", 500_000)
+
+    message = pipeline.document_limit_error(pages=301, chars=1000)
+
+    assert message is not None
+    assert "301 页" in message and "拆分为多个解析任务" in message
+
+
+def test_document_limit_error_rejects_too_many_chars(monkeypatch) -> None:
+    """超字符：同样拒绝并给出拆分建议；页数未超时只看字符。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 300)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_CHARS", 500_000)
+
+    message = pipeline.document_limit_error(pages=10, chars=500_001)
+
+    assert message is not None
+    assert "500001 字符" in message and "拆分为多个解析任务" in message
+
+
+def test_document_limit_error_accepts_exactly_the_limits(monkeypatch) -> None:
+    """上限本身是允许的（``≤`` 语义）；无分页信息的文档不计页数。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 300)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_CHARS", 500_000)
+
+    assert pipeline.document_limit_error(pages=300, chars=500_000) is None
+    assert pipeline.document_limit_error(pages=0, chars=10) is None
+
+
+def test_mark_pages_marks_each_page_once_in_order() -> None:
+    """每页只在页首块所在行的行首标一次；同页后续块不重复标。"""
+    text = "# 标题\n\n第一页正文。\n\n第二页正文。"
+    page_map = [("标题", 0), ("第一页正文。", 0), ("第二页正文。", 1)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    assert warnings == []
+    assert marked.split("\n")[:6] == [
+        "<<<PAGE 1>>>",
+        "# 标题",
+        "",
+        "第一页正文。",
+        "",
+        "<<<PAGE 2>>>",
+    ]
+
+
+def test_mark_pages_reports_missing_page_without_guessing() -> None:
+    """某页首块找不到：只缺这一页的标注并告警，其余页照常，不沿用上一页。"""
+    text = "# 标题\n\n第二页正文。"
+    page_map = [("对不上的第一页块", 0), ("第二页正文。", 1)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    assert "<<<PAGE 1>>>" not in marked
+    assert "<<<PAGE 2>>>" in marked
+    assert len(warnings) == 1 and "第 1 页" in warnings[0]
+
+
+def test_mark_pages_is_idempotent_and_noop_without_page_map() -> None:
+    """已标注的正文重跑不叠标记；没有版面块的文档不插任何标记。"""
+    marked, _ = mark_pages("# 标题\n\n正文。", [("标题", 0)])
+    again, warnings = mark_pages(marked, [("标题", 0)])
+    assert again == marked and warnings == []
+
+    plain, plain_warnings = mark_pages("# 标题\n\n正文。", [])
+    assert plain == "# 标题\n\n正文。" and plain_warnings == []
+
+
+def test_strip_markers_removes_scaffolding_and_returns_pages() -> None:
+    """剥离后正文不含标记、不留多余空行，页号按出现顺序返回。"""
+    cleaned, pages = strip_markers("<<<PAGE 3>>>\n正文 A\n\n<<<PAGE 5>>>\n正文 B")
+
+    assert cleaned == "正文 A\n\n正文 B"
+    assert pages == [3, 5]
+
+
+def _piece(index: int, content: str) -> TextChunk:
+    """构造一个最小分片：只带序号与正文，够投影用。"""
+    return TextChunk(index=index, content=content)
+
+
+def test_build_result_chunks_reads_pages_from_markers() -> None:
+    """片首即标记取该页号；片内无标记沿用前一片；正文剥离标记。"""
+    pieces = [
+        _piece(0, "<<<PAGE 2>>>\n跨页开始，终于第 3 页。"),
+        _piece(1, "承接上一页的正文。"),
+        _piece(2, "<<<PAGE 7>>>\n新的页。"),
+    ]
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (7, 7)]
+    assert all("<<<PAGE" not in row["content"] for row in rows)
+    assert [row["seq"] for row in rows] == [1, 2, 3]
+
+
+def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> None:
+    """跨页分片记起始页：片内后段的标记属于下一页，不能拿来当本片页码。
+
+    切块边界与页边界无关，一个分片常常从页中起头、又跨进下一页；这时片首没有标记，
+    页码必须沿用前一片（= 本片起始页），否则整条链路的页码都会晚一页。
+    """
+    pieces = [
+        _piece(0, "<<<PAGE 2>>>\n页 2 的前半。"),
+        _piece(1, "页 2 的后半。\n<<<PAGE 3>>>\n页 3 的前半。"),
+        _piece(2, "<<<PAGE 3>>>\n页 3 从页首开始的分片。"),
+    ]
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (3, 3)]
+    assert all("<<<PAGE" not in row["content"] for row in rows)
+
+
+def test_build_result_chunks_defaults_to_page_one_without_markers() -> None:
+    """无分页文档（全文无标记）页码恒为 1，且不再有「省略页码」的分支。"""
+    rows = pipeline.build_result_chunks([_piece(0, "纯文本正文。")], enabled=True)
+
+    assert rows == [
+        {"seq": 1, "content": "纯文本正文。", "source_type": "text", "page_from": 1, "page_to": 1}
+    ]
 
 
 def _stub_scenes(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
@@ -515,7 +711,7 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
             bone="FAQ 提取骨架",
             profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
             language="zh-CN",
-            page_map=[],
+            page_count=0,
         )
     assert "超时" in exc_info.value.msg
 
@@ -531,7 +727,10 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch, model_ke
     _stub_scenes(monkeypatch, "parse-faq", "parse-suggest")
     _stub_chat_model(
         monkeypatch,
-        answer='[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。"}]',
+        answer=(
+            '[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。",'
+            ' "pages": [1]}]'
+        ),
         suggest_answer='{"title": "VPN 申请操作手册", "summary": "开通说明", "tags": ["VPN"], "doc_type": "Runbook"}',
         seen=seen,
     )
@@ -560,6 +759,8 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch, model_ke
             chunk = payload["result"]["chunks"][0]
             assert chunk["heading"] == "如何申请 VPN？"
             assert "服务台" in chunk["content"]
+            # .md 无分页信息：模型回报的页码不可校验，统一记第 1 页
+            assert (chunk["page_from"], chunk["page_to"]) == (1, 1)
 
             system = seen[0]
             assert prompt_text in system, "契约 prompt_text 仍是业务约束"
