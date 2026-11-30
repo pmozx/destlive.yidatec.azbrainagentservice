@@ -486,6 +486,47 @@ def test_faq_chunks_skips_entries_without_page() -> None:
     assert skipped == 3
 
 
+def test_file_size_limit_allows_the_documented_200mb(monkeypatch) -> None:
+    """200MB 可受理、+1 字节按超限拒绝：上限与第三方解析服务的单文件上限对齐。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_FILE_BYTES", 200 * 1024 * 1024)
+
+    pipeline.validate_file_request("big.md", 200 * 1024 * 1024)
+
+    with pytest.raises(ParseFileTooLargeError):
+        pipeline.validate_file_request("big.md", 200 * 1024 * 1024 + 1)
+
+
+def test_document_limit_error_rejects_too_many_pages(monkeypatch) -> None:
+    """超页数：拒绝话术带实际页数与拆分建议，不静默截断。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 300)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_CHARS", 500_000)
+
+    message = pipeline.document_limit_error(pages=301, chars=1000)
+
+    assert message is not None
+    assert "301 页" in message and "拆分为多个解析任务" in message
+
+
+def test_document_limit_error_rejects_too_many_chars(monkeypatch) -> None:
+    """超字符：同样拒绝并给出拆分建议；页数未超时只看字符。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 300)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_CHARS", 500_000)
+
+    message = pipeline.document_limit_error(pages=10, chars=500_001)
+
+    assert message is not None
+    assert "500001 字符" in message and "拆分为多个解析任务" in message
+
+
+def test_document_limit_error_accepts_exactly_the_limits(monkeypatch) -> None:
+    """上限本身是允许的（``≤`` 语义）；无分页信息的文档不计页数。"""
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 300)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_CHARS", 500_000)
+
+    assert pipeline.document_limit_error(pages=300, chars=500_000) is None
+    assert pipeline.document_limit_error(pages=0, chars=10) is None
+
+
 def test_mark_pages_marks_each_page_once_in_order() -> None:
     """每页只在页首块所在行的行首标一次；同页后续块不重复标。"""
     text = "# 标题\n\n第一页正文。\n\n第二页正文。"

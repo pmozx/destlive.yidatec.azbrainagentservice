@@ -124,12 +124,18 @@ def scene_params(purpose: str) -> Mapping[str, Any]:
     FAQ 抽取与建议元数据是这里的条目：同一份文档要抽出一致的结果，低温是场景要求而不是
     模型的默认脾气，所以它不该被某个模型行改掉。
 
+    问答的 ``max_tokens`` 也钉在这里：问答与 FAQ 共用同一行模型配置，行上的输出上限要为
+    FAQ 放宽；问答的口径由 ``KB_ANSWER_MAX_TOKENS`` 决定，契约的
+    ``options.max_output_tokens`` 再作为最内层单次覆盖。
+
     Args:
         purpose: 模型用途标识，见 ``PURPOSES``。
 
     Returns:
         需要覆盖的生成参数；该用途没有硬性要求时是空映射。
     """
+    if purpose == PURPOSE_KB_ANSWER:
+        return {"max_tokens": settings.KB_ANSWER_MAX_TOKENS}
     if purpose == PURPOSE_PARSE_FAQ:
         return {"temperature": 0.1}
     if purpose == PURPOSE_PARSE_SUGGESTED:

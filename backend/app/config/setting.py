@@ -198,8 +198,19 @@ class Settings(BaseSettings):
         ),
     )
     PARSE_MAX_FILE_BYTES: int = Field(
-        default=150 * 1024 * 1024,
-        description="单文件解析上限（字节，默认 150MB）：声明大小与实拉字节都要校验，超限按 413 拒绝",
+        default=200 * 1024 * 1024,
+        description=(
+            "单文件解析上限（字节，默认 200MB，与第三方解析服务的单文件上限对齐）："
+            "声明大小与实拉字节都要校验，超限按 413 拒绝"
+        ),
+    )
+    PARSE_MAX_DOC_PAGES: int = Field(
+        default=300,
+        description="单任务页数上限：解析完成后按实际页数判定，超出即任务失败并提示拆分（不静默截断）",
+    )
+    PARSE_MAX_DOC_CHARS: int = Field(
+        default=500_000,
+        description="单任务正文字符上限：解析完成后判定，超出即任务失败并提示拆分（不静默截断）",
     )
     PARSE_MAX_INFLIGHT_SUBMITS: int = Field(
         default=2,
@@ -239,7 +250,7 @@ class Settings(BaseSettings):
         description="soffice 可执行文件路径；留空依次探测 PATH 上的 soffice/libreoffice 与常见安装路径",
     )
     PREPROCESS_TIMEOUT_SECONDS: float = Field(
-        default=120.0, description="单个文档转换超时（秒）；超时杀进程树并按 504 语义失败"
+        default=600.0, description="单个文档转换超时（秒）；超时杀进程树并按 504 语义失败"
     )
     PREPROCESS_MAX_CONCURRENCY: int = Field(
         default=1, description="LibreOffice 转换并发上限（进程级共享）；单实例峰值约 200–600MB，建议 1–2"
@@ -331,7 +342,7 @@ class Settings(BaseSettings):
     MINERU_BASE_URL: str = Field(default="", description="MinerU 标准 API 地址（留空用 SDK 官方默认，私有化部署时覆盖）")
     MINERU_FLASH_BASE_URL: str = Field(default="", description="MinerU 轻量解析 API 地址（留空用 SDK 内置默认）")
     MINERU_MODEL: str = Field(default="vlm", description="精准解析模型：vlm / pipeline / html")
-    MINERU_TIMEOUT: int = Field(default=300, description="解析轮询总超时（秒）；大文档成分钟级，不建议调小")
+    MINERU_TIMEOUT: int = Field(default=1800, description="解析轮询总超时（秒）；大文档成分钟级，不建议调小")
     MINERU_OCR: bool = Field(default=True, description="是否启用 OCR（扫描件必须开）")
     MINERU_LANGUAGE: str = Field(default="ch", description="文档语言代码（ch/en 等，影响 OCR 识别）")
 

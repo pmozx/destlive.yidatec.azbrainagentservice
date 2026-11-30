@@ -357,6 +357,25 @@ async def test_chunk_reads_pages_from_marked_body(monkeypatch) -> None:
     assert all("<<<PAGE" not in row["content"] for row in state.chunks)
 
 
+async def test_extract_fails_when_document_exceeds_the_page_limit(monkeypatch) -> None:
+    """超页数：解析步直接失败并给出拆分提示，不产出一份被截断的结果。"""
+    document = _parsed_document(
+        "第一页正文足够长。\n\n第二页正文足够长。\n\n第三页正文足够长。",
+        [("第一页", 0), ("第二页", 1), ("第三页", 2)],
+    )
+    _stub_parse(monkeypatch, document)
+    ledger = _install_ledger(monkeypatch)
+    monkeypatch.setattr(settings, "PARSE_MAX_DOC_PAGES", 2)
+    state = ParseState(request=_request())
+    state.source = b"%PDF-1.4"
+
+    with pytest.raises(CustomException) as exc_info:
+        await runner._step_extract(state)
+
+    assert "拆分为多个解析任务" in exc_info.value.msg
+    assert ledger.rows[STEP_EXTRACT]["status"] == "failed"
+
+
 def _faq_scene(monkeypatch) -> None:
     """FAQ 场景替身：模板渲染与档案固定，只验编排不验提示词。"""
     assets = SimpleNamespace(

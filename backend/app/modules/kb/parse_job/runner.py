@@ -428,6 +428,14 @@ async def _step_extract(state: ParseState) -> None:
             else:
                 page_map_source = "pdf-text" if page_map else ""
         state.page_map = page_map
+        # 单任务规模闸门：页数与正文长度解析完才知道，超限让任务 failed 并写清拆分建议
+        # （不截断——截断后的产物会被当成完整内容入库）
+        page_total = max((page for _, page in page_map), default=-1) + 1
+        limit_error = pipeline.document_limit_error(pages=page_total, chars=len(text))
+        if limit_error:
+            raise CustomException(
+                msg=limit_error, status_code=status.HTTP_400_BAD_REQUEST
+            )
         # 页标记：把「这一页从哪开始」变成正文里的事实，切片与 FAQ 都只数标记，
         # 不再拿正文回版面块做逐字反查（跨语种必落空）。标记进入 extract 快照，
         # 续跑只重切片时也能直接读出页码。

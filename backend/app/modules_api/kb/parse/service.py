@@ -76,7 +76,10 @@ async def admission_slot() -> AsyncIterator[None]:
     """占用一个受理名额；名额已满立刻 429，不排队。"""
     gate = _admission_gate()
     if gate.locked():
-        raise ContractApiError(RATE_LIMITED, "解析受理已达并发上限，请稍后使用原请求重试。")
+        raise ContractApiError(
+            RATE_LIMITED,
+            "解析受理已达并发上限（大文件解析期间可能持续 429），请稍后使用原请求重试。",
+        )
     await gate.acquire()
     try:
         yield

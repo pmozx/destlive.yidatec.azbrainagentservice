@@ -90,7 +90,7 @@ class ParseFileTooLargeError(Exception):
 
 
 def max_file_bytes() -> int:
-    """当前生效的单文件上限：取配置 ``PARSE_MAX_FILE_BYTES``（默认 150MB），运行时读取。"""
+    """当前生效的单文件上限：取配置 ``PARSE_MAX_FILE_BYTES``（默认 200MB），运行时读取。"""
     return settings.PARSE_MAX_FILE_BYTES
 
 
@@ -104,6 +104,32 @@ def validate_file_request(file_name: str, file_size: int | None) -> None:
     limit = max_file_bytes()
     if file_size is not None and file_size > limit:
         raise ParseFileTooLargeError(f"文件超过 {limit // (1024 * 1024)}MB 上限。")
+
+
+def document_limit_error(*, pages: int, chars: int) -> str | None:
+    """单任务规模判定：返回给调用方看的拒绝话术，未超限返回 ``None``。
+
+    页数与正文长度只有解析完才知道，所以这是**事后**判定：任务直接 failed 并写清
+    原因，不静默截断——截断后的产物会被当成完整内容写库，那比拒绝更难发现。
+
+    Args:
+        pages: 解析出的实际页数；0 表示该文档没有分页信息（txt/md/csv），不计页数。
+        chars: 解析出的正文字符数。
+
+    Returns:
+        str | None: 超限提示（含拆分建议），未超限为 ``None``。
+    """
+    if pages > settings.PARSE_MAX_DOC_PAGES:
+        return (
+            f"文档共 {pages} 页，超过单任务上限 {settings.PARSE_MAX_DOC_PAGES} 页；"
+            "请按章节拆分为多个解析任务后分别提交。"
+        )
+    if chars > settings.PARSE_MAX_DOC_CHARS:
+        return (
+            f"文档正文 {chars} 字符，超过单任务上限 {settings.PARSE_MAX_DOC_CHARS} 字符；"
+            "请按章节拆分为多个解析任务后分别提交。"
+        )
+    return None
 
 
 async def fetch_file(url: str, *, max_bytes: int | None = None) -> bytes:
