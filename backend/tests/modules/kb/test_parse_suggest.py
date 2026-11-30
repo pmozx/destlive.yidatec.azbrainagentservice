@@ -1,4 +1,4 @@
-"""解析侧两个模型场景（``pipeline.build_faq_chunks`` / ``pipeline.suggest_metadata``）回归。
+"""解析侧两个模型场景（``faq_answer.build_faq_chunks`` / ``pipeline.suggest_metadata``）回归。
 
 守住四条：
 
@@ -20,7 +20,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app.core.agents import ModelProfile, PURPOSE_PARSE_FAQ, PURPOSE_PARSE_SUGGESTED, build_profile
-from app.modules.kb.parse_job import pipeline
+from app.modules.kb.parse_job import faq_answer, pipeline
 
 BONE = "建议元数据骨架：只输出 JSON 对象。"
 
@@ -57,24 +57,33 @@ class _FakeClient:
         return self.model
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, outcome: Any, *, delay: float = 0.0) -> _FakeModel:
-    """装上桩客户端并返回桩模型（断言它收没收到请求、看到的是什么）。"""
+def _install(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, *, delay: float = 0.0, module: Any = pipeline
+) -> _FakeModel:
+    """装上桩客户端并返回桩模型（断言它收没收到请求、看到的是什么）。
+
+    桩打在「被调函数所在模块」上：FAQ 抽取已搬到 :mod:`faq_answer`，只有建议元数据还在 pipeline。
+    """
     model = _FakeModel(outcome, delay=delay)
-    monkeypatch.setattr(pipeline, "get_llm_client", lambda: _FakeClient(model))
+    monkeypatch.setattr(module, "get_llm_client", lambda: _FakeClient(model))
     return model
 
 
 async def test_faq_system_composes_business_then_bone(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAQ 的 system 必须是「契约业务约束 + 模板骨架」，回归正文才进 human。"""
-    model = _install(monkeypatch, '[{"question": "怎么开通？", "answer": "在服务台提交申请，由负责人开通。"}]')
+    model = _install(
+        monkeypatch,
+        '[{"question": "怎么开通？", "answer": "在服务台提交申请，由负责人开通。"}]',
+        module=faq_answer,
+    )
 
-    await pipeline.build_faq_chunks(
+    await faq_answer.build_faq_chunks(
         "正文",
         prompt_text="业务约束：只依据原文。",
         bone="骨架：输出 JSON 数组。",
         profile=_profile(PURPOSE_PARSE_FAQ),
         language="zh-CN",
-        page_map=[],
+        page_count=0,
     )
 
     system = model.seen[0][0].content

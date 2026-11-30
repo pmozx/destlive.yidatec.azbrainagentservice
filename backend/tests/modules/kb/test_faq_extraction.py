@@ -128,7 +128,7 @@ async def test_extract_faq_calls_every_segment_and_reports_progress(monkeypatch)
     async def on_progress(done: int, total: int) -> None:
         progress.append((done, total))
 
-    monkeypatch.setattr(faq_extract.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     sink = faq_extract.FaqExtractionSink()
 
     chunks, warnings = await faq_extract.extract_faq(
@@ -161,7 +161,7 @@ async def test_extract_faq_retries_a_failing_segment_then_raises(monkeypatch) ->
             raise CustomException(msg="上游抖动。", status_code=502)
         return [_row(page)], []
 
-    monkeypatch.setattr(faq_extract.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     sink = faq_extract.FaqExtractionSink()
 
     with pytest.raises(CustomException):
@@ -180,6 +180,38 @@ async def test_extract_faq_retries_a_failing_segment_then_raises(monkeypatch) ->
     assert sink.done_segments == 1
 
 
+async def test_extract_faq_does_not_retry_a_truncated_segment(monkeypatch) -> None:
+    """输出被截断是预算配置问题：不能在同一段上白烧 :data:`SEGMENT_ATTEMPTS` 轮。
+
+    真实症状：模型行 max_tokens=1500 时每段都截断，三轮重试换来三次同样的失败——
+    一秒没省，反而让任务多等两轮、多付两次调用。
+    """
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    attempts: dict[int, int] = {}
+
+    async def fake_build(text: str, **_kwargs) -> tuple[list[dict], list[str]]:
+        page = _page_of(text)
+        attempts[page] = attempts.get(page, 0) + 1
+        raise faq_extract.faq_answer.FaqOutputTruncated(msg="FAQ 提取输出被截断。", status_code=502)
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
+    sink = faq_extract.FaqExtractionSink()
+
+    with pytest.raises(faq_extract.faq_answer.FaqOutputTruncated):
+        await faq_extract.extract_faq(
+            _document(3),
+            prompt_text="提取 FAQ",
+            bone="FAQ 骨架",
+            profile=_profile(),
+            language="zh-CN",
+            page_count=3,
+            sink=sink,
+        )
+
+    assert attempts == {1: 1}, "截断不重试，且从第一段就直接失败"
+    assert sink.chunks == [] and sink.done_segments == 0
+
+
 async def test_extract_faq_resume_only_extracts_missing_segments(monkeypatch) -> None:
     """重跑带上一轮 sink 时只补缺段：已完成段不再调模型，合并后仍按序编号。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
@@ -190,7 +222,7 @@ async def test_extract_faq_resume_only_extracts_missing_segments(monkeypatch) ->
         called.append(page)
         return [_row(page)], []
 
-    monkeypatch.setattr(faq_extract.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     sink = faq_extract.FaqExtractionSink(chunks=[_row(1)], done_segments=1)
 
     chunks, _ = await faq_extract.extract_faq(
@@ -215,7 +247,7 @@ async def test_extract_faq_raises_when_no_question_survives(monkeypatch) -> None
     async def fake_build(text: str, **_kwargs) -> tuple[list[dict], list[str]]:
         return [], []
 
-    monkeypatch.setattr(faq_extract.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
 
     with pytest.raises(CustomException) as exc_info:
         await faq_extract.extract_faq(

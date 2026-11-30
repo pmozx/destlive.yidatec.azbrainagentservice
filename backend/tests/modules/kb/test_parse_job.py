@@ -17,7 +17,7 @@ from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_
 from app.core.rag import TextChunk, embedding_text, split_text
 from app.core.rag.page_render import render_pdf_pages
 from app.core.security_signature import build_signed_headers
-from app.modules.kb.parse_job import pipeline, runner as runner_module
+from app.modules.kb.parse_job import faq_answer, pipeline, runner as runner_module
 from app.modules.kb.parse_job.page_marks import mark_pages, strip_markers
 from app.modules.kb.parse_job.pipeline import ParseFileTooLargeError, fetch_file
 from app.modules.kb.parse_result import preview
@@ -433,7 +433,7 @@ def test_build_suggested_prefers_page_metadata() -> None:
 
 def test_faq_chunks_drops_unfinished_answers() -> None:
     """答案只写了半句话的条目直接丢弃（提示词约束失效时的兜底），不落成切片。"""
-    chunks, skipped, out_of_range = pipeline._faq_chunks(
+    chunks, skipped, out_of_range = faq_answer._faq_chunks(
         [
             {"question": "研究使用了哪些流域数据？", "answer": "研究使用了来自", "pages": [3]},
             {"question": "研究目的是什么？", "answer": "该研究旨在评估退耕还林对径流的影响。", "pages": [4]},
@@ -450,7 +450,7 @@ def test_faq_chunks_drops_unfinished_answers() -> None:
 
 def test_faq_chunks_takes_min_page_from_pages_array() -> None:
     """跨页问答取最小页（GSI 口径，不接受区间）；page_to 恒等于 page_from。"""
-    chunks, skipped, out_of_range = pipeline._faq_chunks(
+    chunks, skipped, out_of_range = faq_answer._faq_chunks(
         [{"question": "退耕还林的效果？", "answer": "径流量下降约三成。", "pages": [11, 32]}],
         page_count=64,
     )
@@ -461,7 +461,7 @@ def test_faq_chunks_takes_min_page_from_pages_array() -> None:
 
 def test_faq_chunks_clamps_out_of_range_pages() -> None:
     """越界元素夹取到 1..N 并计数，取夹取后的最小值。"""
-    chunks, _, out_of_range = pipeline._faq_chunks(
+    chunks, _, out_of_range = faq_answer._faq_chunks(
         [{"question": "边界之外的页？", "answer": "答案正文完整。", "pages": [0, 99]}],
         page_count=64,
     )
@@ -472,7 +472,7 @@ def test_faq_chunks_clamps_out_of_range_pages() -> None:
 
 def test_faq_chunks_skips_entries_without_page() -> None:
     """pages 缺失 / 空 / 全非整数：该条跳过并计数，不影响其它条目。"""
-    chunks, skipped, _ = pipeline._faq_chunks(
+    chunks, skipped, _ = faq_answer._faq_chunks(
         [
             {"question": "没有页码？", "answer": "答案正文完整。"},
             {"question": "页码为空？", "answer": "答案正文完整。", "pages": []},
@@ -492,7 +492,7 @@ def test_faq_chunks_feeds_unpaginated_documents_page_one() -> None:
     正文里没有页标记可指认，模板又要求 pages 非空；若这里仍按「缺页码」丢条，
     txt/md 的 FAQ 会一条不剩并最终 502。
     """
-    chunks, skipped, out_of_range = pipeline._faq_chunks(
+    chunks, skipped, out_of_range = faq_answer._faq_chunks(
         [{"question": "纯文本的问题？", "answer": "答案正文完整。"}],
         page_count=0,
     )
@@ -572,6 +572,55 @@ def test_mark_pages_reports_missing_page_without_guessing() -> None:
     assert len(warnings) == 1 and "第 1 页" in warnings[0]
 
 
+def test_mark_pages_ignores_page_number_probe_and_keeps_later_pages() -> None:
+    """首块只是页码（MinerU 版面顺序把页脚排在前）时，不能拿它探路。
+
+    真实症状：页码块在正文里对不上唯一位置，``str.find`` 命中后面随便一个数字并把
+    单调游标推远，本页与后续页跟着「找不到」，切片页码收敛到同一页。
+    """
+    text = "第一页正文。\n\n第二页正文。\n\n第 20 项。"
+    page_map = [("第一页正文。", 0), ("2", 1), ("第二页正文。", 1)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    # 标记必须落在本页真正的正文行首，而不是被页码 "2" 带到后面那个 "20" 上
+    assert marked.split("\n") == [
+        "<<<PAGE 1>>>",
+        "第一页正文。",
+        "",
+        "<<<PAGE 2>>>",
+        "第二页正文。",
+        "",
+        "第 20 项。",
+    ]
+    assert warnings == []
+
+
+def test_mark_pages_reports_page_with_only_a_page_number() -> None:
+    """整页只有页码块（真实文档里确实存在）：该页跳过标注并告警，后面页照常。"""
+    text = "第一页正文。\n\n第三页正文。"
+    page_map = [("第一页正文。", 0), ("2", 1), ("第三页正文。", 2)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    assert "<<<PAGE 2>>>" not in marked
+    assert "<<<PAGE 3>>>" in marked
+    assert len(warnings) == 1 and "第 2 页" in warnings[0]
+
+
+def test_mark_pages_falls_back_to_next_block_when_first_is_unmatched() -> None:
+    """页首块在正文里被重排（表格/页眉差异）时，退到本页下一个能对上的块，而不是整页放弃。"""
+    text = "第二页正文开头。\n\n第二页结尾。\n\n第三页正文。"
+    page_map = [("<table>对不上的排版块</table>", 1), ("第二页结尾。", 1), ("第三页正文。", 2)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    assert "<<<PAGE 2>>>" in marked
+    assert "<<<PAGE 2>>>\n第二页结尾。" in marked  # 标记落在真正命中的那一行行首
+    assert "<<<PAGE 3>>>" in marked
+    assert warnings == []
+
+
 def test_mark_pages_is_idempotent_and_noop_without_page_map() -> None:
     """已标注的正文重跑不叠标记；没有版面块的文档不插任何标记。"""
     marked, _ = mark_pages("# 标题\n\n正文。", [("标题", 0)])
@@ -610,11 +659,37 @@ def test_build_result_chunks_reads_pages_from_markers() -> None:
     assert [row["seq"] for row in rows] == [1, 2, 3]
 
 
+def test_build_result_chunks_advances_page_to_when_a_piece_crosses_pages() -> None:
+    """片内出现下一页标记时本片跨页，后续无标记分片继承已推进的页。
+
+    真实症状：切块边界与页边界无关，一个分片常常从页中起头、又跨进下一页。若投影只看
+    片首标记，片内标记被丢掉、``page_to`` 永远等于 ``page_from``，页号再也不前进——
+    整批切片收敛到同一页。
+    """
+    pieces = [
+        _piece(0, "<<<PAGE 2>>>\n页 2 的前半。"),
+        _piece(1, "页 2 的后半。\n<<<PAGE 3>>>\n页 3 的前半。"),
+        _piece(2, "页 3 的后半。"),
+        _piece(3, "<<<PAGE 9>>>\n新的一页。"),
+    ]
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [
+        (2, 2),
+        (2, 3),
+        (3, 3),
+        (9, 9),
+    ]
+    assert all("<<<PAGE" not in row["content"] for row in rows)
+
+
 def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> None:
-    """跨页分片记起始页：片内后段的标记属于下一页，不能拿来当本片页码。
+    """跨页分片的起始页沿用前一片，结束页推进到片内最后一个标记。
 
     切块边界与页边界无关，一个分片常常从页中起头、又跨进下一页；这时片首没有标记，
-    页码必须沿用前一片（= 本片起始页），否则整条链路的页码都会晚一页。
+    ``page_from`` 必须沿用前一片（= 本片起始页），否则整条链路的页码都会晚一页；
+    ``page_to`` 则记到片内最后一个标记，下一页分片才能从这一页接上。
     """
     pieces = [
         _piece(0, "<<<PAGE 2>>>\n页 2 的前半。"),
@@ -624,7 +699,7 @@ def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> Non
 
     rows = pipeline.build_result_chunks(pieces, enabled=True)
 
-    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (3, 3)]
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 3), (3, 3)]
     assert all("<<<PAGE" not in row["content"] for row in rows)
 
 
@@ -669,11 +744,13 @@ def _stub_chat_model(
     suggest_answer: str | None = None,
     delay: float = 0.0,
     seen: list[str] | None = None,
+    finish_reason: str | None = None,
 ) -> None:
     """把「按档案取模型」换成固定回答的桩：FAQ 提取只验编排，不连真模型。
 
     一次任务里 FAQ 与建议元数据走同一个客户端，``suggest_answer`` 按档案用途分流——
-    否则建议元数据会拿到 FAQ 的数组，白跑一条降级 warning。
+    否则建议元数据会拿到 FAQ 的数组，白跑一条降级 warning。``finish_reason`` 用于复现
+    「撞上输出上限被截断」这一路（只在模型真的返回元数据时才有值）。
     """
 
     class _StubModel:
@@ -685,7 +762,8 @@ def _stub_chat_model(
                 seen.append(str(messages[0].content))
             if delay:
                 await asyncio.sleep(delay)
-            return AIMessage(content=self.reply)
+            metadata = {"finish_reason": finish_reason} if finish_reason else {}
+            return AIMessage(content=self.reply, response_metadata=metadata)
 
     def _chat_model(self, profile, **kw):  # noqa: ANN001, ANN003, ANN202 - 打桩
         if suggest_answer is not None and profile.purpose == PURPOSE_PARSE_SUGGESTED:
@@ -702,10 +780,10 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
 
     _stub_chat_model(monkeypatch, delay=5)
     # 档案的预算在构造期取自用途配置，所以必须在 patch 之后再建档案
-    monkeypatch.setattr(pipeline.settings, "PARSE_FAQ_TIMEOUT", 0.05)
+    monkeypatch.setattr(settings, "PARSE_FAQ_TIMEOUT", 0.05)
 
     with pytest.raises(CustomException) as exc_info:
-        await pipeline.build_faq_chunks(
+        await faq_answer.build_faq_chunks(
             "文档正文",
             prompt_text="从文档中提取 FAQ。",
             bone="FAQ 提取骨架",
@@ -714,6 +792,57 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
             page_count=0,
         )
     assert "超时" in exc_info.value.msg
+
+
+@pytest.mark.parametrize("answer", ['[{"question": "问题", "answer": "答案写到一半被截', ""])
+async def test_faq_extraction_reports_output_truncation(monkeypatch, answer: str) -> None:
+    """撞上输出上限时说「截断」，不要冒充「非法 JSON」或「空内容」。
+
+    真实症状（模型行 max_tokens=1500）：长段落的输出要么停在 JSON 中途（旧文案「FAQ
+    提取结果不是合法的 JSON 数组」），要么思考就吃光预算、正文一个字没有（旧文案「LLM
+    服务 返回空内容」）——两种都把排障引向提示词与模型本身，而真正要改的是输出预算。
+    """
+    from app.core.agents import PURPOSE_PARSE_FAQ
+    from app.modules.kb.parse_job.faq_answer import FaqOutputTruncated
+
+    _stub_chat_model(monkeypatch, answer=answer, finish_reason="length")
+
+    with pytest.raises(FaqOutputTruncated) as exc_info:
+        await faq_answer.build_faq_chunks(
+            "文档正文",
+            prompt_text="从文档中提取 FAQ。",
+            bone="FAQ 提取骨架",
+            profile=build_profile(
+                PURPOSE_PARSE_FAQ, key="default", model="default", model_defaults={"max_tokens": 1500}
+            ),
+            language="zh-CN",
+            page_count=0,
+        )
+
+    assert "截断" in exc_info.value.msg
+    assert "1500" in exc_info.value.msg
+    # 报错必须指出改哪里，否则运维只能靠猜
+    assert "patch_model_config_no_env.sql" in exc_info.value.msg
+
+
+async def test_faq_extraction_still_reports_empty_answer_after_a_normal_stop(monkeypatch) -> None:
+    """正常结束（stop）却是空正文时仍按「返回空内容」报：别把真空回答也说成截断。"""
+    from app.core.agents import PURPOSE_PARSE_FAQ
+    from app.core.exceptions import CustomException
+
+    _stub_chat_model(monkeypatch, answer="")
+
+    with pytest.raises(CustomException) as exc_info:
+        await faq_answer.build_faq_chunks(
+            "文档正文",
+            prompt_text="从文档中提取 FAQ。",
+            bone="FAQ 提取骨架",
+            profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
+            language="zh-CN",
+            page_count=0,
+        )
+    assert not isinstance(exc_info.value, faq_answer.FaqOutputTruncated)
+    assert "空内容" in exc_info.value.msg
 
 
 @requires_db

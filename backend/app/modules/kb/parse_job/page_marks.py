@@ -8,11 +8,15 @@
 三条口径：
 
 1. **每页只标一次、只向前**：以 MinerU ``page_map``（块文本 + 页号）为输入，对正文做
-   单调前向定位，找到该页首块就把 ``<<<PAGE n>>>`` 插在它所在行的行首；找不到就跳过
-   该页并累计告警，不猜测、不复用上一页。
-2. **标记不参与内容**：切片正文在投影前剥离标记（:func:`strip_markers`），标记既不进
+   单调前向定位，找到该页**第一个能对上的块**就把 ``<<<PAGE n>>>`` 插在它所在行的行首；
+   找不到就跳过该页并累计告警，不猜测、不复用上一页。
+2. **页码块不参与定位**：MinerU 的版面顺序不保证正文块排在页脚之前，某些页的首块
+   只有页码（``2``、``13``、``Page 2``）。这类块在正文里对不上唯一位置，拿它做探针
+   只会让 ``str.find`` 命中后面随便一个数字、把单调游标推远——本页与后续页全部变成
+   「找不到」，切片页码收敛到同一页。因此探针必须是正文文字，且逐块回退。
+3. **标记不参与内容**：切片正文在投影前剥离标记（:func:`strip_markers`），标记既不进
    ``content``、不进向量、也不进摘要；它只活在「解析步的正文快照」里，供切片与 FAQ 读页码。
-3. **没有版面块的文档不插标记**：txt / md / csv 等纯文本解析器给不出页号，调用方按
+4. **没有版面块的文档不插标记**：txt / md / csv 等纯文本解析器给不出页号，调用方按
    「该文档无分页信息，页码统一记为第 1 页」告警，产物页码恒为 1。
 """
 
@@ -25,6 +29,15 @@ PAGE_MARKER_RE = re.compile(r"<<<PAGE (\d+)>>>")
 #: 整行标记（含行尾换行）：剥离时连行一起去掉，避免在正文里留一堆空行
 _MARKER_LINE = re.compile(r"^[ \t]*<<<PAGE \d+>>>[ \t]*\n?", re.MULTILINE)
 _BLANK_LINES = re.compile(r"\n{3,}")
+
+#: 退化探针：整块只有一个页码（``2``、``13``、``12 / 64``、``Page 13``）。
+#: 这类块在正文里不唯一，做 ``str.find`` 探针会命中任意一个数字，把游标推远。
+_DEGENERATE_PROBE = re.compile(
+    r"^(?:page\s*)?\d{1,4}(?:\s*(?:/|of)\s*\d{1,4})?$", re.IGNORECASE
+)
+
+#: 探针最短长度：单字符块（``•``、``1``）在任何正文里都能命中，不能用来定位
+_MIN_PROBE_CHARS = 2
 
 
 def page_marker(page_no: int) -> str:
@@ -43,7 +56,8 @@ def mark_pages(text: str, page_map: Sequence[tuple[str, int]]) -> tuple[str, lis
     """在正文里按页插入标记，返回 ``(带标记正文, warnings)``。
 
     ``page_map`` 是 ``(块文本, 0 起页号)`` 的有序列表（MinerU ``content_list`` 的投影）。
-    每页只看它自己的第一个块：找不到就说明这份正文与该页对不上，跳过标注比标错页更安全。
+    每页只看**第一个能用于定位的块**（页码块、过短块跳过；首块与正文排版对不上时
+    继续看本页后面的块）：全都对不上才跳过该页——跳过标注比标错页更安全。
 
     Args:
         text: 解析器给出的正文（Markdown）。
@@ -62,16 +76,12 @@ def mark_pages(text: str, page_map: Sequence[tuple[str, int]]) -> tuple[str, lis
     missing: list[int] = []
     cursor = 0
     last_page = 0
-    for block, page_idx in page_map:
-        page_no = int(page_idx) + 1
+    for page_no, blocks in _blocks_by_page(page_map):
         if page_no <= last_page:
-            # 同一页的后续块不再参与定位：只有页首块能代表「这一页从哪开始」
+            # 同一页的后续块已在上面的循环里试过：只有第一处能代表「这一页从哪开始」
             continue
-        probe = str(block or "").strip()
-        if not probe:
-            continue
-        position = text.find(probe, cursor)
-        if position < 0:
+        position = _locate_page(text, blocks, cursor)
+        if position is None:
             missing.append(page_no)
             last_page = page_no
             continue
@@ -100,11 +110,49 @@ def mark_pages(text: str, page_map: Sequence[tuple[str, int]]) -> tuple[str, lis
     return "".join(pieces), warnings
 
 
+def _blocks_by_page(page_map: Sequence[tuple[str, int]]) -> list[tuple[int, list[str]]]:
+    """把 ``(块文本, 0 起页号)`` 归并成按页分组、页序为首次出现顺序的块列表。"""
+    grouped: list[tuple[int, list[str]]] = []
+    index: dict[int, list[str]] = {}
+    for block, page_idx in page_map:
+        page_no = int(page_idx) + 1
+        blocks = index.get(page_no)
+        if blocks is None:
+            blocks = index[page_no] = []
+            grouped.append((page_no, blocks))
+        blocks.append(str(block or ""))
+    return grouped
+
+
+def _probe_of(block: str) -> str | None:
+    """该块能否当定位探针：空块、过短块与页码块返回 ``None``。"""
+    probe = str(block or "").strip()
+    if len(probe) < _MIN_PROBE_CHARS or _DEGENERATE_PROBE.match(probe):
+        return None
+    return probe
+
+
+def _locate_page(text: str, blocks: Sequence[str], cursor: int) -> int | None:
+    """在本页的版面块里找一个能对上的探针，返回它在正文中的位置（找不到为 ``None``）。
+
+    逐块尝试而不是只看首块：MinerU 的版面顺序会把页脚（只有页码）排到正文块前面，
+    而表格/页眉在 Markdown 正文里也可能被重排——只看首块会让整页乃至其后各页丢失标注。
+    """
+    for block in blocks:
+        probe = _probe_of(block)
+        if probe is None:
+            continue
+        position = text.find(probe, cursor)
+        if position >= 0:
+            return position
+    return None
+
+
 def _missing_warning(missing: Sequence[int]) -> str:
     """缺页告警：列前 10 个页号并给总数，避免千页文档把告警撑爆。"""
     head = "、".join(str(page) for page in missing[:10])
     suffix = " 等" if len(missing) > 10 else ""
-    return f"第 {head}{suffix} 页的页首块在正文中未找到，已跳过这些页的页标记（共 {len(missing)} 页）。"
+    return f"第 {head}{suffix} 页没有可定位的正文块（首块未在正文中找到或整页只有页码），已跳过这些页的页标记（共 {len(missing)} 页）。"
 
 
 def strip_markers(content: str) -> tuple[str, list[int]]:

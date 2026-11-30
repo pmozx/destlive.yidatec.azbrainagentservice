@@ -14,7 +14,7 @@ from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_FAQ, build_profile
 from app.core.exceptions import CustomException
 from app.core.rag.parsers import ParsedDocument
-from app.modules.kb.parse_job import runner
+from app.modules.kb.parse_job import faq_extract, runner
 from app.modules.kb.parse_job.runner import ParseRequest, ParseState, run_parse_job
 from app.modules.kb.parse_job.step import (
     PARSE_STEPS,
@@ -429,7 +429,7 @@ async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypat
             raise CustomException(msg="上游抖动。", status_code=502)
         return [_faq_row(page)], []
 
-    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
     state.text = _faq_document(3)
 
@@ -454,7 +454,7 @@ async def test_faq_step_extracts_only_missing_segments_on_resume(monkeypatch) ->
         called.append(page)
         return [_faq_row(page)], []
 
-    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
     state.text = _faq_document(3)
     state.faq_resume = {
@@ -495,7 +495,7 @@ async def test_faq_step_passes_page_count_as_pages_not_layout_blocks(monkeypatch
     async def fake_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
         return [_faq_row(1)], []
 
-    monkeypatch.setattr(runner.pipeline, "build_faq_chunks", fake_build)
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
     state.text = _faq_document(2)
     # 两页各三块：块数 6，页数 2；拿块数当页数会让模型以为还有 4 页可报

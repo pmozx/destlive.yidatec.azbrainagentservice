@@ -1,7 +1,7 @@
 """FAQ 分段抽取编排：分段 → 串行调用 → 合并去重 → 进度回调。
 
-与 :mod:`app.modules.kb.parse_job.pipeline` 的分工：pipeline 只回答「一段正文怎么调一次
-模型」，本模块回答「一份长文档切几段、哪段做完了、失败了从哪段继续」。
+与 :mod:`app.modules.kb.parse_job.faq_answer` 的分工：faq_answer 只回答「一段正文怎么调
+一次模型」，本模块回答「一份长文档切几段、哪段做完了、失败了从哪段继续」。
 
 为什么段级串行而不是在本层开并发池：段之间有顺序（重叠页按序去重、失败要能说清缺哪
 段），并发只会把「从缺段继续」变成「从某个不确定的缺口继续」。任务内并发上限由受理
@@ -9,6 +9,8 @@
 
 失败语义：段级重试 2 次仍失败就整任务失败；已完成段留在 :class:`FaqExtractionSink` 里，
 调用方据此写续跑快照，重跑时带回来只补缺段——不引入「部分成功」，也不从头重来。
+例外是**输出被截断**（``FaqOutputTruncated``）：那是模型行的 ``max_tokens`` 太小，
+同一段同一预算重发只会再截一次，因此不重试、直接失败。
 """
 
 from collections.abc import Awaitable, Callable
@@ -22,7 +24,7 @@ from app.core.agents import ModelProfile
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 
-from . import pipeline
+from . import faq_answer
 from .faq_segments import FaqSegment, merge_faq_chunks, split_faq_segments
 
 #: 段级尝试上限：首次 + 2 次重试。一次上游抖动不该让整份文档白跑一遍。
@@ -161,6 +163,8 @@ async def _extract_segment(
 ) -> tuple[list[dict[str, Any]], list[str], Exception | None]:
     """调一段正文，失败按 :data:`SEGMENT_ATTEMPTS` 重试。
 
+    输出被截断不在重试之列：预算没变，重发只会再买一次半截 JSON（或空正文）。
+
     Returns:
         ``(chunks, warnings, error)``：成功时 ``error`` 为 ``None``；三次都失败时
         ``chunks`` 为空、``error`` 是最后一次异常。
@@ -168,7 +172,7 @@ async def _extract_segment(
     error: Exception | None = None
     for _ in range(SEGMENT_ATTEMPTS):
         try:
-            chunks, warnings = await pipeline.build_faq_chunks(
+            chunks, warnings = await faq_answer.build_faq_chunks(
                 segment.text,
                 prompt_text=prompt_text,
                 bone=bone,
@@ -176,6 +180,8 @@ async def _extract_segment(
                 language=language,
                 page_count=page_count,
             )
+        except faq_answer.FaqOutputTruncated:
+            raise
         except Exception as exc:  # noqa: BLE001 段级重试由本层决定，异常留到最后再抛
             error = exc
             continue
