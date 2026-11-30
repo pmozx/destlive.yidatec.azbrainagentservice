@@ -433,16 +433,57 @@ def test_build_suggested_prefers_page_metadata() -> None:
 
 def test_faq_chunks_drops_unfinished_answers() -> None:
     """答案只写了半句话的条目直接丢弃（提示词约束失效时的兜底），不落成切片。"""
-    chunks, skipped = pipeline._faq_chunks(
+    chunks, skipped, out_of_range = pipeline._faq_chunks(
         [
-            {"question": "研究使用了哪些流域数据？", "answer": "研究使用了来自"},
-            {"question": "研究目的是什么？", "answer": "该研究旨在评估退耕还林对径流的影响。"},
-            {"question": "空答案", "answer": "   "},
-        ]
+            {"question": "研究使用了哪些流域数据？", "answer": "研究使用了来自", "pages": [3]},
+            {"question": "研究目的是什么？", "answer": "该研究旨在评估退耕还林对径流的影响。", "pages": [4]},
+            {"question": "空答案", "answer": "   ", "pages": [5]},
+        ],
+        page_count=10,
     )
     assert [item["content"] for item in chunks] == ["该研究旨在评估退耕还林对径流的影响。"]
     assert [item["seq"] for item in chunks] == [1]
+    assert [item["page_from"] for item in chunks] == [4]
     assert skipped == 2
+    assert out_of_range == 0
+
+
+def test_faq_chunks_takes_min_page_from_pages_array() -> None:
+    """跨页问答取最小页（GSI 口径，不接受区间）；page_to 恒等于 page_from。"""
+    chunks, skipped, out_of_range = pipeline._faq_chunks(
+        [{"question": "退耕还林的效果？", "answer": "径流量下降约三成。", "pages": [11, 32]}],
+        page_count=64,
+    )
+
+    assert skipped == 0 and out_of_range == 0
+    assert (chunks[0]["page_from"], chunks[0]["page_to"]) == (11, 11)
+
+
+def test_faq_chunks_clamps_out_of_range_pages() -> None:
+    """越界元素夹取到 1..N 并计数，取夹取后的最小值。"""
+    chunks, _, out_of_range = pipeline._faq_chunks(
+        [{"question": "边界之外的页？", "answer": "答案正文完整。", "pages": [0, 99]}],
+        page_count=64,
+    )
+
+    assert (chunks[0]["page_from"], chunks[0]["page_to"]) == (1, 1)
+    assert out_of_range == 2
+
+
+def test_faq_chunks_skips_entries_without_page() -> None:
+    """pages 缺失 / 空 / 全非整数：该条跳过并计数，不影响其它条目。"""
+    chunks, skipped, _ = pipeline._faq_chunks(
+        [
+            {"question": "没有页码？", "answer": "答案正文完整。"},
+            {"question": "页码为空？", "answer": "答案正文完整。", "pages": []},
+            {"question": "页码不是整数？", "answer": "答案正文完整。", "pages": ["甲", None, 1.5]},
+            {"question": "正常条目？", "answer": "答案正文完整。", "pages": [7]},
+        ],
+        page_count=10,
+    )
+
+    assert [item["heading"] for item in chunks] == ["正常条目？"]
+    assert skipped == 3
 
 
 def test_mark_pages_marks_each_page_once_in_order() -> None:
@@ -596,6 +637,7 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
             bone="FAQ 提取骨架",
             profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
             language="zh-CN",
+            page_count=0,
         )
     assert "超时" in exc_info.value.msg
 
@@ -611,7 +653,10 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch, model_ke
     _stub_scenes(monkeypatch, "parse-faq", "parse-suggest")
     _stub_chat_model(
         monkeypatch,
-        answer='[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。"}]',
+        answer=(
+            '[{"question": "如何申请 VPN？", "answer": "在服务台提交 VPN 申请，由负责人审核后开通账号。",'
+            ' "pages": [1]}]'
+        ),
         suggest_answer='{"title": "VPN 申请操作手册", "summary": "开通说明", "tags": ["VPN"], "doc_type": "Runbook"}',
         seen=seen,
     )
@@ -640,6 +685,8 @@ async def test_faq_parse_uses_prompt_and_returns_questions(monkeypatch, model_ke
             chunk = payload["result"]["chunks"][0]
             assert chunk["heading"] == "如何申请 VPN？"
             assert "服务台" in chunk["content"]
+            # .md 无分页信息：模型回报的页码不可校验，统一记第 1 页
+            assert (chunk["page_from"], chunk["page_to"]) == (1, 1)
 
             system = seen[0]
             assert prompt_text in system, "契约 prompt_text 仍是业务约束"

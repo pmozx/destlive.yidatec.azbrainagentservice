@@ -487,8 +487,11 @@ async def _step_faq(state: ParseState) -> None:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
-        # 骨架按本轮语言重渲染：{{language}} 是模板变量，不是调用方拼进去的字符串
-        bone = assets.template.render({"language": request.language})
+        # 页号上界来自版面块数；模板 v2 的 {{page_count}} 与 v1 的 {{language}} 都按本轮重渲染
+        page_count = len(state.page_map)
+        bone = assets.template.render(
+            {"language": request.language, "page_count": max(page_count, 1)}
+        )
         # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
         profile = assets.profile
         chunks, faq_warnings = await pipeline.build_faq_chunks(
@@ -497,6 +500,7 @@ async def _step_faq(state: ParseState) -> None:
             bone=bone,
             profile=profile,
             language=request.language,
+            page_count=page_count,
         )
         state.chunks = chunks
         state.warnings.extend(faq_warnings)

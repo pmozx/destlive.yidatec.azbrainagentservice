@@ -185,14 +185,54 @@ def _json_array(raw: str) -> list[Any]:
     raise CustomException(msg="FAQ 提取结果不是合法的 JSON 数组。", status_code=status.HTTP_502_BAD_GATEWAY)
 
 
-def _faq_chunks(items: list[Any]) -> tuple[list[dict[str, Any]], int]:
-    """把模型返回的问答对投影成产物切片，返回 ``(chunks, 跳过条数)``。
+def _page_int(value: Any) -> int | None:
+    """把模型给的页码归一成整数：布尔、小数与非数字文本都不算页码。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    text = str(value).strip()
+    return int(text) if re.fullmatch(r"[+-]?\d+", text) else None
 
-    跳过三类条目：非对象、缺问题或答案、答案是半句话（见 :data:`_INCOMPLETE_ANSWER_TAIL`）。
-    页码不再反查正文：模型按模板回报 ``pages``，取最小值写入 ``page_from``（见 issue 02）。
+
+def _faq_page(item: dict[str, Any], page_count: int) -> tuple[int, int] | None:
+    """从 ``pages`` 取最小页，返回 ``(页号, 越界元素数)``；没有可用页码返回 ``None``。
+
+    GSI 口径：跨页取最小页、不接受区间。``page_count`` 为 0 表示该文档没有分页信息，
+    此时模型回报的任何页码都不可校验，统一按第 1 页记；否则越界元素夹取到 1..N
+    并计数（每个元素一次），由调用方汇总进告警。
+    """
+    raw = item.get("pages")
+    values = raw if isinstance(raw, list) else [raw]
+    pages: list[int] = []
+    out_of_range = 0
+    for value in values:
+        page = _page_int(value)
+        if page is None:
+            continue
+        if page_count >= 1 and not 1 <= page <= page_count:
+            out_of_range += 1
+            page = min(max(page, 1), page_count)
+        pages.append(page)
+    if not pages:
+        return None
+    if page_count < 1:
+        return 1, 0
+    return min(pages), out_of_range
+
+
+def _faq_chunks(items: list[Any], *, page_count: int) -> tuple[list[dict[str, Any]], int, int]:
+    """把模型返回的问答对投影成产物切片，返回 ``(chunks, 跳过条数, 越界页数)``。
+
+    跳过四类条目：非对象、缺问题或答案、答案是半句话（见 :data:`_INCOMPLETE_ANSWER_TAIL`）、
+    以及没有可用 ``pages`` 的条目。页码不再反查正文：模型按模板回报答案依据所在的页，
+    服务端取最小值写入 ``page_from``，``page_to`` 恒等于它。
     """
     chunks: list[dict[str, Any]] = []
     skipped = 0
+    out_of_range = 0
     for item in items:
         if not isinstance(item, dict):
             skipped += 1
@@ -202,14 +242,22 @@ def _faq_chunks(items: list[Any]) -> tuple[list[dict[str, Any]], int]:
         if not question or not answer or _INCOMPLETE_ANSWER_TAIL.search(answer):
             skipped += 1
             continue
+        located = _faq_page(item, page_count)
+        if located is None:
+            skipped += 1
+            continue
+        page_no, clamped = located
+        out_of_range += clamped
         row: dict[str, Any] = {
             "seq": len(chunks) + 1,
             "heading": question,
             "content": answer,
             "source_type": "text",
+            "page_from": page_no,
+            "page_to": page_no,
         }
         chunks.append(row)
-    return chunks, skipped
+    return chunks, skipped, out_of_range
 
 
 async def build_faq_chunks(
@@ -219,6 +267,7 @@ async def build_faq_chunks(
     bone: str,
     profile: ModelProfile,
     language: str,
+    page_count: int,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """把「业务约束 + 骨架」发给模型提取 FAQ；返回 ``(chunks, warnings)``。
 
@@ -235,9 +284,10 @@ async def build_faq_chunks(
         bone: 骨架正文（模板发布版，调用方已按本轮语言渲染）。
         profile: 本场景的模型档案（模型键、采样参数、预算）。
         language: 文档语言，随正文一起交给模型。
+        page_count: 文档总页数，即模型可回报的页号上界；0 表示该文档没有分页信息。
 
     Returns:
-        ``(chunks, warnings)``：切好的 FAQ 切片与被截断等提示语。
+        ``(chunks, warnings)``：切好的 FAQ 切片与被截断、跳条、越界夹取等提示语。
     """
     text = document_text.strip()
     warnings: list[str] = []
@@ -250,7 +300,9 @@ async def build_faq_chunks(
     client = get_llm_client()
     messages = [
         SystemMessage(content=compose_system_prompt(bone, prompt_text)),
-        HumanMessage(content=f"文档语言：{language}\n\n文档正文：\n{text}"),
+        HumanMessage(
+            content=f"文档语言：{language}\n文档共 {max(page_count, 1)} 页\n\n文档正文：\n{text}"
+        ),
     ]
     # 档案的预算由用途决定（PARSE_FAQ_TIMEOUT）；档案没写时按配置兜底，读数口径与旧版一致
     timeout = profile.timeout or settings.PARSE_FAQ_TIMEOUT
@@ -273,9 +325,15 @@ async def build_faq_chunks(
     answer = content_text(message.content)
     if not answer:
         raise empty_answer()
-    chunks, skipped = _faq_chunks(_json_array(answer))
+    chunks, skipped, out_of_range = _faq_chunks(_json_array(answer), page_count=page_count)
     if skipped:
-        warnings.append(f"FAQ 提取结果中有 {skipped} 条缺少问题或答案、或答案未写完，已跳过。")
+        warnings.append(
+            f"FAQ 提取结果中有 {skipped} 条缺少问题或答案、答案未写完或未给出页码，已跳过。"
+        )
+    if out_of_range:
+        warnings.append(
+            f"FAQ 提取结果中有 {out_of_range} 个页码超出 1..{page_count}，已夹取到边界。"
+        )
     if not chunks:
         raise CustomException(msg="FAQ 提取结果为空：未找到有效的问题与答案。", status_code=status.HTTP_502_BAD_GATEWAY)
     return chunks, warnings

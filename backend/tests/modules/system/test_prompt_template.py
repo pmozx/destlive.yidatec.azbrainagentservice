@@ -182,7 +182,9 @@ def test_seed_templates_are_renderable_and_registered() -> None:
 
     rendered: dict[str, str] = {}
     for seed in rows:
-        assert (seed["module"], seed["version"], seed["status"]) == ("kb", 1, STATUS_ACTIVE)
+        # 同名模板允许带多版本（FAQ 模板 v2 起）：这里只要求每条都是 kb 的发布版
+        assert (seed["module"], seed["status"]) == ("kb", STATUS_ACTIVE)
+        assert seed["version"] >= 1
         rendered[seed["name"]] = render_template(seed["template"], seed["variables"], source=seed["name"])
         assert "{{" not in rendered[seed["name"]], f"{seed['name']} 的种子默认值渲染不完"
 
@@ -191,5 +193,8 @@ def test_seed_templates_are_renderable_and_registered() -> None:
     assert "无法从现有资料中得到答案" in kb_answer, "无证据怎么办必须写死在这里"
     assert "中文" in kb_answer
     assert "Document/FAQ" in rendered["parse_suggested_meta"], "枚举取值来自 variables 默认值"
+    # FAQ 模板最高版本要求模型自报 pages，页码不再由服务端反查正文
+    assert '"pages"' in rendered["parse_faq_extract"]
+    assert "<<<PAGE n>>>" in rendered["parse_faq_extract"]
     assert "拿不准时判 true" in rendered["kb_grade_judge"], "二判骨架要有「拿不准判 true」的偏置"
     assert SystemPromptTemplateModel in InitializeData.prepare_init_models
