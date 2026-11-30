@@ -51,9 +51,9 @@ from app.core.messages import content_text
 from app.core.rag import TextChunk, supported_suffixes
 from app.core.rag import parse_and_chunk  # noqa: F401  runner 与测试经本模块属性取用，测试会替换它
 from app.core.rag.page_render import render_pdf_pages
-from app.utils.page_locator import PageLocator
 
 from ..parse_result.preview import upload_pages
+from .page_marks import strip_markers
 from .service import KbParseJobService
 from .step import KbParseStepService
 
@@ -124,29 +124,41 @@ async def fetch_file(url: str, *, max_bytes: int | None = None) -> bytes:
 
 def build_result_chunks(
     pieces: Sequence[TextChunk],
-    page_map: Sequence[tuple[str, int]],
     *,
     enabled: bool,
 ) -> list[dict[str, Any]]:
-    """把分片投影成产物结构：``seq`` 从 1 起，页码/小标题有信息才回填（无则省略）。
+    """把分片投影成产物结构：``seq`` 从 1 起，页码由片内页标记读出。
 
-    ``pieces`` 由调用方给，本函数只做投影、不承担切片策略：首次解析直接用 extract
-    步切好的分片（保住原有顺序），换切块口径重跑 chunk 步时用 ``split_text`` 现切。
+    页码口径（见 :mod:`app.modules.kb.parse_job.page_marks`）：
+
+    - 片内有标记：取**第一个**页号，跨页分片按起始页归属，``page_to`` 恒等于它；
+    - 片内无标记：沿用前一片的页号（标记只标页首，正文延续不会重复标）；
+    - 全文无标记（txt/md/csv 等无分页文档）：恒为第 1 页。
+
+    标记是定位用的脚手架：投影前必须剥离，``content`` 与向量都不能带它。
+
+    Args:
+        pieces: 有序分片（切块策略在 ``core.rag``，本函数只做投影）。
+        enabled: 调用方是否要切片；关掉时返回空列表。
+
+    Returns:
+        list[dict[str, Any]]: 产物切片，``seq`` 连续、页码为 1 起整数。
     """
     if not enabled:
         return []
-    locator = PageLocator(list(page_map))
     rows: list[dict[str, Any]] = []
+    current_page = 1
     for chunk in pieces:
+        content, pages = strip_markers(chunk.content)
+        if pages:
+            current_page = pages[0]
         item: dict[str, Any] = {
             "seq": chunk.index + 1,
-            "content": chunk.content,
+            "content": content,
             "source_type": "text",
+            "page_from": current_page,
+            "page_to": current_page,
         }
-        page_no = locator.locate(chunk.content)
-        if page_no is not None:
-            item["page_from"] = page_no
-            item["page_to"] = page_no
         heading = str(chunk.meta.get("section_title") or "").strip()
         if heading:
             item["heading"] = heading
@@ -173,12 +185,12 @@ def _json_array(raw: str) -> list[Any]:
     raise CustomException(msg="FAQ 提取结果不是合法的 JSON 数组。", status_code=status.HTTP_502_BAD_GATEWAY)
 
 
-def _faq_chunks(items: list[Any], *, page_map: list[tuple[str, int]]) -> tuple[list[dict[str, Any]], int]:
+def _faq_chunks(items: list[Any]) -> tuple[list[dict[str, Any]], int]:
     """把模型返回的问答对投影成产物切片，返回 ``(chunks, 跳过条数)``。
 
     跳过三类条目：非对象、缺问题或答案、答案是半句话（见 :data:`_INCOMPLETE_ANSWER_TAIL`）。
+    页码不再反查正文：模型按模板回报 ``pages``，取最小值写入 ``page_from``（见 issue 02）。
     """
-    locator = PageLocator(page_map)
     chunks: list[dict[str, Any]] = []
     skipped = 0
     for item in items:
@@ -196,10 +208,6 @@ def _faq_chunks(items: list[Any], *, page_map: list[tuple[str, int]]) -> tuple[l
             "content": answer,
             "source_type": "text",
         }
-        page_no = locator.locate(answer)
-        if page_no is not None:
-            row["page_from"] = page_no
-            row["page_to"] = page_no
         chunks.append(row)
     return chunks, skipped
 
@@ -211,7 +219,6 @@ async def build_faq_chunks(
     bone: str,
     profile: ModelProfile,
     language: str,
-    page_map: list[tuple[str, int]],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """把「业务约束 + 骨架」发给模型提取 FAQ；返回 ``(chunks, warnings)``。
 
@@ -228,7 +235,6 @@ async def build_faq_chunks(
         bone: 骨架正文（模板发布版，调用方已按本轮语言渲染）。
         profile: 本场景的模型档案（模型键、采样参数、预算）。
         language: 文档语言，随正文一起交给模型。
-        page_map: ``(片段原文, 页码)`` 列表，用于回填 FAQ 切片的页码。
 
     Returns:
         ``(chunks, warnings)``：切好的 FAQ 切片与被截断等提示语。
@@ -267,7 +273,7 @@ async def build_faq_chunks(
     answer = content_text(message.content)
     if not answer:
         raise empty_answer()
-    chunks, skipped = _faq_chunks(_json_array(answer), page_map=page_map)
+    chunks, skipped = _faq_chunks(_json_array(answer))
     if skipped:
         warnings.append(f"FAQ 提取结果中有 {skipped} 条缺少问题或答案、或答案未写完，已跳过。")
     if not chunks:

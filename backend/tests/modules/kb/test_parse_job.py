@@ -14,10 +14,11 @@ from langchain_core.messages import AIMessage
 
 from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_profile
-from app.core.rag import embedding_text, split_text
+from app.core.rag import TextChunk, embedding_text, split_text
 from app.core.rag.page_render import render_pdf_pages
 from app.core.security_signature import build_signed_headers
 from app.modules.kb.parse_job import pipeline, runner as runner_module
+from app.modules.kb.parse_job.page_marks import mark_pages, strip_markers
 from app.modules.kb.parse_job.pipeline import ParseFileTooLargeError, fetch_file
 from app.modules.kb.parse_result import preview
 from app.modules.system.prompt_template.service import RenderedPrompt
@@ -102,12 +103,16 @@ async def test_parse_job_accepts_then_reaches_succeeded(monkeypatch) -> None:
             assert payload["progress"] == 100
             assert payload["result"]["file_name"] == "vpn-guide.md"
             assert payload["result"]["pages"] == []
-            assert payload["result"]["warnings"] == []
+            # .md 没有版面块：页码口径由一条告警说清，切片页码统一为 1
+            assert payload["result"]["warnings"] == [
+                "该文档无分页信息，页码统一记为第 1 页。"
+            ]
             assert payload["result"]["chunks"]
             first_chunk = payload["result"]["chunks"][0]
             assert first_chunk["seq"] == 1
             assert first_chunk["source_type"] == "text"
             assert first_chunk["content"]
+            assert (first_chunk["page_from"], first_chunk["page_to"]) == (1, 1)
     finally:
         await _cleanup_parse_job(job_id)
 
@@ -433,12 +438,88 @@ def test_faq_chunks_drops_unfinished_answers() -> None:
             {"question": "研究使用了哪些流域数据？", "answer": "研究使用了来自"},
             {"question": "研究目的是什么？", "answer": "该研究旨在评估退耕还林对径流的影响。"},
             {"question": "空答案", "answer": "   "},
-        ],
-        page_map=[],
+        ]
     )
     assert [item["content"] for item in chunks] == ["该研究旨在评估退耕还林对径流的影响。"]
     assert [item["seq"] for item in chunks] == [1]
     assert skipped == 2
+
+
+def test_mark_pages_marks_each_page_once_in_order() -> None:
+    """每页只在页首块所在行的行首标一次；同页后续块不重复标。"""
+    text = "# 标题\n\n第一页正文。\n\n第二页正文。"
+    page_map = [("标题", 0), ("第一页正文。", 0), ("第二页正文。", 1)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    assert warnings == []
+    assert marked.split("\n")[:6] == [
+        "<<<PAGE 1>>>",
+        "# 标题",
+        "",
+        "第一页正文。",
+        "",
+        "<<<PAGE 2>>>",
+    ]
+
+
+def test_mark_pages_reports_missing_page_without_guessing() -> None:
+    """某页首块找不到：只缺这一页的标注并告警，其余页照常，不沿用上一页。"""
+    text = "# 标题\n\n第二页正文。"
+    page_map = [("对不上的第一页块", 0), ("第二页正文。", 1)]
+
+    marked, warnings = mark_pages(text, page_map)
+
+    assert "<<<PAGE 1>>>" not in marked
+    assert "<<<PAGE 2>>>" in marked
+    assert len(warnings) == 1 and "第 1 页" in warnings[0]
+
+
+def test_mark_pages_is_idempotent_and_noop_without_page_map() -> None:
+    """已标注的正文重跑不叠标记；没有版面块的文档不插任何标记。"""
+    marked, _ = mark_pages("# 标题\n\n正文。", [("标题", 0)])
+    again, warnings = mark_pages(marked, [("标题", 0)])
+    assert again == marked and warnings == []
+
+    plain, plain_warnings = mark_pages("# 标题\n\n正文。", [])
+    assert plain == "# 标题\n\n正文。" and plain_warnings == []
+
+
+def test_strip_markers_removes_scaffolding_and_returns_pages() -> None:
+    """剥离后正文不含标记、不留多余空行，页号按出现顺序返回。"""
+    cleaned, pages = strip_markers("<<<PAGE 3>>>\n正文 A\n\n<<<PAGE 5>>>\n正文 B")
+
+    assert cleaned == "正文 A\n\n正文 B"
+    assert pages == [3, 5]
+
+
+def _piece(index: int, content: str) -> TextChunk:
+    """构造一个最小分片：只带序号与正文，够投影用。"""
+    return TextChunk(index=index, content=content)
+
+
+def test_build_result_chunks_reads_pages_from_markers() -> None:
+    """片内有标记取首个页号；片内无标记沿用前一片；正文剥离标记。"""
+    pieces = [
+        _piece(0, "<<<PAGE 2>>>\n跨页开始，终于第 3 页。"),
+        _piece(1, "承接上一页的正文。"),
+        _piece(2, "<<<PAGE 7>>>\n新的页。"),
+    ]
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (7, 7)]
+    assert all("<<<PAGE" not in row["content"] for row in rows)
+    assert [row["seq"] for row in rows] == [1, 2, 3]
+
+
+def test_build_result_chunks_defaults_to_page_one_without_markers() -> None:
+    """无分页文档（全文无标记）页码恒为 1，且不再有「省略页码」的分支。"""
+    rows = pipeline.build_result_chunks([_piece(0, "纯文本正文。")], enabled=True)
+
+    assert rows == [
+        {"seq": 1, "content": "纯文本正文。", "source_type": "text", "page_from": 1, "page_to": 1}
+    ]
 
 
 def _stub_scenes(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
@@ -515,7 +596,6 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
             bone="FAQ 提取骨架",
             profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
             language="zh-CN",
-            page_map=[],
         )
     assert "超时" in exc_info.value.msg
 

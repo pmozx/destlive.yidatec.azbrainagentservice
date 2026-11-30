@@ -44,6 +44,7 @@ from .artifacts import (
     artifacts_available,
     load_normalized,
 )
+from .page_marks import mark_pages
 from .step import (
     PARSE_STEPS,
     STEP_ARTIFACTS,
@@ -59,6 +60,10 @@ from .step import (
     STEP_SUCCEEDED,
     STEP_SUGGEST,
 )
+
+
+#: 无分页文档（txt / md / csv 等）的页码口径：没有版面块就没有页边界，统一记第 1 页
+_NO_PAGINATION_WARNING = "该文档无分页信息，页码统一记为第 1 页。"
 
 
 @dataclass(frozen=True)
@@ -404,7 +409,6 @@ async def _step_extract(state: ParseState) -> None:
             raise CustomException(
                 msg="文档解析后无有效内容。", status_code=status.HTTP_400_BAD_REQUEST
             )
-        state.text = text
         page_map = list(state.document.page_map)
         page_map_source = "mineru" if page_map else ""
         # MinerU flash 模式不返回版面块，页图/目录会因缺页码而无法联动：
@@ -419,9 +423,17 @@ async def _step_extract(state: ParseState) -> None:
             else:
                 page_map_source = "pdf-text" if page_map else ""
         state.page_map = page_map
+        # 页标记：把「这一页从哪开始」变成正文里的事实，切片与 FAQ 都只数标记，
+        # 不再拿正文回版面块做逐字反查（跨语种必落空）。标记进入 extract 快照，
+        # 续跑只重切片时也能直接读出页码。
+        marked_text, mark_warnings = mark_pages(text, page_map)
+        if not page_map:
+            mark_warnings = [_NO_PAGINATION_WARNING]
+        state.text = marked_text
         # preprocess 的告警（转换回退 / 编码归一）必须保留，不能在这里覆盖掉
         if len(text) < 20:
             state.warnings.append("解析内容过短，请人工确认解析质量。")
+        state.warnings.extend(mark_warnings)
         tracker.record(
             detail={
                 "parser": str(state.document.meta.get("parser") or ""),
@@ -432,7 +444,7 @@ async def _step_extract(state: ParseState) -> None:
                 "page_map_source": page_map_source,
             },
             output={
-                "text": text,
+                "text": marked_text,
                 "page_map": [[key, page] for key, page in page_map],
                 "warnings": state.warnings,
                 "meta": dict(state.document.meta),
@@ -485,7 +497,6 @@ async def _step_faq(state: ParseState) -> None:
             bone=bone,
             profile=profile,
             language=request.language,
-            page_map=state.page_map,
         )
         state.chunks = chunks
         state.warnings.extend(faq_warnings)
@@ -496,28 +507,20 @@ async def _step_faq(state: ParseState) -> None:
 
 
 async def _step_chunk(state: ParseState) -> None:
-    """文档切片：首次解析复用 extract 已切好的分片，续跑按快照正文现切。"""
+    """文档切片：始终按「带页标记的正文」现切，切片与页码一次算清。
+
+    不再复用 extract 步切好的 ``state.chunked.chunks``：那些分片来自未标记正文，
+    页码读不出来。重切一次是毫秒级成本，换来「首次解析与只重切片走同一条路径」。
+    """
     request = state.request
     async with _track_step(request, STEP_CHUNK) as tracker:
-        if state.chunked is not None:
-            # 首次解析：复用 extract 已切好的分片；页码优先用 extract 步回填后的映射
-            # （MinerU 无版面块时已由 PDF 页文本兜底）
-            pieces, page_source = (
-                state.chunked.chunks,
-                state.page_map or state.chunked.document.page_map,
+        if not state.text:
+            raise CustomException(
+                msg="续跑缺少解析快照，请从「解析」步骤重跑。",
+                status_code=status.HTTP_400_BAD_REQUEST,
             )
-        else:
-            # 续跑（仅重切片）：按快照正文现切，切片策略只在 core.rag 一处
-            if not state.text:
-                raise CustomException(
-                    msg="续跑缺少解析快照，请从「解析」步骤重跑。",
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                )
-            pieces = await asyncio.to_thread(split_text, state.text)
-            page_source = state.page_map
-        chunks = pipeline.build_result_chunks(
-            pieces, page_source, enabled=request.chunk_enabled
-        )
+        pieces = await asyncio.to_thread(split_text, state.text)
+        chunks = pipeline.build_result_chunks(pieces, enabled=request.chunk_enabled)
         if request.chunk_enabled and not chunks:
             raise CustomException(
                 msg="文档解析后未生成有效切片。",

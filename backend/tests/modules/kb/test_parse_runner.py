@@ -4,9 +4,11 @@
 ``test_parse_job.py`` / ``test_parse_job_admin.py`` 的端到端用例分开写。
 """
 
+from types import SimpleNamespace
 from typing import Any
 
 from app.core.exceptions import CustomException
+from app.core.rag.parsers import ParsedDocument
 from app.modules.kb.parse_job import runner
 from app.modules.kb.parse_job.runner import ParseRequest, ParseState, run_parse_job
 from app.modules.kb.parse_job.step import (
@@ -132,9 +134,14 @@ class _NullJobService:
 
     def __init__(self) -> None:
         self.failures: list[dict[str, Any]] = []
+        self.progress: list[int] = []
 
     async def mark_running(self, job_id: str, *, attempt: int) -> None:
         """替身：任务行已由调用方建好。"""
+
+    async def update_progress(self, job_id: str, progress: int, *, attempt: int) -> None:
+        """记下进度推进，供分段进度的用例断言。"""
+        self.progress.append(progress)
 
     async def fail(
         self, job_id: str, *, error_code: str, error_message: str, attempt: int
@@ -143,6 +150,49 @@ class _NullJobService:
         self.failures.append(
             {"job_id": job_id, "error_code": error_code, "error_message": error_message}
         )
+
+
+class _LedgerStepService:
+    """步骤台账替身：按步骤名记下 ``finish`` 的明细与续跑快照，不碰数据库。"""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self._step = ""
+        self._seq = 0
+
+    async def start(
+        self, *, job_id: str, attempt: int, step: str, detail: dict[str, Any] | None = None
+    ) -> int:
+        """每一步开一行，返回自增 id（内容用不上）。"""
+        self._seq += 1
+        self._step = step
+        return self._seq
+
+    async def finish(
+        self,
+        step_id: int,
+        *,
+        status: str = "succeeded",
+        detail: dict[str, Any] | None = None,
+        output: dict[str, Any] | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """按步骤名归档本步终态；同名步骤只留最后一次（单步用例足够）。"""
+        self.rows[self._step] = {
+            "status": status,
+            "detail": detail,
+            "output": output,
+            "error_message": error_message,
+        }
+
+
+def _install_ledger(monkeypatch) -> _LedgerStepService:
+    """装上步骤台账与任务服务替身，返回台账供断言。"""
+    ledger = _LedgerStepService()
+    monkeypatch.setattr(runner.pipeline, "STEP_SERVICE", ledger)
+    monkeypatch.setattr(runner.pipeline, "PARSE_JOB_SERVICE", _NullJobService())
+    return ledger
 
 
 def _recorder(step: str, calls: list[str], failures: dict[str, BaseException]):
@@ -229,3 +279,68 @@ async def test_unexpected_failure_uses_caller_message(monkeypatch) -> None:
             "error_message": "文档解析失败。",
         }
     ]
+
+
+def _parsed_document(text: str, page_map: list[tuple[str, int]]) -> ParsedDocument:
+    """造一份解析结果：只要正文、页码映射与足够短的 meta，够 extract 步用。"""
+    return ParsedDocument(
+        text=text,
+        source="guide.pdf",
+        suffix=".pdf",
+        meta={"parser": "mineru", "pages": 2},
+        page_map=page_map,
+    )
+
+
+def _stub_parse(monkeypatch, document: ParsedDocument) -> None:
+    """把 ``parse_and_chunk`` 换成只回文档的替身：extract 步只需要 document。"""
+
+    async def fake_parse(path: Any, *, data: bytes) -> SimpleNamespace:
+        return SimpleNamespace(document=document, chunks=[])
+
+    monkeypatch.setattr(runner.pipeline, "parse_and_chunk", fake_parse)
+
+
+async def test_extract_marks_pages_in_body_before_chunking(monkeypatch) -> None:
+    """解析步把页标记写进正文快照：续跑只重切片时页码也能读出来。"""
+    document = _parsed_document(
+        "# 标题\n\n第一页的正文段落，足够长。\n\n第二页的正文段落，同样足够长。",
+        [("标题", 0), ("第一页的正文段落", 0), ("第二页的正文段落", 1)],
+    )
+    _stub_parse(monkeypatch, document)
+    ledger = _install_ledger(monkeypatch)
+    state = ParseState(request=_request())
+    state.source = b"%PDF-1.4"
+
+    await runner._step_extract(state)
+
+    assert "<<<PAGE 1>>>" in state.text and "<<<PAGE 2>>>" in state.text
+    assert ledger.rows[STEP_EXTRACT]["output"]["text"] == state.text
+    assert state.warnings == []
+
+
+async def test_extract_warns_when_document_has_no_pages(monkeypatch) -> None:
+    """无版面块（txt/md/csv）不插标记，页码口径用一条告警说清。"""
+    document = _parsed_document("纯文本正文段落，长度超过二十个字符。", [])
+    _stub_parse(monkeypatch, document)
+    _install_ledger(monkeypatch)
+    state = ParseState(request=_request())
+    state.source = b"plain text"
+
+    await runner._step_extract(state)
+
+    assert "<<<PAGE" not in state.text
+    assert runner._NO_PAGINATION_WARNING in state.warnings
+
+
+async def test_chunk_reads_pages_from_marked_body(monkeypatch) -> None:
+    """切片步按带标记正文现切，投影出的页码来自标记，正文里不留标记。"""
+    _install_ledger(monkeypatch)
+    state = ParseState(request=_request(chunk_enabled=True))
+    state.text = "<<<PAGE 4>>>\n第一段正文，长度够。\n\n第二段正文，长度也够。"
+
+    await runner._step_chunk(state)
+
+    assert state.chunks and all(row["page_from"] == 4 for row in state.chunks)
+    assert all(row["page_to"] == row["page_from"] for row in state.chunks)
+    assert all("<<<PAGE" not in row["content"] for row in state.chunks)
