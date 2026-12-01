@@ -1,18 +1,23 @@
-"""FAQ 分段抽取编排：分段 → 串行调用 → 合并去重 → 进度回调。
+"""FAQ 分段抽取编排：分段 → 段级并发调用 → 按段号合并 → 进度回调。
 
 与 :mod:`app.modules.kb.parse_job.faq_answer` 的分工：faq_answer 只回答「一段正文怎么调
 一次模型」，本模块回答「一份长文档切几段、哪段做完了、失败了从哪段继续」。
 
-为什么段级串行而不是在本层开并发池：段之间有顺序（重叠页按序去重、失败要能说清缺哪
-段），并发只会把「从缺段继续」变成「从某个不确定的缺口继续」。任务内并发上限由受理
-闸门（``PARSE_MAX_INFLIGHT_SUBMITS``）承担。
+为什么段级可以并发：段之间的顺序只在产物里有意义（重叠页去重、切片编号），而产物是
+按段号升序摊平后再合并的，完成顺序不参与；进度按已完成段数推进，续跑按段号集合判断
+缺段。并发度由 ``PARSE_FAQ_CONCURRENCY`` 决定（默认 3，设 1 即回退串行），只管调度，
+不改变产物、也不改变同一输入两次运行的顺序。任务级并发上限仍由受理闸门
+（``PARSE_MAX_INFLIGHT_SUBMITS``）承担。
 
-失败语义：段级重试 2 次仍失败就整任务失败；已完成段留在 :class:`FaqExtractionSink` 里，
-调用方据此写续跑快照，重跑时带回来只补缺段——不引入「部分成功」，也不从头重来。
-例外是**输出被截断**（``FaqOutputTruncated``）：那是模型行的 ``max_tokens`` 太小，
-同一段同一预算重发只会再截一次，因此不重试、直接失败。
+失败语义：段级重试 2 次仍失败就整任务失败，其余在飞段取消；已完成段留在
+:class:`FaqExtractionSink` 里，调用方据此写续跑快照，重跑时带回来只补缺段——不引入
+「部分成功」，也不从头重来。可重试错误之间按指数退避；例外是**输出被截断**
+（``FaqOutputTruncated``）：那是模型行的 ``max_tokens`` 太小，同一段同一预算重发只会
+再截一次，因此不重试、直接失败。
 """
 
+import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,6 +34,9 @@ from .faq_segments import FaqSegment, merge_faq_chunks, split_faq_segments
 
 #: 段级尝试上限：首次 + 2 次重试。一次上游抖动不该让整份文档白跑一遍。
 SEGMENT_ATTEMPTS = 3
+
+#: 段级重试的退避基数（秒）：第 n 次失败后等 ``RETRY_BACKOFF * 2**n``；用例里置 0。
+RETRY_BACKOFF = 1.0
 
 
 @dataclass
@@ -208,31 +216,71 @@ async def extract_faq(
             dropped,
             len(segments),
         )
-    if sink.done_indexes:
-        # 「重跑只补缺段」要在日志里可证：案卷上只看得到一次失败的 faq 行
-        logger.info(
-            "FAQ 分段续跑（共 {} 段）：已完成 {} 段，本次只补缺段",
-            len(segments),
-            len(sink.done_indexes),
-        )
+    pending = [segment for segment in segments if segment.index not in sink.done_indexes]
+    concurrency = max(int(settings.PARSE_FAQ_CONCURRENCY), 1)
+    logger.info(
+        "FAQ 分段抽取（共 {} 段，已完成 {} 段，并发 {}）：本次要补 {} 段",
+        len(segments),
+        len(segments) - len(pending),
+        concurrency,
+        len(pending),
+    )
 
-    for segment in segments:
-        if segment.index in sink.done_indexes:
-            continue
-        chunks, warnings, error = await _extract_segment(
-            segment,
-            prompt_text=prompt_text,
-            bone=bone,
-            profile=profile,
-            language=language,
-            page_count=page_count,
-        )
+    failures: list[tuple[int, Exception]] = []
+    started = time.perf_counter()
+
+    async def run_segment(segment: FaqSegment) -> None:
+        """跑一段并落进 sink；失败先记段号再抛，交给调度层统一收尾。"""
+        try:
+            chunks, warnings, error = await _extract_segment(
+                segment,
+                prompt_text=prompt_text,
+                bone=bone,
+                profile=profile,
+                language=language,
+                page_count=page_count,
+            )
+        except Exception as exc:  # noqa: BLE001 截断等直达异常也要带上段号
+            failures.append((segment.index, exc))
+            raise
         if error is not None:
-            # 已完成段已经落在 sink 里，调用方据此写续跑快照后原样抛出
+            failures.append((segment.index, error))
             raise error
         sink.mark_done(segment.index, chunks, warnings)
         if on_progress is not None:
             await on_progress(len(sink.done_indexes), len(segments))
+
+    if concurrency == 1:
+        # 串行回退路径：顺序、日志与失败点都与并发版一致，只是不重叠
+        for segment in pending:
+            try:
+                await run_segment(segment)
+            except Exception:  # noqa: BLE001 段级失败统一在下面抛
+                break
+    else:
+        gate = asyncio.Semaphore(concurrency)
+
+        async def gated(segment: FaqSegment) -> None:
+            async with gate:
+                await run_segment(segment)
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for segment in pending:
+                    group.create_task(gated(segment))
+        except ExceptionGroup as group_exc:
+            # 段级失败已记进 failures；来自别处（如进度回调）就原样抛出
+            if not failures:
+                raise group_exc.exceptions[0] from None
+    logger.info(
+        "FAQ 分段抽取结束（共 {} 段，并发 {}）：用时 {:.2f}s",
+        len(segments),
+        concurrency,
+        time.perf_counter() - started,
+    )
+    if failures:
+        index, error = min(failures, key=lambda item: item[0])
+        raise _segment_failed(index, len(segments), error) from error
 
     merged, duplicates = merge_faq_chunks([sink.chunks])
     warnings = list(sink.warnings)
@@ -251,6 +299,30 @@ async def extract_faq(
     return merged, warnings
 
 
+def _segment_failed(index: int, total: int, error: Exception) -> CustomException:
+    """把段级失败说清是「第几段/共几段」：整任务失败，缺口段留给续跑。
+
+    业务异常保留原类型与状态码（截断仍是截断），只给文案加段号前缀；非业务异常
+    （上游客户端报错等）包成 502。
+
+    Args:
+        index: 失败段号（0 起）。
+        total: 本次分段结果的总段数。
+        error: 该段最后一次异常。
+
+    Returns:
+        CustomException: 带段号前缀、可直接抛给调用方的业务异常。
+    """
+    prefix = f"第 {index + 1}/共 {total} 段失败："
+    if isinstance(error, CustomException):
+        error.msg = prefix + error.msg
+        return error
+    return CustomException(
+        msg=prefix + (str(error) or type(error).__name__),
+        status_code=status.HTTP_502_BAD_GATEWAY,
+    )
+
+
 async def _extract_segment(
     segment: FaqSegment,
     *,
@@ -260,7 +332,7 @@ async def _extract_segment(
     language: str,
     page_count: int,
 ) -> tuple[list[dict[str, Any]], list[str], Exception | None]:
-    """调一段正文，失败按 :data:`SEGMENT_ATTEMPTS` 重试。
+    """调一段正文，失败按 :data:`SEGMENT_ATTEMPTS` 重试（指数退避）。
 
     输出被截断不在重试之列：预算没变，重发只会再买一次半截 JSON（或空正文）。
 
@@ -269,7 +341,8 @@ async def _extract_segment(
         ``chunks`` 为空、``error`` 是最后一次异常。
     """
     error: Exception | None = None
-    for _ in range(SEGMENT_ATTEMPTS):
+    for attempt in range(SEGMENT_ATTEMPTS):
+        started = time.perf_counter()
         try:
             chunks, warnings = await faq_answer.build_faq_chunks(
                 segment.text,
@@ -283,6 +356,22 @@ async def _extract_segment(
             raise
         except Exception as exc:  # noqa: BLE001 段级重试由本层决定，异常留到最后再抛
             error = exc
+            logger.warning(
+                "FAQ 第 {} 段第 {}/{} 次尝试失败（用时 {:.2f}s）：{}",
+                segment.index + 1,
+                attempt + 1,
+                SEGMENT_ATTEMPTS,
+                time.perf_counter() - started,
+                exc,
+            )
+            if attempt + 1 < SEGMENT_ATTEMPTS:
+                await asyncio.sleep(RETRY_BACKOFF * (2**attempt))
             continue
+        logger.info(
+            "FAQ 第 {} 段完成（用时 {:.2f}s）：{} 条切片",
+            segment.index + 1,
+            time.perf_counter() - started,
+            len(chunks),
+        )
         return chunks, warnings, None
     return [], [], error

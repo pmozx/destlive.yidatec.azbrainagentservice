@@ -6,7 +6,7 @@
 
 **Status**: accepted
 
-**落地范围**：已落决策 3（FAQ 预算归位与截断话术）、决策 4（FAQ 能力收成 `faq_answer` 模块）与决策 2 的续跑口径（快照改记 `done_indexes`，兼容旧 `chunks` + `done_segments`）；决策 1 与决策 2 的段级并发仍由后续票实现，落地前 §2 描述的并发与 `PARSE_FAQ_CONCURRENCY` 是目标口径，不代表现状。
+**落地范围**：决策 1–4 均已落地（票 01–04）：单任务上限保持不变、FAQ 预算归位与截断话术、`faq_answer` 模块、`done_indexes` 快照与段级并发（`PARSE_FAQ_CONCURRENCY`，1 即串行）。
 
 ## Decision
 
@@ -34,7 +34,7 @@
 | 整体预算 | `profile.timeout or PARSE_FAQ_TIMEOUT` | `purpose_timeout(PURPOSE_PARSE_FAQ)`（300 秒） | 行上的 `timeout` 是客户端读超时，不是本步预算；两者混用导致 60 秒的行配置把 300 秒盖掉 |
 | 段大小 | 30000 字符 | 20000 字符 | 段大小管**输入**（上下文、时延、费用），与输出上限解耦：模型变强不会自动让一次调用值得塞更多正文。它是独立旋钮，部署侧可调大 |
 
-失败话术随之改写：截断不再指向「patch SQL 第 4 条」，而是「第 k/共 N 段输出被截断：parse-faq 引用的模型行 `<key>` 的 max_tokens=`<值>`，已收到 M 字；请调大该行或调小 `PARSE_FAQ_MAX_CHARS`」。
+失败话术随之改写：截断不再指向「patch SQL 第 4 条」，而是「第 k/共 N 段失败：FAQ 提取输出被截断：parse-faq 引用的模型行 `<key>` 的 max_tokens=`<值>`，已收到 M 字；请调大该行或调小段预算 `PARSE_FAQ_MAX_CHARS`（当前 N 字符）」——段号前缀由编排层统一加，截断话术本身只说预算。
 
 **部署陷阱**：管理台新建模型行会带上 `DEFAULT_CONFIG_BY_TYPE[chat]` 的 `max_tokens=1500`，FAQ 专用行必须在行上显式改大；本次不改这个默认值，只让报错把行键与当前值直接印出来。
 

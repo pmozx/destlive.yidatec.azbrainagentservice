@@ -189,6 +189,14 @@ class Settings(BaseSettings):
             "行值永远优先；放在内置默认层是为了能被行覆盖，而不是钉死在场景层"
         ),
     )
+    PARSE_FAQ_CONCURRENCY: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "FAQ 分段抽取的同时在飞段数：1 即回退串行（排障用）。并发只改调度——"
+            "产物按段号合并、进度按已完成段数推进，同一输入两次运行的顺序一致"
+        ),
+    )
     PARSE_FAQ_TIMEOUT: float = Field(
         default=300.0,
         description="FAQ 提取调用模型的整体预算（秒）：流式响应的读超时会被每片数据重置，没有总预算就会无限期挂着",

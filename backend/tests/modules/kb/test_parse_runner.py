@@ -420,6 +420,8 @@ def _page_of(text: str) -> int:
 async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypatch) -> None:
     """分段抽取中途失败：任务失败，但已完成段必须写进续跑快照。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    monkeypatch.setattr(settings, "PARSE_FAQ_CONCURRENCY", 1)
+    monkeypatch.setattr(faq_extract, "RETRY_BACKOFF", 0)
     _faq_scene(monkeypatch)
     ledger = _install_ledger(monkeypatch)
 
@@ -438,6 +440,7 @@ async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypat
 
     row = ledger.rows[STEP_FAQ]
     assert row["status"] == "failed"
+    assert "第 2/共 3 段失败" in row["error_message"]
     assert row["output"]["done_indexes"] == [0]
     assert [item["heading"] for item in row["output"]["segments"][0]["chunks"]] == [
         "第1页的问题？"
@@ -447,6 +450,8 @@ async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypat
 async def test_faq_step_resumes_from_the_snapshot_it_wrote(monkeypatch) -> None:
     """失败写下的新形状快照原样带回：第二次只调缺段，产物按段号合并编号。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    monkeypatch.setattr(settings, "PARSE_FAQ_CONCURRENCY", 1)
+    monkeypatch.setattr(faq_extract, "RETRY_BACKOFF", 0)
     _faq_scene(monkeypatch)
     ledger = _install_ledger(monkeypatch)
     called: list[int] = []
@@ -493,6 +498,7 @@ async def test_faq_step_resumes_from_the_snapshot_it_wrote(monkeypatch) -> None:
 async def test_faq_step_extracts_only_missing_segments_on_resume(monkeypatch) -> None:
     """旧形状快照（连续段数）也能续跑：已完成段不再调模型，合并后仍按序编号。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    monkeypatch.setattr(settings, "PARSE_FAQ_CONCURRENCY", 1)
     _faq_scene(monkeypatch)
     ledger = _install_ledger(monkeypatch)
     called: list[int] = []
