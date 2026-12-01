@@ -29,6 +29,7 @@
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | ✅ **已完成** | `backend/app/core/rag/pipeline.py` |
 | AR | 智能体运行时：checkpointer 持久化 + `create_agent` 标准化装配 | — | ✅ **已完成** | `.scratch/agent-runtime/spec.md` |
+| FAQ | 大文档 FAQ 抽取：段级并发、预算归位到模型行、续跑按段号集合 | Strong | 🟡 **代码已完成（票 01–05），端到端实测待真实环境窗口（票 06）** | `.scratch/large-doc-faq-extraction/spec.md` |
 
 ---
 
