@@ -9,7 +9,8 @@
 -- 2. 嵌入 / 重排序默认行 base_url 为空 → 该服务直接 503（没有 env 兜底）；
 -- 3. 重排序行缺 score_is_logit → 按 logit 口径处理（与原来 RERANK_SCORE_IS_LOGIT 默认一致）；
 -- 4. 对话行 api_key 为空（原来靠 env 的 LLM_API_KEY）→ 上游 401；
--- 5. 对话行 max_tokens 仍是 1500 → FAQ 抽取输出在中途被截断（JSON 不完整、条数偏少）。
+-- 5. FAQ 抽取引用的行 max_tokens 是 1500 → 每段输出在中途被截断（JSON 不完整、条数偏少）；
+--    本脚本不再动它，拆行见 patch_faq_model_row.sql（下面第 4 段说明）。
 
 -- 幂等：只补空值、只补缺失的默认参数键，已填的值一律不覆盖，可重复执行。
 -- 生效：手工改库后重启进程（嵌入 / 重排序客户端是进程级单例，只在启动或页面写配置时重建）；
@@ -58,17 +59,13 @@ WHERE model_type = 'rerank'
 -- SET api_key = 'REPLACE-WITH-YOUR-KEY', updated_time = now()
 -- WHERE model_type = 'chat' AND api_key = '';
 --
--- 4. FAQ 抽取的输出上限：对话行 max_tokens 1500 → 4096。
---    FAQ 与问答共用同一行模型配置，行上的上限按 FAQ 放宽（长文档分段抽取一次要出多条
---    问答，1500 会在中途截断 JSON）；问答的上限由用途配置钉住（scene_params 覆盖行值），
---    不受本行影响。
---    行键按种子行 deepseek-v4-flash 写；部署改了模型键时把 WHERE 换成自己的键。
---    幂等：已经 ≥ 4096 就不再改；只动这一个键，其余参数原样保留。
-UPDATE sbp_ai_system_model_config
-SET default_config_json = default_config_json || jsonb_build_object('max_tokens', 4096),
-    updated_time = now()
-WHERE model_config_key = 'deepseek-v4-flash'
-  AND COALESCE((default_config_json ->> 'max_tokens')::int, 0) < 4096;
+-- 4. FAQ 抽取的输出上限：本脚本不动任何行的 max_tokens。
+--    上限只能按模型行配（ADR-0011），而「问答与 FAQ 共用一个对话行」时行值只能迁就其中一方。
+--    正确做法是给 FAQ 建专用行：执行 patch_faq_model_row.sql（建行 → 把 parse-faq 场景行指过去
+--    → 调 /api/v1/system/agent-runtime/reload），之后行情互不影响。
+--    不拆行时 FAQ 吃的就是对话行的值：1500 会在中途截断 JSON，4096 只是能跑而不是上限。
+--    兜底口径：parse-faq 引用的行没写 max_tokens 时用 PARSE_FAQ_MAX_TOKENS（默认 16384）；
+--    行值永远优先，管理台新建行默认带的 1500 不会被兜底救回来。
 
 -- 检查清单（执行后人工确认）：
 --   SELECT model_config_key, model_type, model_provider, base_url,
