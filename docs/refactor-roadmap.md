@@ -29,7 +29,7 @@
 | C6 | 契约投影：把确定的出参形状写进类型 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/**` |
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | ✅ **已完成** | `backend/app/core/rag/pipeline.py` |
 | AR | 智能体运行时：checkpointer 持久化 + `create_agent` 标准化装配 | — | ✅ **已完成** | `.scratch/agent-runtime/spec.md` |
-| FAQ | 大文档 FAQ 抽取：段级并发、预算归位到模型行、续跑按段号集合 | Strong | 🟡 **代码已完成（票 01–05），端到端实测待真实环境窗口（票 06）** | `.scratch/large-doc-faq-extraction/spec.md` |
+| FAQ | 大文档 FAQ 抽取：段级并发、预算归位到模型行、续跑按段号集合 | Strong | ✅ **已完成** | `.scratch/large-doc-faq-extraction/spec.md` |
 
 ---
 
@@ -270,6 +270,29 @@
 4. 语言与格式边界的口径归模板发布版（种子里的 `{{language}}`，默认「中文」）：契约 #14 的 `options.language` 写进本轮状态，由装配层每轮按同一模板重渲染（`RenderedPrompt.render()`），不在别处另开字符串替换；`get_answer_generator()` 保留为测试替换生成侧的唯一接缝。两条都写进 ADR-0007 的 Consequences。
 
 **遗留**：`ChatStreamChunk.reasoning` 已能产出但暂无生产消费者（前端折叠待接）；`checkpointer_backend()` 目前只有测试与排障脚本消费；契约脚本 `backend/tests/contract/run_chat_tests.py` 需打真实服务与库，由人决定执行时机（不进自动化范围）。
+
+### FAQ：大文档 FAQ 抽取（段级并发 / 预算归位到模型行 / 按段号续跑）
+
+**解决了什么**：100–150MB 的文档不只是「上限不够」，更是「跑得完却等不起」——20 余段严格串行要一到两小时，30 分钟无进展判定随时误杀活任务；预算口径被问答共用行上的 `max_tokens` 绑架（1500 / 4096 会把每段截断，还会被冒充成「返回空内容」）；续跑快照只记「连续完成了几段」，并发乱序后重跑会把已完成段重做一遍、重复付费；FAQ 的调用口径散在 `pipeline.py` / `faq_extract.py` / `faq_segments.py` 三处，改一段提示词要横跨两个模块。
+
+**落地物**（六张票、七笔提交：`1538499`（01 抽出 `faq_answer`）/ `4971b9f`（02 预算归位）/ `1da1184`（03 `done_indexes`）/ `db4cd0e`（04 段级并发）/ `92a821b`（05 运维 SQL）/ `2ea78a2`（路线图补线）/ 本笔（06 实测回填））：
+
+- `backend/app/modules/kb/parse_job/faq_answer.py` —— 「一段正文怎么调一次模型」：结束原因判定、截断话术（带模型行键与当前 `max_tokens`）、JSON 数组提取、页码夹取、问答投影，以及「答案是不是半句话」的尾巴正则
+- `backend/app/modules/kb/parse_job/json_output.py` —— 「围栏 + 括号区间」提取唯一实现，FAQ 与建议元数据共用
+- `backend/app/modules/kb/parse_job/faq_extract.py` —— 编排：切段 → 按 `done_indexes` 只补缺段 → `Semaphore` + `TaskGroup` 并发（`PARSE_FAQ_CONCURRENCY`，设 1 即串行）→ 按段号合并；失败取消其余在飞段、保留已完成段写新形状快照，报错带「第 k/共 N 段失败」前缀
+- `backend/app/core/agents/profiles.py` —— FAQ 输出上限兜底 `PARSE_FAQ_MAX_TOKENS=16384` 落在 `builtin` 层（行值优先，场景不钉死数字）
+- `backend/sql/patch_faq_model_row.sql` —— 存量库运维三步（建 `faq-extract` 行 → 场景行指向 → reload），幂等且带「目标行存在且启用」守卫；`patch_model_config_no_env.sql` 第 4 段改为指向它
+- `docs/adr/0010`（页码归属）、`docs/adr/0011`（本线四个决策）；测试 `test_faq_extraction.py` / `test_faq_json_output.py` / `test_parse_runner.py`
+
+**四个决策**：① 不提高 200MB / 300 页 / 50 万字上限，也不替业务分册——拆分的 `doc_id` / `version` 归属只有业务知道；② 并发只改调度、不改产物：切片按段号升序合并、告警按段号拼接，同一输入两次运行可比对；③ 续跑语义从「连续完成几段」改成「已完成段号集合」，旧形状按前缀恢复（存量失败任务升级后直接 retry，不清台账）；④ 预算三角各自归位——输出上限按模型行、整体预算 300s 走 `purpose_timeout`、段大小 20000 字符，FAQ 与问答不再共用一条行的 `max_tokens`。
+
+**实测（2026-12-01，本机 dev 库 + 本机服务 + 真实模型，20 段 txt）**：
+
+- 并发 3：216.1s / 20 段 / 162 条；并发 1：472.8s / 20 段 / 132 条 → 约 **2.19x**（达不到 3x 是段耗时离散 + 各轮一次段内重试，复现证据见 `.scratch/large-doc-faq-extraction/06-report.md`）
+- 1500 陷阱：failed 12.3s，台账新形状 `{"segments": [], "done_indexes": [], "total_segments": 20}`，截断只调用一次；改回 16384 后 retry 212.5s 补满 20 段
+- 旧快照（`done_segments=1`，docx 59 页）：retry 56.5s，「共 4 段，已完成 1 段…本次要补 3 段」，第 1 段未被重调；页码用独特事实锚点抽验 3/3 与原文一致
+
+**已知边界**：纯文本没有 `page_map`，FAQ 页码按 ADR-0010 统一记第 1 页；旧快照会把升级前的 30000 字预算告警原样带回（`_from_legacy` 的设计，不是新缺陷）；带页文档的 `page_from` 由模型按段回报，不保证单调——排序保证的是 `seq` 连续，不是页码不减。
 
 ---
 
