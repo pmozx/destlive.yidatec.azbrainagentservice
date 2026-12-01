@@ -35,39 +35,133 @@ SEGMENT_ATTEMPTS = 3
 class FaqExtractionSink:
     """分段抽取的进度落点：失败时调用方用它写续跑快照，重跑从缺段继续。
 
-    ``chunks`` 是各已完成段投影出来的切片（未合并、``seq`` 还是段内编号）；合并去重
-    发生在全部段走完之后，续跑时这些切片原样带回来当第一批。
+    进度按**段号**记账（``chunks_by_segment`` 的键就是已完成段号），乱序完成也能正确
+    续跑；切片与告警按段号升序摊平，产物顺序与完成顺序无关。某段确实没有问答同样记
+    一个空列表——「做过但为空」与「没做过」必须分得开，否则每次续跑都白调一次。
+
+    快照形状：``segments``（按段号升序的 ``index`` / ``chunks`` / ``warnings``）、
+    ``done_indexes``、``total_segments``，与恢复时读的是同一份形状。旧台账只有
+    ``chunks`` + ``done_segments``（连续完成了几段），由 :meth:`from_snapshot` 兼容读入。
     """
 
-    chunks: list[dict[str, Any]] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    done_segments: int = 0
+    chunks_by_segment: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    warnings_by_segment: dict[int, list[str]] = field(default_factory=dict)
     total_segments: int = 0
 
-    def snapshot(self) -> dict[str, Any]:
-        """续跑快照：只装已完成段的切片、告警与段数，全部可 JSON 化。
+    @property
+    def done_indexes(self) -> set[int]:
+        """已成功完成的段号集合（含「做完了但没有问答」的段）。"""
+        return set(self.chunks_by_segment)
 
-        快照与恢复必须是同一份形状：失败时写它、重跑时读它，两边只认这三个键。
+    @property
+    def chunks(self) -> list[dict[str, Any]]:
+        """按段号升序摊平的切片：合并去重只认这个顺序。"""
+        return [
+            row
+            for index in sorted(self.chunks_by_segment)
+            for row in self.chunks_by_segment[index]
+        ]
+
+    @property
+    def warnings(self) -> list[str]:
+        """按段号升序摊平的告警。"""
+        return [
+            warning
+            for index in sorted(self.warnings_by_segment)
+            for warning in self.warnings_by_segment[index]
+        ]
+
+    def mark_done(
+        self, index: int, chunks: list[dict[str, Any]], warnings: list[str]
+    ) -> None:
+        """记下某段的产出；空切片也是有效产出。
+
+        Args:
+            index: 段号（与 :class:`FaqSegment` 的 ``index`` 同口径，从 0 起）。
+            chunks: 该段抽到的切片；没有问答时为空列表。
+            warnings: 该段的提示语（页码越界、跳过条目等）。
         """
+        self.chunks_by_segment[index] = chunks
+        self.warnings_by_segment[index] = warnings
+
+    def drop_beyond(self, total: int) -> int:
+        """丢掉段号越界的「已完成」记录，返回丢弃条数。
+
+        分段规则一变，旧快照里的段号就不再指向同一段正文；留着它会让缺段被当成
+        已完成，静默丢内容。
+
+        Args:
+            total: 本次分段结果的总段数。
+        """
+        stale = [index for index in self.chunks_by_segment if index < 0 or index >= total]
+        for index in stale:
+            del self.chunks_by_segment[index]
+            self.warnings_by_segment.pop(index, None)
+        return len(stale)
+
+    def snapshot(self) -> dict[str, Any]:
+        """续跑快照：按段号记集合与每段产出，全部可 JSON 化。
+
+        Returns:
+            dict[str, Any]: ``segments`` / ``done_indexes`` / ``total_segments`` 三个键。
+        """
+        indexes = sorted(self.chunks_by_segment)
         return {
-            "chunks": self.chunks,
-            "warnings": self.warnings,
-            "done_segments": self.done_segments,
+            "segments": [
+                {
+                    "index": index,
+                    "chunks": self.chunks_by_segment[index],
+                    "warnings": self.warnings_by_segment.get(index) or [],
+                }
+                for index in indexes
+            ],
+            "done_indexes": indexes,
+            "total_segments": self.total_segments,
         }
 
     @classmethod
     def from_snapshot(cls, data: dict[str, Any] | None) -> "FaqExtractionSink":
         """按上一轮的快照恢复进度落点；缺字段一律按「没做过」处理。
 
+        新形状读 ``segments``；旧形状（只有 ``chunks`` + ``done_segments``）按
+        「段号 0..n-1 全部完成」恢复，切片顺序不变。
+
         Args:
             data: 上一轮失败时写入的快照；``None`` 或空表表示从头抽取。
         """
         payload = data or {}
-        return cls(
-            chunks=list(payload.get("chunks") or []),
-            warnings=list(payload.get("warnings") or []),
-            done_segments=int(payload.get("done_segments") or 0),
-        )
+        records = payload.get("segments")
+        if records is None:
+            return cls._from_legacy(payload)
+        sink = cls(total_segments=int(payload.get("total_segments") or 0))
+        for record in records:
+            index = record.get("index")
+            if not isinstance(index, int) or index < 0:
+                continue
+            sink.mark_done(
+                index,
+                list(record.get("chunks") or []),
+                list(record.get("warnings") or []),
+            )
+        return sink
+
+    @classmethod
+    def _from_legacy(cls, payload: dict[str, Any]) -> "FaqExtractionSink":
+        """旧形状：``done_segments`` 是连续完成了几段，切片没有段归属。
+
+        切片与告警全部记到第 0 段——摊平后与旧台账的逐条顺序一致。
+        """
+        done = max(int(payload.get("done_segments") or 0), 0)
+        sink = cls(total_segments=int(payload.get("total_segments") or 0))
+        if done:
+            sink.mark_done(
+                0,
+                list(payload.get("chunks") or []),
+                list(payload.get("warnings") or []),
+            )
+            for index in range(1, done):
+                sink.mark_done(index, [], [])
+        return sink
 
 
 async def extract_faq(
@@ -90,7 +184,7 @@ async def extract_faq(
         profile: 本场景的模型档案；每段独立套用同一份超时预算。
         language: 文档语言，随每段正文交给模型。
         page_count: 文档总页数（0 表示无分页信息），作为模型可回报页号的上界。
-        sink: 进度落点；续跑时调用方先把已完成段的切片与段数填进来。
+        sink: 进度落点；续跑时调用方先按上一轮快照把已完成段填进来。
         on_progress: 每完成一段回调 ``(已完成段数, 总段数)``，用于推进任务进度。
 
     Returns:
@@ -106,18 +200,25 @@ async def extract_faq(
             status_code=status.HTTP_400_BAD_REQUEST,
         )
     sink.total_segments = len(segments)
-    # 续跑带来的段数不能超过分段结果：分段规则一变，旧的「已完成」就不再可信
-    sink.done_segments = min(max(sink.done_segments, 0), len(segments))
-    if sink.done_segments:
+    # 分段规则一变，旧快照里的段号就不再指向同一段正文：越界的一律丢弃
+    dropped = sink.drop_beyond(len(segments))
+    if dropped:
+        logger.warning(
+            "FAQ 续跑快照里有 {} 段超出当前分段结果（共 {} 段），已丢弃这些「已完成」记录",
+            dropped,
+            len(segments),
+        )
+    if sink.done_indexes:
         # 「重跑只补缺段」要在日志里可证：案卷上只看得到一次失败的 faq 行
         logger.info(
-            "FAQ 分段续跑（共 {} 段）：已完成 {} 段，本次从第 {} 段继续",
+            "FAQ 分段续跑（共 {} 段）：已完成 {} 段，本次只补缺段",
             len(segments),
-            sink.done_segments,
-            sink.done_segments + 1,
+            len(sink.done_indexes),
         )
 
-    for segment in segments[sink.done_segments :]:
+    for segment in segments:
+        if segment.index in sink.done_indexes:
+            continue
         chunks, warnings, error = await _extract_segment(
             segment,
             prompt_text=prompt_text,
@@ -129,17 +230,15 @@ async def extract_faq(
         if error is not None:
             # 已完成段已经落在 sink 里，调用方据此写续跑快照后原样抛出
             raise error
-        sink.chunks.extend(chunks)
-        sink.warnings.extend(warnings)
-        sink.done_segments = segment.index + 1
+        sink.mark_done(segment.index, chunks, warnings)
         if on_progress is not None:
-            await on_progress(sink.done_segments, len(segments))
+            await on_progress(len(sink.done_indexes), len(segments))
 
     merged, duplicates = merge_faq_chunks([sink.chunks])
     warnings = list(sink.warnings)
     if len(segments) > 1:
         warnings.append(
-            f"FAQ 分段抽取共 {len(segments)} 段，已完成 {sink.done_segments} 段"
+            f"FAQ 分段抽取共 {len(segments)} 段，已完成 {len(sink.done_indexes)} 段"
             f"（每段不超过 {settings.PARSE_FAQ_MAX_CHARS} 字符，段间重叠 1 页）。"
         )
     if duplicates:

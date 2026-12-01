@@ -438,12 +438,60 @@ async def test_faq_step_keeps_done_segments_when_a_later_segment_fails(monkeypat
 
     row = ledger.rows[STEP_FAQ]
     assert row["status"] == "failed"
-    assert row["output"]["done_segments"] == 1
-    assert [item["heading"] for item in row["output"]["chunks"]] == ["第1页的问题？"]
+    assert row["output"]["done_indexes"] == [0]
+    assert [item["heading"] for item in row["output"]["segments"][0]["chunks"]] == [
+        "第1页的问题？"
+    ]
+
+
+async def test_faq_step_resumes_from_the_snapshot_it_wrote(monkeypatch) -> None:
+    """失败写下的新形状快照原样带回：第二次只调缺段，产物按段号合并编号。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    _faq_scene(monkeypatch)
+    ledger = _install_ledger(monkeypatch)
+    called: list[int] = []
+
+    async def flaky_build(
+        text: str, **_kwargs: Any
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        page = _page_of(text)
+        called.append(page)
+        if page == 2:
+            raise CustomException(msg="上游抖动。", status_code=502)
+        return [_faq_row(page)], []
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", flaky_build)
+    state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    state.text = _faq_document(3)
+
+    with pytest.raises(CustomException):
+        await runner._step_faq(state)
+    snapshot = ledger.rows[STEP_FAQ]["output"]
+
+    async def ok_build(text: str, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[str]]:
+        page = _page_of(text)
+        called.append(page)
+        return [_faq_row(page)], []
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", ok_build)
+    resumed = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
+    resumed.text = _faq_document(3)
+    resumed.faq_resume = snapshot
+
+    await runner._step_faq(resumed)
+
+    # 第 1 段没重跑；第 2 段的首次 + 两次重试都失败，重跑只补第 2、3 段
+    assert called == [1, 2, 2, 2, 2, 3]
+    assert [item["heading"] for item in resumed.chunks] == [
+        "第1页的问题？",
+        "第2页的问题？",
+        "第3页的问题？",
+    ]
+    assert [item["seq"] for item in resumed.chunks] == [1, 2, 3]
 
 
 async def test_faq_step_extracts_only_missing_segments_on_resume(monkeypatch) -> None:
-    """带上一轮快照重跑：已完成段不再调模型，合并后仍按序编号。"""
+    """旧形状快照（连续段数）也能续跑：已完成段不再调模型，合并后仍按序编号。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
     _faq_scene(monkeypatch)
     ledger = _install_ledger(monkeypatch)

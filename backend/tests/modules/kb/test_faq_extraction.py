@@ -10,6 +10,7 @@ import pytest
 from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_FAQ, build_profile
 from app.core.exceptions import CustomException
+from app.core.logger import logger
 from app.modules.kb.parse_job import faq_extract
 from app.modules.kb.parse_job.faq_segments import (
     merge_faq_chunks,
@@ -56,6 +57,36 @@ def _row(page: int) -> dict:
 def _document(pages: int = 3, *, pad: int = 30) -> str:
     """每页一块等长正文：把预算设成一块大小，就能一段一页。"""
     return "\n".join(f"<<<PAGE {page}>>>\n第{page}页正文" + "。" * pad for page in range(1, pages + 1))
+
+
+def test_sink_snapshot_round_trips_segment_layout() -> None:
+    """新形状快照往返一致：段号集合、按段切片、告警与总段数都原样带回。"""
+    sink = faq_extract.FaqExtractionSink(total_segments=3)
+    sink.mark_done(2, [_row(3)], ["第 3 段告警"])
+    sink.mark_done(0, [_row(1)], [])
+
+    restored = faq_extract.FaqExtractionSink.from_snapshot(sink.snapshot())
+
+    assert restored.done_indexes == {0, 2}
+    assert restored.total_segments == 3
+    assert [row["heading"] for row in restored.chunks] == ["第1页的问题？", "第3页的问题？"]
+    assert restored.warnings == ["第 3 段告警"]
+    assert restored.snapshot() == sink.snapshot()
+
+
+def test_sink_reads_legacy_prefix_snapshot_in_chunk_order() -> None:
+    """旧形状只有「连续完成了几段」：按段号 0..n-1 完成恢复，切片顺序不变。"""
+    legacy = {
+        "chunks": [_row(1), _row(2)],
+        "warnings": ["上一轮的告警"],
+        "done_segments": 2,
+    }
+
+    sink = faq_extract.FaqExtractionSink.from_snapshot(legacy)
+
+    assert sink.done_indexes == {0, 1}
+    assert [row["heading"] for row in sink.chunks] == ["第1页的问题？", "第2页的问题？"]
+    assert sink.warnings == ["上一轮的告警"]
 
 
 def test_split_faq_segments_overlaps_one_page_between_segments() -> None:
@@ -145,7 +176,7 @@ async def test_extract_faq_calls_every_segment_and_reports_progress(monkeypatch)
     assert calls == [1, 2, 3]
     assert [row["heading"] for row in chunks] == ["第1页的问题？", "第2页的问题？", "第3页的问题？"]
     assert progress == [(1, 3), (2, 3), (3, 3)]
-    assert sink.total_segments == 3 and sink.done_segments == 3
+    assert sink.total_segments == 3 and sink.done_indexes == {0, 1, 2}
     assert any("分段抽取共 3 段" in warning for warning in warnings)
 
 
@@ -177,7 +208,7 @@ async def test_extract_faq_retries_a_failing_segment_then_raises(monkeypatch) ->
 
     assert attempts == {1: 1, 2: faq_extract.SEGMENT_ATTEMPTS}
     assert [row["heading"] for row in sink.chunks] == ["第1页的问题？"]
-    assert sink.done_segments == 1
+    assert sink.done_indexes == {0}
 
 
 async def test_extract_faq_does_not_retry_a_truncated_segment(monkeypatch) -> None:
@@ -209,7 +240,7 @@ async def test_extract_faq_does_not_retry_a_truncated_segment(monkeypatch) -> No
         )
 
     assert attempts == {1: 1}, "截断不重试，且从第一段就直接失败"
-    assert sink.chunks == [] and sink.done_segments == 0
+    assert sink.chunks == [] and sink.done_indexes == set()
 
 
 async def test_extract_faq_resume_only_extracts_missing_segments(monkeypatch) -> None:
@@ -223,7 +254,13 @@ async def test_extract_faq_resume_only_extracts_missing_segments(monkeypatch) ->
         return [_row(page)], []
 
     monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
-    sink = faq_extract.FaqExtractionSink(chunks=[_row(1)], done_segments=1)
+    sink = faq_extract.FaqExtractionSink.from_snapshot(
+        {
+            "segments": [{"index": 0, "chunks": [_row(1)], "warnings": []}],
+            "done_indexes": [0],
+            "total_segments": 3,
+        }
+    )
 
     chunks, _ = await faq_extract.extract_faq(
         _document(3),
@@ -238,6 +275,84 @@ async def test_extract_faq_resume_only_extracts_missing_segments(monkeypatch) ->
     assert called == [2, 3]
     assert [row["heading"] for row in chunks] == ["第1页的问题？", "第2页的问题？", "第3页的问题？"]
     assert [row["seq"] for row in chunks] == [1, 2, 3]
+
+
+async def test_extract_faq_keeps_a_segment_with_no_faq_as_done(monkeypatch) -> None:
+    """某段确实没有问答也算完成：切片为空不能让它被当成「没做过」再调一遍。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    called: list[int] = []
+
+    async def fake_build(text: str, **_kwargs) -> tuple[list[dict], list[str]]:
+        page = _page_of(text)
+        called.append(page)
+        return [_row(page)], []
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
+    sink = faq_extract.FaqExtractionSink.from_snapshot(
+        {
+            "segments": [
+                {"index": 0, "chunks": [_row(1)], "warnings": []},
+                {"index": 1, "chunks": [], "warnings": ["第 2 段没有可用问答"]},
+            ],
+            "done_indexes": [0, 1],
+            "total_segments": 3,
+        }
+    )
+
+    chunks, warnings = await faq_extract.extract_faq(
+        _document(3),
+        prompt_text="提取 FAQ",
+        bone="FAQ 骨架",
+        profile=_profile(),
+        language="zh-CN",
+        page_count=3,
+        sink=sink,
+    )
+
+    assert called == [3]
+    assert [row["heading"] for row in chunks] == ["第1页的问题？", "第3页的问题？"]
+    assert "第 2 段没有可用问答" in warnings
+
+
+async def test_extract_faq_drops_out_of_range_resume_indexes(monkeypatch) -> None:
+    """分段规则变化后旧段号越界：丢弃并在日志里写明数量，缺的段仍然要补。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    called: list[int] = []
+
+    async def fake_build(text: str, **_kwargs) -> tuple[list[dict], list[str]]:
+        page = _page_of(text)
+        called.append(page)
+        return [_row(page)], []
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
+    sink = faq_extract.FaqExtractionSink.from_snapshot(
+        {
+            "segments": [
+                {"index": 0, "chunks": [_row(1)], "warnings": []},
+                {"index": 5, "chunks": [_row(9)], "warnings": []},
+            ],
+            "done_indexes": [0, 5],
+            "total_segments": 6,
+        }
+    )
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING")
+    try:
+        await faq_extract.extract_faq(
+            _document(3),
+            prompt_text="提取 FAQ",
+            bone="FAQ 骨架",
+            profile=_profile(),
+            language="zh-CN",
+            page_count=3,
+            sink=sink,
+        )
+    finally:
+        logger.remove(handler)
+
+    assert called == [2, 3]
+    assert sink.done_indexes == {0, 1, 2}
+    assert any("丢弃" in message and "1" in message for message in messages)
 
 
 async def test_extract_faq_raises_when_no_question_survives(monkeypatch) -> None:

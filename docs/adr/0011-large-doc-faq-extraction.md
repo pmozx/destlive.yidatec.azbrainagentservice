@@ -6,7 +6,7 @@
 
 **Status**: accepted
 
-**落地范围**：已落决策 3（FAQ 预算归位与截断话术）与决策 4（FAQ 能力收成 `faq_answer` 模块）；决策 1、2（段级并发、`done_indexes`）由后续票实现，落地前 §2 描述的是目标口径，不代表现状。
+**落地范围**：已落决策 3（FAQ 预算归位与截断话术）、决策 4（FAQ 能力收成 `faq_answer` 模块）与决策 2 的续跑口径（快照改记 `done_indexes`，兼容旧 `chunks` + `done_segments`）；决策 1 与决策 2 的段级并发仍由后续票实现，落地前 §2 描述的并发与 `PARSE_FAQ_CONCURRENCY` 是目标口径，不代表现状。
 
 ## Decision
 
