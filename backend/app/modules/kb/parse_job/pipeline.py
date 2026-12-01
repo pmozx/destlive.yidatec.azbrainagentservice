@@ -145,17 +145,17 @@ def build_result_chunks(
 ) -> list[dict[str, Any]]:
     """把分片投影成产物结构：``seq`` 从 1 起，页码由片内页标记读出。
 
-    页码口径（见 :mod:`app.modules.kb.parse_job.page_marks`）：
+    页码口径（见 :mod:`app.modules.kb.parse_job.page_marks` 与 ADR-0010）：
 
     - **片首即标记**：本片从该页起头，``page_from`` 取它；
-    - 片首没有标记（跨页分片从页中起头）：``page_from`` 沿用前一片的 ``page_to``；
-    - **片内后段出现标记**：本片跨页，``page_to`` 记到片内最后一个标记；
-    - 片内没有任何标记：``page_to`` 等于 ``page_from``（标记只标页首，正文延续不重复标）；
+    - 片首没有标记（跨页分片从页中起头）：``page_from`` 沿用前一片读到的末页；
+    - **跨页分片取起始页**：``page_to`` 恒等于 ``page_from``，保留只为不破契约形状；
+    - 片内标记仍要全部读出，但只用于推进内部游标，让后续无标记分片从正确的页接上；
     - 全文无标记（txt/md/csv 等无分页文档）：恒为第 1 页。
 
-    只看片首标记会让页号再也不前进：切块边界与页边界无关，一个分片常常从页中起头、
-    又跨进下一页，片内标记被丢掉后 ``page_to`` 永远等于 ``page_from``，整批切片收敛到
-    同一页。因此每片都要读全部标记，并把片末页传给下一片。
+    只看片首标记会让游标再也不前进：切块边界与页边界无关，一个分片常常从页中起头、
+    又跨进下一页，片内标记被丢掉后整批切片收敛到同一页。因此每片都要读全部标记，
+    但读到的末页只写进游标，不写进 ``page_to``。
 
     标记是定位用的脚手架：投影前必须剥离，``content`` 与向量都不能带它。
 
@@ -174,15 +174,14 @@ def build_result_chunks(
         content, pages = strip_markers(chunk.content)
         start_page = leading_page(chunk.content)
         page_from = start_page if start_page is not None else current_page
-        # 片内最后一个标记即本片结束页；标记缺失时落在起始页上
-        page_to = max([page_from, *pages]) if pages else page_from
-        current_page = page_to
+        # 游标照旧按片内最后一个标记前进；page_to 不参与引用，收敛为 page_from
+        current_page = max([page_from, *pages]) if pages else page_from
         item: dict[str, Any] = {
             "seq": chunk.index + 1,
             "content": content,
             "source_type": "text",
             "page_from": page_from,
-            "page_to": page_to,
+            "page_to": page_from,
         }
         heading = str(chunk.meta.get("section_title") or "").strip()
         if heading:

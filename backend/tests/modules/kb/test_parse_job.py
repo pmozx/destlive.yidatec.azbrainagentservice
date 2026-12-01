@@ -659,12 +659,11 @@ def test_build_result_chunks_reads_pages_from_markers() -> None:
     assert [row["seq"] for row in rows] == [1, 2, 3]
 
 
-def test_build_result_chunks_advances_page_to_when_a_piece_crosses_pages() -> None:
-    """片内出现下一页标记时本片跨页，后续无标记分片继承已推进的页。
+def test_build_result_chunks_advances_the_cursor_past_cross_page_pieces() -> None:
+    """跨页分片不拓宽 page_to，但游标按片内末个标记推进，后续分片接得上。
 
     真实症状：切块边界与页边界无关，一个分片常常从页中起头、又跨进下一页。若投影只看
-    片首标记，片内标记被丢掉、``page_to`` 永远等于 ``page_from``，页号再也不前进——
-    整批切片收敛到同一页。
+    片首标记，片内标记被丢掉、游标再也不前进，整批切片收敛到同一页。
     """
     pieces = [
         _piece(0, "<<<PAGE 2>>>\n页 2 的前半。"),
@@ -677,7 +676,7 @@ def test_build_result_chunks_advances_page_to_when_a_piece_crosses_pages() -> No
 
     assert [(row["page_from"], row["page_to"]) for row in rows] == [
         (2, 2),
-        (2, 3),
+        (2, 2),
         (3, 3),
         (9, 9),
     ]
@@ -685,11 +684,10 @@ def test_build_result_chunks_advances_page_to_when_a_piece_crosses_pages() -> No
 
 
 def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> None:
-    """跨页分片的起始页沿用前一片，结束页推进到片内最后一个标记。
+    """跨页分片按起始页引用：page_from 沿用前一片的末页，page_to 恒等于 page_from。
 
-    切块边界与页边界无关，一个分片常常从页中起头、又跨进下一页；这时片首没有标记，
-    ``page_from`` 必须沿用前一片（= 本片起始页），否则整条链路的页码都会晚一页；
-    ``page_to`` 则记到片内最后一个标记，下一页分片才能从这一页接上。
+    片首没有标记时，``page_from`` 必须沿用前一片读到的末页（= 本片起始页），否则整条
+    链路的页码都会晚一页；``page_to`` 按 ADR-0010 只做冗余字段，不记片内末个标记。
     """
     pieces = [
         _piece(0, "<<<PAGE 2>>>\n页 2 的前半。"),
@@ -699,7 +697,7 @@ def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> Non
 
     rows = pipeline.build_result_chunks(pieces, enabled=True)
 
-    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 3), (3, 3)]
+    assert [(row["page_from"], row["page_to"]) for row in rows] == [(2, 2), (2, 2), (3, 3)]
     assert all("<<<PAGE" not in row["content"] for row in rows)
 
 
