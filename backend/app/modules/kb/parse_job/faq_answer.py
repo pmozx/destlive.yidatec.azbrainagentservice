@@ -21,6 +21,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from app.config.setting import settings
 from app.core.agents import ModelProfile
 from app.core.agents.assembly import compose_system_prompt
+from app.core.agents.profiles import purpose_timeout
 from app.core.clients import get_llm_client
 from app.core.clients.llm import empty_answer, model_failure
 from app.core.exceptions import CustomException
@@ -54,14 +55,14 @@ def _finish_reason(message: Any) -> str:
 
 
 def _truncated_error(profile: ModelProfile, answer: str) -> FaqOutputTruncated:
-    """把「撞上输出上限」说清是哪一处配置、怎么改。"""
+    """把「撞上输出上限」说清是哪条模型行、当前上限多少、还能怎么改。"""
     limit = profile.params.get("max_tokens")
-    cap = str(int(limit)) if isinstance(limit, int) else "配置值"
+    cap = str(int(limit)) if isinstance(limit, int) else "未配置（厂商默认）"
     return FaqOutputTruncated(
         msg=(
-            f"FAQ 提取输出被截断：模型在输出上限 {cap} token 处停止，已收到 {len(answer)} 字。"
-            "请把模型配置行的 max_tokens 调大（种子口径 4096，存量库执行 "
-            "sql/patch_model_config_no_env.sql 第 4 条），或调小 PARSE_FAQ_MAX_CHARS 让每段更短。"
+            f"FAQ 提取输出被截断：parse-faq 引用的模型行 {profile.label} 的 max_tokens={cap}，"
+            f"已收到 {len(answer)} 字。请调大该行的 max_tokens，或调小段预算 "
+            f"PARSE_FAQ_MAX_CHARS（当前 {settings.PARSE_FAQ_MAX_CHARS} 字符）让每段更短。"
         ),
         status_code=status.HTTP_502_BAD_GATEWAY,
     )
@@ -194,8 +195,9 @@ async def build_faq_chunks(
         SystemMessage(content=compose_system_prompt(bone, prompt_text)),
         HumanMessage(content=f"文档语言：{language}\n{page_hint}\n\n文档正文：\n{text}"),
     ]
-    # 档案的预算由用途决定（PARSE_FAQ_TIMEOUT）；档案没写时按配置兜底，读数口径与旧版一致
-    timeout = profile.timeout or settings.PARSE_FAQ_TIMEOUT
+    # 整体预算来自用途口径（PARSE_FAQ_TIMEOUT），与模型行上的 timeout（客户端读超时）无关：
+    # 行值会把 300 秒压到 60 秒，那正是这条链路曾长期被截断/超时掩盖的成因之一
+    timeout = purpose_timeout(profile.purpose) or settings.PARSE_FAQ_TIMEOUT
     try:
         # 必须有整体预算：模型走流式，httpx 的读超时会被每片数据重置，
         # 半开连接或服务端极慢输出下可以无限期不返回（任务永远停在 35%）。

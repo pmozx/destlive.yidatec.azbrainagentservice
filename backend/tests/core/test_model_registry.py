@@ -139,6 +139,23 @@ def test_faq_uses_the_raised_row_max_tokens() -> None:
     assert merged["max_tokens"] == 4096
 
 
+def test_faq_falls_back_to_the_builtin_max_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """行没写 max_tokens 时用可被覆盖的兜底 16384：不回落管理台新建行的 1500。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_TOKENS", 16384)
+
+    merged: dict[str, Any] = merge_params(PURPOSE_PARSE_FAQ, {})
+
+    assert merged["max_tokens"] == 16384
+    assert merged["temperature"] == 0.1, "场景温度仍照旧压回"
+
+
+def test_faq_row_max_tokens_beats_the_builtin() -> None:
+    """兜底只是兜底：行上写了 32768 就原样生效。"""
+    merged: dict[str, Any] = merge_params(PURPOSE_PARSE_FAQ, {"max_tokens": 32768})
+
+    assert merged["max_tokens"] == 32768
+
+
 def test_chat_max_tokens_stays_on_the_purpose_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """问答与 FAQ 共用一行模型配置：行上的上限为 FAQ 放宽，问答口径仍由用途配置钉住。"""
     monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)

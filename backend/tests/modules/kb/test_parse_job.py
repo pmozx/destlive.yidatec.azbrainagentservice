@@ -779,7 +779,8 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
     from app.core.exceptions import CustomException
 
     _stub_chat_model(monkeypatch, delay=5)
-    # 档案的预算在构造期取自用途配置，所以必须在 patch 之后再建档案
+    # 先建档案（timeout=300），再改配置：若实现读的是档案快照，这里就不会超时
+    profile = build_profile(PURPOSE_PARSE_FAQ, key="default", model="default")
     monkeypatch.setattr(settings, "PARSE_FAQ_TIMEOUT", 0.05)
 
     with pytest.raises(CustomException) as exc_info:
@@ -787,11 +788,28 @@ async def test_faq_extraction_times_out(monkeypatch) -> None:
             "文档正文",
             prompt_text="从文档中提取 FAQ。",
             bone="FAQ 提取骨架",
-            profile=build_profile(PURPOSE_PARSE_FAQ, key="default", model="default"),
+            profile=profile,
             language="zh-CN",
             page_count=0,
         )
     assert "超时" in exc_info.value.msg
+
+
+def test_faq_budget_comes_from_the_purpose_not_the_row() -> None:
+    """行上的 timeout=60 是客户端读超时，不能缩短单段整体预算（用途预算 300 秒）。"""
+    from app.core.agents import PURPOSE_PARSE_FAQ
+
+    profile = build_profile(
+        PURPOSE_PARSE_FAQ, key="default", model="default", model_defaults={"timeout": 60, "max_tokens": 4096}
+    )
+
+    assert profile.timeout == 300.0
+    assert profile.params["timeout"] == 60, "行值仍进构造参数（客户端读超时）"
+
+
+def test_faq_segment_budget_defaults_to_20000() -> None:
+    """段大小管输入：默认 20000，与输出上限解耦（模型变强不等于该塞更多正文）。"""
+    assert settings.PARSE_FAQ_MAX_CHARS == 20000
 
 
 @pytest.mark.parametrize("answer", ['[{"question": "问题", "answer": "答案写到一半被截', ""])
@@ -820,9 +838,10 @@ async def test_faq_extraction_reports_output_truncation(monkeypatch, answer: str
         )
 
     assert "截断" in exc_info.value.msg
-    assert "1500" in exc_info.value.msg
-    # 报错必须指出改哪里，否则运维只能靠猜
-    assert "patch_model_config_no_env.sql" in exc_info.value.msg
+    assert "1500" in exc_info.value.msg, "当前 max_tokens 必须印出来"
+    assert "default" in exc_info.value.msg, "必须指出是哪条模型行"
+    assert "20000" in exc_info.value.msg, "段预算要一起给出"
+    assert "patch_model_config_no_env.sql" not in exc_info.value.msg, "不再指向运维 SQL"
 
 
 async def test_faq_extraction_still_reports_empty_answer_after_a_normal_stop(monkeypatch) -> None:

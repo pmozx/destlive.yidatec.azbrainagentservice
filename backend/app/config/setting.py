@@ -176,8 +176,18 @@ class Settings(BaseSettings):
         description="分片最小长度（字符数）：末片低于该值并回前一片，避免短残片占一条 seq；取值不超过 PARSE_CHUNK_SIZE",
     )
     PARSE_FAQ_MAX_CHARS: int = Field(
-        default=30000,
-        description="FAQ 分段抽取的单段正文上限（字符数）：按页边界切段，段间重叠 1 页，不再截断丢内容",
+        default=20000,
+        description=(
+            "FAQ 分段抽取的单段正文上限（字符数）：按页边界切段，段间重叠 1 页。段大小管输入"
+            "（上下文、时延、费用），与输出上限解耦——模型变强不会自动让一次调用值得塞更多正文"
+        ),
+    )
+    PARSE_FAQ_MAX_TOKENS: int = Field(
+        default=16384,
+        description=(
+            "FAQ 输出的兜底上限（仅在 parse-faq 引用的模型行未写 max_tokens 时生效）："
+            "行值永远优先；放在内置默认层是为了能被行覆盖，而不是钉死在场景层"
+        ),
     )
     PARSE_FAQ_TIMEOUT: float = Field(
         default=300.0,

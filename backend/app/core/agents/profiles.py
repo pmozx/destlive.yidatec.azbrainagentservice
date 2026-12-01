@@ -150,8 +150,8 @@ def builtin_params(purpose: str) -> Mapping[str, Any]:
     这是**逐键**兜底而不是整份替换：既有部署普遍只改了配置表里的连接方式，没抄采样参数，
     整份替换会让问答默默从 ``temperature=0.2`` 变成网关默认值。
 
-    问答的输出上限不在这里：它由 :func:`scene_params` 单独钉住（判定层是场景硬性要求），
-    两处都写同一个值只会让「改哪一处才生效」变成两个答案。
+    两处 ``max_tokens`` 分工不同：问答的上限由 :func:`scene_params` 单独钉住（口径不能被行
+    改掉）；FAQ 的上限放在这里做兜底——行写了就按行来，行没写不能回落管理台新建行的 1500。
 
     Args:
         purpose: 模型用途标识，见 ``PURPOSES``。
@@ -161,6 +161,8 @@ def builtin_params(purpose: str) -> Mapping[str, Any]:
     """
     if purpose == PURPOSE_KB_ANSWER:
         return {"temperature": settings.KB_ANSWER_TEMPERATURE}
+    if purpose == PURPOSE_PARSE_FAQ:
+        return {"max_tokens": settings.PARSE_FAQ_MAX_TOKENS}
     return {}
 
 
