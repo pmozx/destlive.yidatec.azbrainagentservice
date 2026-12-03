@@ -13,6 +13,13 @@
 
 合并按「问题归一化后完全相等」判重：去空白与标点、忽略大小写，近义重复不做——
 阈值放宽会把两个确实不同的问题合并掉，那比多一条重复更难发现。
+
+去重后再按页**稳定排序**并重排 ``seq``：分段是并发跑的，「合并顺序」只反映段号与模型
+在一段里的输出顺序，不反映文档顺序（UAT FAQ 任务实测出 ``page_from`` 为
+``[11, 1, 11, 16, 15, ...]``）。``seq`` 对调用方一直是展示顺序，按页排才读得通：无页码的
+排最后、同页保持原有相对顺序。排序会改变 ``seq`` 的取值，而发布侧条目哈希含 ``seq``，
+因此**未来**发布的 FAQ 条目哈希会与旧版不同；已发布条目不重算、不回填。重复计数与逐段
+告警不参与排序——那是排障信息，不是产物。
 """
 
 import re
@@ -89,13 +96,16 @@ def question_key(text: str) -> str:
 def merge_faq_chunks(
     batches: Iterable[Sequence[dict[str, Any]]],
 ) -> tuple[list[dict[str, Any]], int]:
-    """按问题归一化键去重后拼成一份，保留首条并重编 ``seq``。
+    """按问题归一化键去重，再按页稳定排序，最后从 1 重编 ``seq``。
+
+    先去重再排序：去重口径是「保留首次出现」，靠的是原始抽到顺序，不能被排序打乱。
+    排序只挤位置：``heading``、``content``、``page_from`` / ``page_to`` 原样保留。
 
     Args:
         batches: 按抽取顺序排列的切片批次（每段一批）。
 
     Returns:
-        tuple[list[dict[str, Any]], int]: 合并后的切片与被去掉的重复条数。
+        tuple[list[dict[str, Any]], int]: 按页排好的切片与被去掉的重复条数。
     """
     merged: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -108,10 +118,20 @@ def merge_faq_chunks(
                 continue
             if key:
                 seen.add(key)
-            item = dict(row)
-            item["seq"] = len(merged) + 1
-            merged.append(item)
+            merged.append(dict(row))
+    merged.sort(key=_page_order_key)
+    for index, item in enumerate(merged, start=1):
+        item["seq"] = index
     return merged, duplicates
+
+
+def _page_order_key(row: dict[str, Any]) -> tuple[int, int]:
+    """排序键：有页码的在前、页码升序。``list.sort`` 稳，同页因此保持原有相对顺序。"""
+    try:
+        page = int(row.get("page_from"))
+    except (TypeError, ValueError):
+        return (1, 0)
+    return (0, page) if page > 0 else (1, 0)
 
 
 def _page_blocks(text: str) -> list[str]:

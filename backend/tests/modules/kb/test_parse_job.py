@@ -18,7 +18,11 @@ from app.core.rag import TextChunk, embedding_text, split_text
 from app.core.rag.page_render import render_pdf_pages
 from app.core.security_signature import build_signed_headers
 from app.modules.kb.parse_job import faq_answer, pipeline, runner as runner_module
-from app.modules.kb.parse_job.page_marks import mark_pages, strip_markers
+from app.modules.kb.parse_job.page_marks import (
+    PAGE_MARKER_RE,
+    mark_pages,
+    strip_markers,
+)
 from app.modules.kb.parse_job.pipeline import ParseFileTooLargeError, fetch_file
 from app.modules.kb.parse_result import preview
 from app.modules.system.prompt_template.service import RenderedPrompt
@@ -621,10 +625,127 @@ def test_mark_pages_falls_back_to_next_block_when_first_is_unmatched() -> None:
     assert warnings == []
 
 
+def test_mark_pages_consumes_repeated_header_page_by_page() -> None:
+    """每页顶部同一行页眉：游标消费到匹配末尾，页眉按出现顺序分给第 1、2、3 页。
+
+    真实症状（UAT 文档任务 f9be98e9）：游标停在匹配起点，同一段页眉被相邻两页各匹配
+    一次，两个标记挤在同一行首，第二页的正文整体落进「第三页」，第二页没有独立切片。
+    """
+    lines = [
+        "统一页眉：服务申请操作手册",
+        "第一章 申请入口。",
+        "",
+        "统一页眉：服务申请操作手册",
+        "第二章 审批流程。",
+        "",
+        "统一页眉：服务申请操作手册",
+        "第三章 账号开通。",
+    ]
+    page_map = [
+        (lines[0], 0),
+        (lines[1], 0),
+        (lines[3], 1),
+        (lines[4], 1),
+        (lines[6], 2),
+        (lines[7], 2),
+    ]
+
+    marked, warnings = mark_pages("\n".join(lines), page_map)
+
+    assert warnings == []
+    assert marked.split("\n") == [
+        "<<<PAGE 1>>>",
+        "统一页眉：服务申请操作手册",
+        "第一章 申请入口。",
+        "",
+        "<<<PAGE 2>>>",
+        "统一页眉：服务申请操作手册",
+        "第二章 审批流程。",
+        "",
+        "<<<PAGE 3>>>",
+        "统一页眉：服务申请操作手册",
+        "第三章 账号开通。",
+    ]
+    # 每页恰好一个标记
+    assert PAGE_MARKER_RE.findall(marked) == ["1", "2", "3"]
+    # 第二页不再把正文丢给第三页：三页都能各自起头切出片
+    rows = pipeline.build_result_chunks(
+        [_piece(index, block) for index, block in enumerate(marked.split("\n\n"))],
+        enabled=True,
+    )
+    assert [row["page_from"] for row in rows] == [1, 2, 3]
+
+
+def test_mark_pages_does_not_stack_markers_when_the_header_appears_mid_page() -> None:
+    """同一行文字既在页首又在页中出现：每页仍只有一个标记，且不叠在同一行首。
+
+    探针命中即消费到末尾，不要求「命中处就是真正的页首」——页中被引用的那一段会被后一
+    页的第一处命中拿走，这是前缀匹配的已知边界（ADR-0010）。本用例守的是产物形状：标记
+    各占一行，中间必然隔着正文，不会像修复前那样三页挤在同一个行首。
+    """
+    lines = [
+        "统一页眉",
+        "正文里把页眉又抄了一遍：统一页眉",
+        "",
+        "统一页眉",
+        "第二章 审批流程。",
+        "",
+        "统一页眉",
+        "第三章 账号开通。",
+    ]
+    page_map = [(lines[0], 0), (lines[3], 1), (lines[6], 2)]
+
+    marked, warnings = mark_pages("\n".join(lines), page_map)
+
+    assert warnings == []
+    assert PAGE_MARKER_RE.findall(marked) == ["1", "2", "3"]
+    markers = list(PAGE_MARKER_RE.finditer(marked))
+    for first, second in zip(markers, markers[1:]):
+        # 相邻两个标记之间必须隔着真实正文（叠在同一行首时这里只剩一个换行）
+        assert marked[first.end() : second.start()].strip()
+
+
+def test_mark_pages_reports_missing_page_while_later_headers_stay_aligned() -> None:
+    """重复页眉之间缺了一页正文：该页告警跳过，后面的页照常吃到自己那一份页眉。"""
+    lines = [
+        "统一页眉",
+        "第一章 申请入口。",
+        "",
+        "统一页眉",
+        "第三章 账号开通。",
+    ]
+    page_map = [
+        (lines[0], 0),
+        (lines[1], 0),
+        ("对不上的第二页扫描件块", 1),
+        (lines[3], 2),
+        (lines[4], 2),
+    ]
+
+    marked, warnings = mark_pages("\n".join(lines), page_map)
+
+    assert "<<<PAGE 2>>>" not in marked
+    assert marked.split("\n") == [
+        "<<<PAGE 1>>>",
+        "统一页眉",
+        "第一章 申请入口。",
+        "",
+        "<<<PAGE 3>>>",
+        "统一页眉",
+        "第三章 账号开通。",
+    ]
+    assert len(warnings) == 1 and "第 2 页" in warnings[0]
+
+
 def test_mark_pages_is_idempotent_and_noop_without_page_map() -> None:
     """已标注的正文重跑不叠标记；没有版面块的文档不插任何标记。"""
     marked, _ = mark_pages("# 标题\n\n正文。", [("标题", 0)])
     again, warnings = mark_pages(marked, [("标题", 0)])
+    assert again == marked and warnings == []
+
+    repeated = "\n".join(["统一页眉", "第一章。", "", "统一页眉", "第二章。"])
+    marked, _ = mark_pages(repeated, [("统一页眉", 0), ("统一页眉", 1)])
+    again, warnings = mark_pages(marked, [("统一页眉", 0), ("统一页眉", 1)])
     assert again == marked and warnings == []
 
     plain, plain_warnings = mark_pages("# 标题\n\n正文。", [])

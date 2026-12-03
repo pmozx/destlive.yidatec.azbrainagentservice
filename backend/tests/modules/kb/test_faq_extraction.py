@@ -148,6 +148,100 @@ def test_merge_faq_chunks_keeps_first_and_renumbers() -> None:
     assert duplicates == 1
 
 
+def test_merge_faq_chunks_sorts_merged_rows_by_page() -> None:
+    """合并后的产物按页升序，seq 从 1 连续重排。
+
+    真实症状（UAT FAQ 任务 ea0779b7）：61 条切片的 page_from 是 ``[11, 1, 11, 16, 15, ...]``，
+    页码合法（1..64）但顺序乱：seq 记的是「哪段先完成」而不是「第几页」。
+    """
+    batch_a = [
+        {"seq": 1, "heading": "第11页的问题？", "content": "答案甲", "page_from": 11, "page_to": 11},
+        {"seq": 2, "heading": "第1页的问题？", "content": "答案乙", "page_from": 1, "page_to": 1},
+    ]
+    batch_b = [
+        {"seq": 1, "heading": "第16页的问题？", "content": "答案丙", "page_from": 16, "page_to": 16},
+    ]
+
+    merged, duplicates = merge_faq_chunks([batch_a, batch_b])
+
+    assert duplicates == 0
+    assert [row["page_from"] for row in merged] == [1, 11, 16]
+    assert [row["seq"] for row in merged] == [1, 2, 3]
+    # 排序只挪位置：正文与页码原样保留
+    assert [row["content"] for row in merged] == ["答案乙", "答案甲", "答案丙"]
+    assert [row["page_to"] for row in merged] == [1, 11, 16]
+
+
+def test_merge_faq_chunks_is_stable_within_one_page() -> None:
+    """同一页的多条 FAQ 保持原有相对顺序：排序不打断问答簇。"""
+    batch = [
+        {"seq": 1, "heading": "同页第二问？", "content": "答案二", "page_from": 5, "page_to": 5},
+        {"seq": 2, "heading": "前一页的问题？", "content": "答案一", "page_from": 3, "page_to": 3},
+        {"seq": 3, "heading": "同页第三问？", "content": "答案三", "page_from": 5, "page_to": 5},
+    ]
+
+    merged, _ = merge_faq_chunks([batch])
+
+    assert [(row["page_from"], row["heading"]) for row in merged] == [
+        (3, "前一页的问题？"),
+        (5, "同页第二问？"),
+        (5, "同页第三问？"),
+    ]
+    assert [row["seq"] for row in merged] == [1, 2, 3]
+
+
+def test_merge_faq_chunks_deduplicates_before_sorting() -> None:
+    """先去重再排序：重叠页带来的重复仍留首次出现的正文，重复计数不变。"""
+    first = [
+        {"seq": 1, "heading": "如何申请 VPN？", "content": "答案一（首次出现）", "page_from": 12, "page_to": 12},
+        {"seq": 2, "heading": "密码忘了怎么办？", "content": "答案二", "page_from": 3, "page_to": 3},
+    ]
+    second = [
+        {"seq": 1, "heading": "如何申请VPN?", "content": "答案一（重叠页复述）", "page_from": 12, "page_to": 12},
+        {"seq": 2, "heading": "如何重置密码？", "content": "答案三", "page_from": 7, "page_to": 7},
+    ]
+
+    merged, duplicates = merge_faq_chunks([first, second])
+
+    assert duplicates == 1
+    assert [row["page_from"] for row in merged] == [3, 7, 12]
+    assert [row["content"] for row in merged] == ["答案二", "答案三", "答案一（首次出现）"]
+    assert [row["seq"] for row in merged] == [1, 2, 3]
+
+
+def test_merge_faq_chunks_puts_pageless_rows_last() -> None:
+    """没有页码的条目集中排在最后，而不是混在中间。"""
+    batch = [
+        {"seq": 1, "heading": "没有页码字段？", "content": "答案甲"},
+        {"seq": 2, "heading": "第9页的问题？", "content": "答案乙", "page_from": 9, "page_to": 9},
+        {"seq": 3, "heading": "页码为空？", "content": "答案丙", "page_from": None, "page_to": None},
+        {"seq": 4, "heading": "第2页的问题？", "content": "答案丁", "page_from": 2, "page_to": 2},
+    ]
+
+    merged, _ = merge_faq_chunks([batch])
+
+    assert [(row.get("page_from"), row["heading"]) for row in merged] == [
+        (2, "第2页的问题？"),
+        (9, "第9页的问题？"),
+        (None, "没有页码字段？"),
+        (None, "页码为空？"),
+    ]
+    assert [row["seq"] for row in merged] == [1, 2, 3, 4]
+
+
+def test_merge_faq_chunks_is_repeatable() -> None:
+    """排序是纯合并期变换：同一输入合并两次结果逐字一致，重跑不漂移。"""
+    batches = [
+        [
+            {"seq": 1, "heading": "第11页的问题？", "content": "答案甲", "page_from": 11, "page_to": 11},
+            {"seq": 2, "heading": "第1页的问题？", "content": "答案乙", "page_from": 1, "page_to": 1},
+        ],
+        [{"seq": 1, "heading": "没有页码？", "content": "答案丙"}],
+    ]
+
+    assert merge_faq_chunks(batches) == merge_faq_chunks(batches)
+
+
 async def test_extract_faq_calls_every_segment_and_reports_progress(monkeypatch) -> None:
     """段数 ≥ 3 时全部段都参与抽取，进度按已处理段数逐段回调。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
@@ -281,6 +375,35 @@ async def test_extract_faq_merges_by_segment_index_when_calls_finish_out_of_orde
     assert [row["heading"] for row in chunks] == ["第1页的问题？", "第2页的问题？", "第3页的问题？"]
     assert [row["seq"] for row in chunks] == [1, 2, 3]
     assert progress == sorted(progress) and progress[-1] == 3
+    assert warnings[:3] == ["第1段告警", "第2段告警", "第3段告警"]
+
+
+async def test_extract_faq_orders_chunks_by_page_but_not_warnings(monkeypatch) -> None:
+    """模型在段里先答后面的页、再答前面的页：产物按页升序，告警仍按段号顺序。"""
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", 60)
+    monkeypatch.setattr(settings, "PARSE_FAQ_CONCURRENCY", 3)
+    # 段与页错位：第 1 段抽到的是后面的页，第 3 段抽到的是前面的页
+    reported = {1: 3, 2: 1, 3: 2}
+
+    async def fake_build(text: str, **_kwargs) -> tuple[list[dict], list[str]]:
+        page = _page_of(text)
+        return [_row(reported[page])], [f"第{page}段告警"]
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
+
+    chunks, warnings = await faq_extract.extract_faq(
+        _document(3),
+        prompt_text="提取 FAQ",
+        bone="FAQ 骨架",
+        profile=_profile(),
+        language="zh-CN",
+        page_count=3,
+        sink=faq_extract.FaqExtractionSink(),
+    )
+
+    assert [row["page_from"] for row in chunks] == [1, 2, 3]
+    assert [row["seq"] for row in chunks] == [1, 2, 3]
+    # 告警是排障信息，不参与排序
     assert warnings[:3] == ["第1段告警", "第2段告警", "第3段告警"]
 
 

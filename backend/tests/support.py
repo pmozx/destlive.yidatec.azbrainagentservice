@@ -42,8 +42,25 @@ def db_reachable() -> bool:
 requires_db = pytest.mark.skipif(not db_reachable(), reason="数据库不可达，跳过台账 / 冒烟用例")
 
 
-def make_request(*, method: str = "POST", path: str = PATH, body: bytes = b"") -> StarletteRequest:
-    """构造不经过 HTTP 的 ``Request``（审计组装单测用）：``receive`` 只投递一次正文。"""
+def make_request(
+    *,
+    method: str = "POST",
+    path: str = PATH,
+    body: bytes = b"",
+    query_string: str = "",
+    path_params: dict[str, str] | None = None,
+    content_type: str = "application/json",
+) -> StarletteRequest:
+    """构造不经过 HTTP 的 ``Request``（审计组装单测用）：``receive`` 只投递一次正文。
+
+    Args:
+        method: HTTP 方法。
+        path: 请求路径。
+        body: 原始正文字节；非 JSON 正文按「未解析」处理。
+        query_string: ``?`` 之后的原始查询串，与真实请求一样参与 query_params 解析。
+        path_params: 路由匹配出的路径参数，等价于框架写回 scope 的那份。
+        content_type: 请求 Content-Type，构造表单等场景时覆盖默认的 JSON。
+    """
     delivered = False
 
     async def receive() -> dict[str, Any]:
@@ -60,9 +77,10 @@ def make_request(*, method: str = "POST", path: str = PATH, body: bytes = b"") -
         "scheme": "http",
         "path": path,
         "raw_path": path.encode(),
-        "query_string": b"",
+        "query_string": query_string.encode(),
         "root_path": "",
-        "headers": [(b"content-type", b"application/json"), (b"user-agent", b"pytest")],
+        "path_params": path_params or {},
+        "headers": [(b"content-type", content_type.encode()), (b"user-agent", b"pytest")],
         "client": ("127.0.0.1", 54321),
         "server": ("testserver", 80),
         "state": {},

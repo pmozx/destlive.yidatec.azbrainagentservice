@@ -105,7 +105,7 @@ def get(self, id: int) -> ModelType:
 | **公开函数返回 JSON 形状** | `-> Any` 而实际返回 `dict` / `list` / 标量 | 收紧到 `dict[str, Any]`、`object` 或具体类型。**公开函数的返回值是契约，不能是 `Any`** |
 | **私有辅助的鸭子类型边界** | 递归清洗、动态加载、第三方 SDK 出口 | 保留 `Any`，并在 docstring 里写一句为什么 |
 
-第三类是合法的：给 `_limit_json(value: object) -> object` 强行标 `dict[str, Any]` 只会写出假精度，因为它同时接受 list、str、int。
+第三类是合法的：给 `router_class._redact_sensitive(value: Any) -> Any` 强行标 `dict[str, Any]` 只会写出假精度，因为它同时接受 list、str、int。
 
 判断自己遇到的是哪一类：**这个 `Any` 会不会传染给调用方？** 会，就是前两类；不会（只在私有函数内部流动，出口已收敛），就是第三类。
 
