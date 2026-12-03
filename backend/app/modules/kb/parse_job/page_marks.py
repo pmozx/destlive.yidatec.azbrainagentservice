@@ -5,11 +5,13 @@
 产物页码收敛到第 1 页。标记把「这一页从哪开始」变成正文里的事实，读页码只是数标记，
 不再做任何相似度匹配。
 
-三条口径：
+四条口径：
 
-1. **每页只标一次、只向前**：以 MinerU ``page_map``（块文本 + 页号）为输入，对正文做
-   单调前向定位，找到该页**第一个能对上的块**就把 ``<<<PAGE n>>>`` 插在它所在行的行首；
-   找不到就跳过该页并累计告警，不猜测、不复用上一页。
+1. **每页只标一次、只向前，并消费到匹配文本末尾**：以 MinerU ``page_map``（块文本 + 页号）
+   为输入，对正文做单调前向定位，找到该页**第一个能对上的块**就把 ``<<<PAGE n>>>`` 插在
+   它所在行的行首，并把游标推进到该块文本的**末尾**；找不到就跳过该页并累计告警，不猜测、
+   不复用上一页。游标停在匹配起点会让同一段文字（每页顶部重复的同一行页眉）被相邻两页各
+   消费一次、两个标记挤在同一行首，第二页的正文于是整体落进「第三页」。
 2. **页码块不参与定位**：MinerU 的版面顺序不保证正文块排在页脚之前，某些页的首块
    只有页码（``2``、``13``、``Page 2``）。这类块在正文里对不上唯一位置，拿它做探针
    只会让 ``str.find`` 命中后面随便一个数字、把单调游标推远——本页与后续页全部变成
@@ -57,7 +59,8 @@ def mark_pages(text: str, page_map: Sequence[tuple[str, int]]) -> tuple[str, lis
 
     ``page_map`` 是 ``(块文本, 0 起页号)`` 的有序列表（MinerU ``content_list`` 的投影）。
     每页只看**第一个能用于定位的块**（页码块、过短块跳过；首块与正文排版对不上时
-    继续看本页后面的块）：全都对不上才跳过该页——跳过标注比标错页更安全。
+    继续看本页后面的块）：全都对不上才跳过该页——跳过标注比标错页更安全。命中之后游标
+    推进到该块文本末尾，重复的页眉因此按出现顺序分给第 2、3、4… 页，而不是被两页抢同一段。
 
     Args:
         text: 解析器给出的正文（Markdown）。
@@ -80,15 +83,14 @@ def mark_pages(text: str, page_map: Sequence[tuple[str, int]]) -> tuple[str, lis
         if page_no <= last_page:
             # 同一页的后续块已在上面的循环里试过：只有第一处能代表「这一页从哪开始」
             continue
-        position = _locate_page(text, blocks, cursor)
-        if position is None:
+        located = _locate_page(text, blocks, cursor)
+        if located is None:
             missing.append(page_no)
             last_page = page_no
             continue
         # 标记独占一行：插在该块所在行的行首，标题/段落的 Markdown 前缀留在标记之后
-        line_start = text.rfind("\n", 0, position) + 1
+        line_start, cursor = located
         insertions.append((line_start, page_no))
-        cursor = position
         last_page = page_no
 
     if not insertions:
@@ -132,8 +134,11 @@ def _probe_of(block: str) -> str | None:
     return probe
 
 
-def _locate_page(text: str, blocks: Sequence[str], cursor: int) -> int | None:
-    """在本页的版面块里找一个能对上的探针，返回它在正文中的位置（找不到为 ``None``）。
+def _locate_page(text: str, blocks: Sequence[str], cursor: int) -> tuple[int, int] | None:
+    """在本页的版面块里找一个能对上的探针，返回 ``(标记插入位置, 消费到的位置)``。
+
+    插入位置是命中块所在行的行首（标记独占一行），消费到的位置是命中块文本的末尾：游标
+    从后者继续，下一页只能吃上一页没消费掉的文本。
 
     逐块尝试而不是只看首块：MinerU 的版面顺序会把页脚（只有页码）排到正文块前面，
     而表格/页眉在 Markdown 正文里也可能被重排——只看首块会让整页乃至其后各页丢失标注。
@@ -144,7 +149,7 @@ def _locate_page(text: str, blocks: Sequence[str], cursor: int) -> int | None:
             continue
         position = text.find(probe, cursor)
         if position >= 0:
-            return position
+            return text.rfind("\n", 0, position) + 1, position + len(probe)
     return None
 
 
