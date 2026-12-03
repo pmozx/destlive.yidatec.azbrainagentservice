@@ -716,4 +716,3 @@ async def test_page_image_endpoint_returns_four_fields(monkeypatch: pytest.Monke
         assert invalid.status_code == 422
     finally:
         await _cleanup(job_id)
-

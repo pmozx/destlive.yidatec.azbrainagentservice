@@ -1052,6 +1052,8 @@ const lazyError = ref('')
 async function loadLazyPage(pageNo) {
   const jobId = detail.value?.uuid
   if (!jobId || !pageNo || !normalizedPreviewUrl.value) return
+  // 预渲染页已在 result.pages 里，直接用它显示；不查这里会给每个前几页都补一次无用请求
+  if (pageItems.value.some((page) => page.page_no === pageNo)) return
   if (lazyPages.value[pageNo] || lazyPending.has(pageNo)) return
   lazyPending.add(pageNo)
   lazyError.value = ''

@@ -49,7 +49,14 @@ from ..chat_message.crud import KbChatMessageCRUD
 from ..chat_message.model import KbChatMessageModel
 from ..chat_message.schema import MESSAGE_ACTIVE, MESSAGE_ASSISTANT, MESSAGE_USER, MessageRecord
 from ..chat_session.crud import KbChatSessionCRUD
-from ..chat_session.schema import DEFAULT_SESSION_TITLE, SESSION_ACTIVE, SESSION_CLEARED, SESSION_DELETED, derive_title
+from ..chat_session.schema import (
+    DEFAULT_SESSION_TITLE,
+    SESSION_ACTIVE,
+    SESSION_CLEARED,
+    SESSION_DELETED,
+    SessionRecord,
+    derive_title,
+)
 from ..chat_session.service import ChatSessionNotFoundError
 from ..publication.crud import KbPublicationCRUD
 from ..retrieval.schema import SearchQuery
@@ -471,7 +478,7 @@ class KbChatService:
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
     async def history(
-        self, *, session_id: str, cursor: str | None, limit: int, session: Any | None = None
+        self, *, session_id: str, cursor: str | None, limit: int, session: SessionRecord | None = None
     ) -> HistoryPage:
         """按时间正序分页，并逐条判定依赖是否已失效（失效整条隐藏正文与引用）。
 
