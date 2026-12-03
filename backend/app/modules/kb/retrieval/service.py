@@ -199,8 +199,18 @@ async def _rerank(
 
     窗口（``SEARCH_RERANK_WINDOW``）同时也是本通道的返回条数上限：没被精排打分的尾部
     候选不补进结果——精排分与融合分不同源，混在同一个 ``score`` 字段里会给前端不可比的数值。
+
+    候选数不超过 ``limit`` 时跳过远程重排：此时「裁剪到 limit」已无可裁，重排只剩改名与
+    排序价值，却要为几条候选押上一次跨网络调用（同步问答检索的主要时延来源之一）。跳过后
+    直接返回融合序，与「精排不可用」的降级出口同构——两条路径都是 RRF 相对分，分数同源不混排。
     """
     window = fused[: max(1, settings.SEARCH_RERANK_WINDOW)]
+    if len(fused) <= limit:
+        # 空转保护：候选够不进重排窗口、也不超证据条数，省掉一次远程调用（观测记 skipped）
+        if timing is not None:
+            timing["rerank_ms"] = 0
+            timing["rerank_skipped"] = True
+        return window[:limit]
     texts = [_rerank_input(candidate, score) for score, candidate in window]
     started = perf_counter()
     ranked, used = await rerank_candidates(
