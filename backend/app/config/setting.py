@@ -340,6 +340,13 @@ class Settings(BaseSettings):
     KB_ANSWER_TEMPERATURE: float = Field(default=0.2, description="回答温度（知识问答建议低温）")
     KB_ANSWER_MAX_TOKENS: int = Field(default=1500, description="回答最大 token 数")
     KB_LLM_TIMEOUT: float = Field(default=90.0, description="单轮回答总预算（秒）：覆盖检索 + 生成 + 落库")
+    KB_CHAT_SYNC_BUDGET_SECONDS: float = Field(
+        default=55.0,
+        description=(
+            "同步问答整轮预算（秒，须低于调用方 GSI 的 60s）：进入 #12 起计时，覆盖检索 + 无证据判定 + 生成三段，"
+            "耗尽即取消在途调用按既有内部错误收敛；流式仍用 KB_LLM_TIMEOUT，落库不占预算"
+        ),
+    )
     KB_LLM_FIRST_TOKEN_TIMEOUT: float = Field(default=15.0, description="首 token 超时（秒），超时转错误帧而不是无限等待")
     KB_CHAT_STREAM_IDLE_TIMEOUT: float = Field(
         default=30.0, description="SSE 流式生成的空闲超时（秒）：两片之间超过它即判超时并发 error 帧"

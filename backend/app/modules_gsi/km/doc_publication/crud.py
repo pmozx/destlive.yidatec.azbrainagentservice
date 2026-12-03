@@ -50,7 +50,9 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
         result = await self.db.execute(sql)
         return {row[0] for row in result.all() if row[0]}
 
-    async def list_authorized_candidates(self, *, team_keys: Sequence[str]) -> list[AuthorizedCandidate]:
+    async def list_authorized_candidates(
+        self, *, team_keys: Sequence[str], publication_ids: Sequence[str] | None = None
+    ) -> list[AuthorizedCandidate]:
         """团队集合 → 候选发布单元（含生效快照的规则 JSON 与主记录状态）。
 
         三个 JOIN 缺一不可（契约 §四「候选数据必须继续执行的判断」第 3、4 步）：
@@ -60,10 +62,23 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
         - ``sbp_km_doc_record``：必须是 ``publication.record_id`` 指向的那一行，
           只有这一行的 ``snapshot_json`` 才是生效规则；
         - ``snapshot_json`` 是 ``text``（不是 jsonb），黑名单 / 有效期只能在应用层解析。
+
+        ``publication_ids`` 不为 ``None`` 时在 SQL 侧就把候选收窄到这批 ID（#10 只算本页
+        引用到的发布单元）；空集合直接返回空，不下发 ``IN ()``。传 ``None`` 保持原口径（#07 全量）。
+
+        Args:
+            team_keys: 用户仍有效的团队编码（空集直接返回空）。
+            publication_ids: 可选的发布单元 ID 收窄集合；``None`` = 不收窄。
+
+        Returns:
+            list[AuthorizedCandidate]: 主记录仍有效、且（若给定）落在 ``publication_ids`` 内的候选。
         """
         keys = [key for key in team_keys if key]
         if not keys:
             # 空集不能下发 ``IN ()``：调用方据此直接返回空命中，绝不表示全库
+            return []
+        wanted = [pid for pid in (publication_ids or []) if pid] if publication_ids is not None else None
+        if wanted is not None and not wanted:
             return []
         sql = (
             select(
@@ -89,8 +104,10 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
                 ),
             )
             .where(SbpKmDocPublicationModel.team.in_(keys))
-            .distinct()
         )
+        if wanted is not None:
+            sql = sql.where(SbpKmDocPublicationModel.id.in_(wanted))
+        sql = sql.distinct()
         result = await self.db.execute(sql)
         return [
             AuthorizedCandidate(
