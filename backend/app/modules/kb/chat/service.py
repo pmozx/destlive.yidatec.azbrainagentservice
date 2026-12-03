@@ -185,23 +185,36 @@ class KbChatService:
         # 阶段观测：只往 logger 打一条，不落表、不影响答案与落库（采集失败静默）
         observation = ChatTurnObservation(request_id=request_id, session_id=session_id)
         retrieval_timing: dict[str, Any] = {}
+        judge_model_calls = 0
+
+        def _note_judge_call() -> None:
+            """二判发生一次模型调用（与生成图分开计数）。"""
+            nonlocal judge_model_calls
+            judge_model_calls += 1
 
         # 同步整轮预算：进入即计时，覆盖检索 + 无证据判定 + 生成三段（快照与落库不占）。
-        # 每段前重算剩余，剩余不足即以预算超时结束（不再发起新调用）；wait_for 包裹在途
-        # 调用，超时即取消，最坏墙钟收敛到预算内——单次模型调用的有效超时因此是「档案
-        # 超时」与「剩余预算」的较小值，重试也只在剩余预算内才被允许。
+        # 每段前重算剩余，剩余不足即不再发起新调用；wait_for 包裹在途调用，超时即取消，
+        # 最坏墙钟收敛到预算内。取消会中断生成客户端内部的整段等待，因此本轮不会越过预算
+        # 继续重跑（单次重试的逐次准入受提供方客户端约束，未单独接管，见票面说明）。
         deadline = asyncio.get_running_loop().time() + settings.KB_CHAT_SYNC_BUDGET_SECONDS
         try:
             snapshot = await self._snapshot(session_id)
             remaining = _budget_remaining(deadline)
-            evidences = await asyncio.wait_for(
-                self._retrieve(question, meter=meter, timing=retrieval_timing), remaining
-            )
-            observation.absorb_retrieval(retrieval_timing)
+            try:
+                evidences = await asyncio.wait_for(
+                    self._retrieve(question, meter=meter, timing=retrieval_timing), remaining
+                )
+            finally:
+                # 检索被预算取消时，已写入 timing 的分段耗时仍要吸收：超时轮「时间花在哪」最该看
+                observation.absorb_retrieval(retrieval_timing)
             judge_started = perf_counter()
             remaining = _budget_remaining(deadline)
-            insufficient = await asyncio.wait_for(self._insufficient(question, evidences), remaining)
-            observation.judge_ms = _elapsed_ms(judge_started)
+            try:
+                insufficient = await asyncio.wait_for(
+                    self._insufficient(question, evidences, on_model_call=_note_judge_call), remaining
+                )
+            finally:
+                observation.judge_ms = _elapsed_ms(judge_started)
             if insufficient:
                 # 二判判为「资料不足」：当成无证据走拒答，不拿半相关材料硬答
                 evidences = []
@@ -216,23 +229,26 @@ class KbChatService:
                 generation_usage: dict[str, Any] = {}
                 generate_started = perf_counter()
                 remaining = _budget_remaining(deadline)
-                answer = await asyncio.wait_for(
-                    self._generate(
-                        session_id=session_id,
-                        question=question,
-                        prompt_text=prompt_text,
-                        language=language,
-                        evidences=evidences,
-                        history=snapshot.history,
-                        max_tokens=max_tokens,
-                        meter=meter,
-                        profile=profile,
-                        usage=generation_usage,
-                    ),
-                    remaining,
-                )
-                observation.generate_ms = _elapsed_ms(generate_started)
-                observation.absorb_generation(generation_usage)
+                try:
+                    answer = await asyncio.wait_for(
+                        self._generate(
+                            session_id=session_id,
+                            question=question,
+                            prompt_text=prompt_text,
+                            language=language,
+                            evidences=evidences,
+                            history=snapshot.history,
+                            max_tokens=max_tokens,
+                            meter=meter,
+                            profile=profile,
+                            usage=generation_usage,
+                        ),
+                        remaining,
+                    )
+                finally:
+                    # 生成被预算取消时，已回填的用量与耗时仍要进观测（部分回写优于全空）
+                    observation.generate_ms = _elapsed_ms(generate_started)
+                    observation.absorb_generation(generation_usage)
                 no_evidence, finish_reason = False, FINISH_STOP
                 citations = tuple(evidence.to_citation() for evidence in evidences)
                 snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
@@ -261,6 +277,8 @@ class KbChatService:
             )
         finally:
             # 成功、无证据还是预算中止，本轮都打一条观测日志：预算中止的耗时分布正是运维要看的
+            # 二判独立于生成图，收尾并入本轮模型调用次数（判后拒答的轮不会显示 0）
+            observation.model_calls += judge_model_calls
             observation.budget_remaining_ms = _budget_remaining_ms(deadline)
             observation.log()
 
@@ -642,18 +660,29 @@ class KbChatService:
         """证据够不够：少于 ``KB_GRADE_MIN_CHUNKS`` 直接拒答（流式与非流式同一口径）。"""
         return len(evidences) >= max(1, settings.KB_GRADE_MIN_CHUNKS)
 
-    async def _insufficient(self, question: str, evidences: Sequence[ChatEvidence]) -> bool:
+    async def _insufficient(
+        self, question: str, evidences: Sequence[ChatEvidence], *, on_model_call: Callable[[], None] | None = None
+    ) -> bool:
         """灰区二判：条数与绝对分闸过关、但最高相关度偏低时，让模型判一次「资料够不够」。
 
         只在 ``KB_GRADE_JUDGE_ENABLE`` 打开且 ``top_score < KB_GRADE_JUDGE_TOP_SCORE`` 时
         才多花一次模型调用；判定失败按「够答」处理（``judge_sufficiency`` 内部已降级），
         给不出结论时宁可按原样回答，也不因为质检异常而拒答。
+
+        Args:
+            question: 本轮问题。
+            evidences: 检索拿到的证据（用于取 top_score 与拼判定上下文）。
+            on_model_call: 真要发起二判模型调用时的回调（同步问答用它把这次独立于生成图的
+                模型调用计入观测）；流式与不需要计数的调用方留空即可。
         """
         if not settings.KB_GRADE_JUDGE_ENABLE or not evidences:
             return False
         top_score = max((evidence.score for evidence in evidences), default=0.0)
         if top_score >= settings.KB_GRADE_JUDGE_TOP_SCORE:
             return False
+        if on_model_call is not None:
+            # 二判是一次独立于生成图的模型调用，计入本轮调用次数（不数则判后拒答的轮会显示 0）
+            on_model_call()
         sufficient, missing = await judge_sufficiency(question, recall_block(evidences))
         trace_metadata(grade_judge="sufficient" if sufficient else "insufficient", grade_top_score=round(top_score, 4))
         if sufficient:

@@ -295,8 +295,9 @@ def _reasoning_tokens(message: Any) -> int:
 def _collect_usage(state: Any) -> dict[str, Any]:
     """从本轮图状态提炼观测用量（调用次数 / token / ``finish_reason``）。
 
-    ``retries`` 需靠回调才能分离，单次 ``ainvoke`` 拿不到可靠值，先固定为 0（预算与重试
-    收敛方案会接管这个字段）。
+    ``retries`` 需靠回调才能分离，单次 ``ainvoke`` 拿不到可靠值：同步预算用 ``wait_for``
+    取消整段生成（含客户端内部重试）把最坏墙钟收敛到预算内，并未接管客户端逐次计数，
+    故 ``retries`` 固定为 0——它是「未接入调用级回调」的缺省值，不等于「本轮确无重试」。
     """
     turn = [message for message in _turn_messages(state) if isinstance(message, AIMessage)]
     tokens_in = tokens_out = reasoning = 0

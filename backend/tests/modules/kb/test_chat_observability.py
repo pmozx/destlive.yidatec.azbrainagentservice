@@ -244,7 +244,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, recorder: _Recorder, *, evidences: li
         meter.retrieve_ms = 70
         return list(evidences)
 
-    async def _insufficient(self: KbChatService, question: str, evidences: Any) -> bool:
+    async def _insufficient(self: KbChatService, question: str, evidences: Any, **_kwargs: Any) -> bool:
         return False
 
     async def _persist(self: KbChatService, **kwargs: Any) -> tuple[str, str]:

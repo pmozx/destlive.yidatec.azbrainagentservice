@@ -129,7 +129,7 @@ def _wire_common(monkeypatch: pytest.MonkeyPatch, recorder: _Recorder) -> list[s
     monkeypatch.setattr(obs_module, "logger", recorder)
     _wire_snapshot(monkeypatch)
 
-    async def _insufficient(self: KbChatService, question: str, evidences: Any) -> bool:
+    async def _insufficient(self: KbChatService, question: str, evidences: Any, **_kwargs: Any) -> bool:
         return False
 
     persist_calls: list[str] = []
@@ -243,3 +243,66 @@ async def test_zero_budget_does_not_start_new_calls(monkeypatch: pytest.MonkeyPa
 def test_budget_mode_sync_only_helper() -> None:
     """占位：预算只挂同步链路，MODE_SYNC 常量存在（流式仍走 KB_LLM_TIMEOUT）。"""
     assert MODE_SYNC == "sync"
+
+
+async def test_budget_abort_still_records_stage_timings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """预算中止轮仍要保留已完成阶段的耗时：超时轮「时间花在哪」正是运维最需要看的。
+
+    旧接线把 absorb / 阶段计时放在 await 成功之后，预算一取消就全部丢失；现改成每段
+    自己 finally，中止时 authorize_ms / embed_ms 与 generate_ms 仍进日志。
+    """
+    recorder = _Recorder()
+    _wire_common(monkeypatch, recorder)
+    _wire_instant_retrieve(monkeypatch, evidences=[_evidence()])
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _HangingGenerator())
+    monkeypatch.setattr(settings, "KB_CHAT_SYNC_BUDGET_SECONDS", 0.2)
+    service = KbChatService(user_id=USER_ID, tenant_id=TENANT)
+
+    with pytest.raises(TimeoutError):
+        await service.completion(
+            session_id=SESSION_ID, question="如何申请 VPN？", prompt_text="只依据资料回答。", request_id=REQUEST_ID
+        )
+
+    fields = recorder.observed()
+    assert fields is not None
+    assert fields["authorize_ms"] == 1 and fields["embed_ms"] == 1, "检索分段耗时须在中止轮保留"
+    assert isinstance(fields["generate_ms"], int) and fields["generate_ms"] >= 0, "生成阶段计时也要落进日志"
+    assert fields["budget_remaining_ms"] == 0
+
+
+async def test_judge_model_call_counted_into_model_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """灰区二判的模型调用独立于生成图，必须计入本轮 model_calls（否则判后拒答的轮会显示 0）。
+
+    生成桩回 1 次，二判桩再触发 1 次 on_model_call → 本轮共 2 次模型调用。
+    """
+    recorder = _Recorder()
+    monkeypatch.setattr(chat_service, "_answer_profile", _fake_profile)
+    monkeypatch.setattr(obs_module, "logger", recorder)
+    _wire_snapshot(monkeypatch)
+    _wire_instant_retrieve(monkeypatch, evidences=[_evidence()])
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _InstantGenerator("按 [1] 办理。"))
+
+    async def _judging_insufficient(
+        self: KbChatService, question: str, evidences: Any, *, on_model_call: Any = None
+    ) -> bool:
+        if on_model_call is not None:
+            on_model_call()
+        return False
+
+    async def _persist(self: KbChatService, **kwargs: Any) -> tuple[str, str]:
+        return ("u-1", "a-1")
+
+    async def _save(self: TurnMeter, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(KbChatService, "_insufficient", _judging_insufficient)
+    monkeypatch.setattr(KbChatService, "_persist", _persist)
+    monkeypatch.setattr(TurnMeter, "save", _save)
+    monkeypatch.setattr(settings, "KB_CHAT_SYNC_BUDGET_SECONDS", 55.0)
+    service = KbChatService(user_id=USER_ID, tenant_id=TENANT)
+
+    await service.completion(session_id=SESSION_ID, question="如何申请 VPN？", prompt_text="只依据资料回答。")
+
+    fields = recorder.observed()
+    assert fields is not None
+    assert fields["model_calls"] == 2, "生成 1 次 + 二判 1 次都计入本轮模型调用"
