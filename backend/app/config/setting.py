@@ -245,11 +245,16 @@ class Settings(BaseSettings):
     # ---- 解析页图预览（#02 result.pages，T2.4）----
     # 仅 PDF 能被本地光栅化；Office/图片等仍返回 []，不伪造图像 URL。
     # 页图上传对象存储，image_url 是预签名 GET URL（地址与凭据见 S3_*），不再落本地、不再自建预览路由。
+    # 解析阶段只预渲染前 EAGER_PAGES 页（首屏与人工核对够用），后面的页由管理端按需接口单页渲染，
+    # 写同一套对象键，所以「没预渲染」不等于「看不了」。
     PARSE_PREVIEW_ENABLE: bool = Field(
         default=True,
         description="是否渲染 PDF 页图并返回预签名预览 URL；S3_ENABLE=false 时整项退化为返回 []",
     )
-    PARSE_PREVIEW_MAX_PAGES: int = Field(default=50, description="单个文档最多渲染的页数，超出只渲染前 N 页并告警")
+    PARSE_PREVIEW_EAGER_PAGES: int = Field(
+        default=10,
+        description="解析时预渲染的页数（前 N 页）；0 表示不预渲染。其余页由管理端按需接口按页渲染，不是能力上限",
+    )
     PARSE_PREVIEW_SCALE: float = Field(default=2.0, description="页图缩放倍率（1.0≈72dpi，2.0≈144dpi）")
     PARSE_PREVIEW_TTL_SECONDS: int = Field(
         default=604800,

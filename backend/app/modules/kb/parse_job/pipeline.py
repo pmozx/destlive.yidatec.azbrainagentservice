@@ -393,10 +393,13 @@ async def build_pages(
     job_id: str,
     data: bytes,
 ) -> tuple[list[dict[str, Any]], list[str], str | None]:
-    """PDF 页图渲染 → 上传对象存储；返回 ``(pages, warnings, 失败原因)``。
+    """PDF 页图预渲染 → 上传对象存储；返回 ``(pages, warnings, 失败原因)``。
 
     失败原因非空表示没拿到页图（渲染或上传失败），调用方记为「非致命失败」：
     页图只是辅助预览，不该让整份文档解析失败。
+
+    只预渲染 ``PARSE_PREVIEW_EAGER_PAGES`` 那几页，**不告警「只到前 N 页」**：剩下的页由
+    管理端按需接口（``GET /parse-jobs/{job_id}/pages/{page_no}``）单页渲染并写同一对象键。
 
     Args:
         job_id: 任务标识，用作对象键前缀。
@@ -406,18 +409,21 @@ async def build_pages(
         tuple[list[dict[str, Any]], list[str], str | None]: 页图元数据、告警与失败原因。
     """
     warnings: list[str] = []
+    eager = max(0, settings.PARSE_PREVIEW_EAGER_PAGES)
+    if not eager:
+        # 不预渲染是运维选型，不是异常：后面的页靠按需接口拿，这里不转 PDF 也不记告警
+        logger.info("预渲染页数为 0，跳过页图预渲染（job_id={}）", job_id)
+        return [], warnings, None
     try:
         rendered = await asyncio.to_thread(
             render_pdf_pages,
             data,
-            max_pages=settings.PARSE_PREVIEW_MAX_PAGES,
+            max_pages=eager,
             scale=settings.PARSE_PREVIEW_SCALE,
         )
     except Exception as exc:  # noqa: BLE001 渲染失败不影响解析结果
         logger.warning("PDF 页图渲染失败（job_id={}）：{}", job_id, exc)
         return [], ["PDF 页图渲染失败，未返回预览图。"], f"PDF 页图渲染失败：{exc}"
-    if rendered.pages and rendered.total_pages > len(rendered.pages):
-        warnings.append(f"文档共 {rendered.total_pages} 页，仅返回前 {len(rendered.pages)} 页预览图。")
     try:
         # boto3 上传是同步阻塞调用，放线程里跑，避免拖住事件循环
         pages = await asyncio.to_thread(upload_pages, job_id, rendered.pages)

@@ -230,7 +230,7 @@ PREPROCESS_REQUIRED=false        # true 时启动自检不到 LibreOffice 直接
 
 步骤台账新增首步 `preprocess`（进度 15%）：台账记录真实类型、是否转换、引擎版本、输入/输出字节与耗时；转换失败按 `PREPROCESS_OFFICE_FALLBACK` 决定回退直解（步骤记 succeeded + 告警）还是任务失败。预处理的 PDF（Office 转换结果或 PDF 直通原件）会归档到 `parse-normalized/<job_id>/<attempt>/normalized.pdf`；步骤接口返回同源预览路径 `preview_url`（`/api/v1/kb/parse-jobs/preprocess/{job_id}/preview?attempt=N`），由后端代理读取 PDF 后交给前端 pdf.js，历史轮次各看各的 PDF，也不依赖对象存储的跨域配置。
 
-MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片时用单调游标按文本前缀回填 `page_no`（一级匹配不上退到窗口匹配、仍不中沿用上一块页码）。**flash 模式没有 `content_list`**，此时流水线用归一化 PDF 逐页抽文本兜底（`extract` 步骤 `detail.page_map_source=pdf-text`），让「解析产物 → 目录 / 页码」仍能定位页图；页图本身也始终从归一化 PDF 渲染，Office 文档不需要再转一次。页数超过 `PARSE_PREVIEW_MAX_PAGES` 时页图只到前 N 页，可点「PDF 原页」用 pdf.js 查看后续页面。
+MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片时用单调游标按文本前缀回填 `page_no`（一级匹配不上退到窗口匹配、仍不中沿用上一块页码）。**flash 模式没有 `content_list`**，此时流水线用归一化 PDF 逐页抽文本兜底（`extract` 步骤 `detail.page_map_source=pdf-text`），让「解析产物 → 目录 / 页码」仍能定位页图；页图本身也始终从归一化 PDF 渲染，Office 文档不需要再转一次。解析阶段只预渲染前 `PARSE_PREVIEW_EAGER_PAGES` 页（默认 10，置 0 表示完全不预渲染），`result.pages` 里就只有这几页，且不回「仅返回前 N 页」这类告警 —— 预渲染是首屏优化，不是文档预览的能力上限。
 两件事要注意：
 
 1. **flash 与 precise 差别很大**：未配 `MINERU_API_TOKEN` 走 flash，只回 Markdown —— 没有 `content_list`（页码改由 PDF 文本兜底）也没有图片（落不了 `content_list.json` / `images/`）。要完整版面产物必须配 token 走 precise；

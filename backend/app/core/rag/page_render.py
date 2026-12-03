@@ -27,7 +27,7 @@ class RenderedPage:
 
 @dataclass(frozen=True)
 class PdfRenderResult:
-    """一次 PDF 渲染的结果与总页数（总页数用于「只渲染前 N 页」的告警）。"""
+    """一次 PDF 渲染的结果与总页数（总页数只用于日志与排查，不再产生「只到前 N 页」告警）。"""
 
     pages: list[RenderedPage]
     total_pages: int
@@ -71,8 +71,17 @@ def _bitmap_to_png(bitmap) -> bytes:
 def render_pdf_pages(data: bytes, *, max_pages: int, scale: float) -> PdfRenderResult:
     """把 PDF 前 ``max_pages`` 页渲染成 PNG（同步阻塞，调用方负责放线程池）。
 
-    ``scale`` 是 pdfium 的缩放倍率（1.0 ≈ 72dpi，2.0 ≈ 144dpi）；超限页数不渲染，
-    由调用方按 ``total_pages`` 产出非致命告警。
+    ``scale`` 是 pdfium 的缩放倍率（1.0 ≈ 72dpi，2.0 ≈ 144dpi）；``max_pages`` 以外的页不渲染，
+    由调用方按需单页取（见 :func:`render_pdf_page`），不再是文档预览的能力上限。取不到的页
+    不算失败：预渲染只是首屏优化。
+
+    Args:
+        data: PDF 字节。
+        max_pages: 最多渲染几页（从第 1 页起）；超过实际页数时只渲染到末页。
+        scale: 缩放倍率。
+
+    Returns:
+        PdfRenderResult: 页图列表与文档总页数。
     """
     import pypdfium2 as pdfium
 

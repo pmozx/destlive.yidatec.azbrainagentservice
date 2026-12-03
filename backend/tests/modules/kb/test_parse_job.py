@@ -284,6 +284,23 @@ def test_render_pdf_pages_returns_png() -> None:
     assert first.data.startswith(b"\x89PNG\r\n\x1a\n")
 
 
+def _multipage_pdf(pages: int, *, width: int = 120, height: int = 200) -> bytes:
+    """现场造一份 N 页小 PDF：页图用例要数得清「一共几页、渲染了几页」。"""
+    import io
+
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument.new()
+    for _ in range(pages):
+        page = document.new_page(width, height)
+        page.gen_content()
+        page.close()
+    buffer = io.BytesIO()
+    document.save(buffer)
+    document.close()
+    return buffer.getvalue()
+
+
 class _FakeS3:
     """对象存储替身：只记录上传并回报可预期的预签名地址，避免用例真的走网络。"""
 
@@ -335,6 +352,80 @@ async def test_build_pages_uploads_previews_to_object_storage(monkeypatch) -> No
     refreshed = preview.refresh_pages(pages, ttl_seconds=60)
     assert "object_key" not in refreshed[0]
     assert refreshed[0]["image_url"].endswith("?X-Amz-Expires=60")
+
+
+async def test_build_pages_renders_only_the_eager_pages(monkeypatch) -> None:
+    """65 页文档只预渲染 ``PARSE_PREVIEW_EAGER_PAGES`` 那几页，且不再回「仅返回前 N 页」告警。
+
+    告警之所以该没：剩下的页由按需接口现场渲染，前 N 页只是首屏优化，不是能力上限。
+    """
+    fake = _FakeS3()
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_ENABLE", True)
+    monkeypatch.setattr(settings, "S3_ENABLE", True)
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_SCALE", 1.0)
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_EAGER_PAGES", 10)
+    monkeypatch.setattr(preview, "get_s3_client", lambda: fake)
+
+    pages, page_warnings, page_error = await pipeline.build_pages("job-eager", _multipage_pdf(65))
+
+    assert page_error is None
+    assert page_warnings == []
+    assert [page["page_no"] for page in pages] == list(range(1, 11))
+    assert [key for key, _, _ in fake.uploads] == [
+        f"parse-previews/job-eager/page-{no}.png" for no in range(1, 11)
+    ]
+    # 契约 ``result.pages`` 的形状不因预渲染收敛而变
+    assert set(pages[0]) == {"page_no", "width", "height", "image_url", "object_key"}
+
+
+async def test_build_pages_skips_rendering_when_eager_pages_is_zero(monkeypatch) -> None:
+    """预渲染 0 页是合法配置：不发起渲染、不给页、也不告警。"""
+    calls: list[int] = []
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_ENABLE", True)
+    monkeypatch.setattr(settings, "S3_ENABLE", True)
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_EAGER_PAGES", 0)
+    monkeypatch.setattr(pipeline, "render_pdf_pages", lambda *_a, **_k: calls.append(1))
+
+    pages, page_warnings, page_error = await pipeline.build_pages("job-zero", _multipage_pdf(3))
+
+    assert calls == []
+    assert pages == []
+    assert page_warnings == []
+    assert page_error is None
+
+
+async def test_build_pages_reports_render_failure_without_changing_the_warning(monkeypatch) -> None:
+    """渲染失败仍是非致命降级：告警与失败原因保持原样，由调用方记为降级。"""
+    def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("pdfium 无法打开这份 PDF")
+
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_EAGER_PAGES", 10)
+    monkeypatch.setattr(pipeline, "render_pdf_pages", _boom)
+
+    pages, page_warnings, page_error = await pipeline.build_pages("job-render-fail", b"%PDF-1.4")
+
+    assert pages == []
+    assert page_warnings == ["PDF 页图渲染失败，未返回预览图。"]
+    assert page_error is not None and page_error.startswith("PDF 页图渲染失败")
+
+
+async def test_build_pages_reports_upload_failure_without_changing_the_warning(monkeypatch) -> None:
+    """上传失败同样是降级：回一条「页图预览保存失败」，不影响任务成功。"""
+
+    class _BoomS3(_FakeS3):
+        def upload_bytes(self, *args: Any, **kwargs: Any) -> str:
+            raise RuntimeError("桶写入被拒绝")
+
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_ENABLE", True)
+    monkeypatch.setattr(settings, "S3_ENABLE", True)
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_EAGER_PAGES", 2)
+    monkeypatch.setattr(preview, "get_s3_client", lambda: _BoomS3())
+
+    pages, page_warnings, page_error = await pipeline.build_pages("job-upload-fail", _multipage_pdf(3))
+
+    assert pages == []
+    assert page_warnings == ["页图预览保存失败，未返回预览图。"]
+    assert page_error is not None and page_error.startswith("页图上传对象存储失败")
 
 
 async def test_archive_document_uploads_markdown_json_and_images() -> None:
