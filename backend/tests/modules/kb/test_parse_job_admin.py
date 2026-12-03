@@ -11,22 +11,30 @@
 
 写入知识平台（``POST /publish/{job_id}``）是契约 03.1 的管理端等价入口：验「切片原样入库」
 （条数、顺序、人工修订都不能被重切分改掉）与「同一产物只能写一次」（二次提交 409）。
+
+按需页图（``GET /parse-jobs/{job_id}/pages/{page_no}``）另验四个入参口径：已有对象不重渲染、
+没有对象才从归档 PDF 渲染那一页、页码越界与能力关闭都是可读 4xx 而不是 500。
 """
 
 import json
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select, update
 
 from app import create_app
 from app.config.setting import settings
 from app.core.database import async_session_factory
+from app.core.exceptions import CustomException
+from app.core.rag.page_render import PdfPageOutOfRangeError, RenderedPage
 from app.core.table_bootstrap import ensure_pgvector_extension
 from app.modules.kb.bootstrap import ensure_tables
 from app.modules.kb.chunk.model import KbChunkModel
 from app.modules.kb.parse_job import admin_service as admin_service_module
+from app.modules.kb.parse_job.admin_service import KbParseJobAdminService
 from app.modules.kb.parse_job.model import KbParseJobModel
 from app.modules.kb.parse_job.pipeline import PARSE_JOB_SERVICE
 from app.modules.kb.parse_job.step import KbParseStepModel
@@ -40,6 +48,7 @@ UPDATE_CHUNK_PATH = "/api/v1/kb/parse-jobs/update-chunk/{job_id}"
 PUBLISH_PATH = "/api/v1/kb/parse-jobs/publish/{job_id}"
 STEPS_PATH = "/api/v1/kb/parse-jobs/steps/{job_id}"
 PREVIEW_PATH = "/api/v1/kb/parse-jobs/preprocess/{job_id}/preview"
+PAGE_IMAGE_PATH = "/api/v1/kb/parse-jobs/{job_id}/pages/{page_no}"
 RETRY_PATH = "/api/v1/kb/parse-jobs/retry/{job_id}"
 DETAIL_PATH = "/api/v1/kb/parse-jobs/detail/{job_id}"
 
@@ -537,3 +546,174 @@ async def test_stale_attempt_write_is_dropped() -> None:
         assert current.error_message is None
     finally:
         await _cleanup(job_id)
+
+
+# ---------- 按需单页页图（服务层，不连库/对象存储）----------
+
+
+def _wire_pdf_source(monkeypatch: pytest.MonkeyPatch, job_id: str, *, data: bytes | None = b"%PDF-1.4 fake") -> list[str]:
+    """把「取归一化 PDF」整条链换成假实现，返回被下载过的对象键。
+
+    ``data=None`` 模拟对象已被清理（读取抛错），其余情况直接回固定字节。
+    """
+    fetched: list[str] = []
+
+    class _Steps:
+        async def list_steps(self, _job_id: str) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    step="preprocess",
+                    attempt=1,
+                    output={"object_key": f"parse-normalized/{job_id}/1/normalized.pdf"},
+                )
+            ]
+
+    def _load(key: str) -> bytes:
+        fetched.append(key)
+        if data is None:
+            raise RuntimeError("对象已被生命周期规则清理")
+        return data
+
+    monkeypatch.setattr(admin_service_module, "STEP_SERVICE", _Steps())
+    monkeypatch.setattr(admin_service_module, "artifacts_available", lambda: True)
+    monkeypatch.setattr(admin_service_module, "load_normalized", _load)
+    monkeypatch.setattr(admin_service_module, "preview_available", lambda: True)
+    return fetched
+
+
+async def test_lazy_page_reuses_existing_object_without_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
+    """对象已存在：不下载 PDF、不渲染、不重复上传，只回报带新签名的四个字段。"""
+    fetched = _wire_pdf_source(monkeypatch, "job-lazy")
+    monkeypatch.setattr(
+        admin_service_module,
+        "page_image_row",
+        lambda job_id, page_no, **_: {
+            "page_no": page_no,
+            "width": 120,
+            "height": 200,
+            "image_url": f"https://obs.example.com/{job_id}/page-{page_no}.png",
+        },
+    )
+    monkeypatch.setattr(admin_service_module, "render_pdf_page", lambda *_a, **_k: pytest.fail("对象已存在时不该再渲染"))
+
+    row = await KbParseJobAdminService(None).load_page_image("job-lazy", 5)
+
+    assert row.model_dump() == {
+        "page_no": 5,
+        "width": 120,
+        "height": 200,
+        "image_url": "https://obs.example.com/job-lazy/page-5.png",
+    }
+    assert fetched == [], "快路径不该把整份归一化 PDF 拉一遍"
+
+
+async def test_lazy_page_renders_and_stores_the_requested_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没有页图时：读归档 PDF → 只渲染那一页 → 写共享对象键 → 回四字段。"""
+    fetched = _wire_pdf_source(monkeypatch, "job-lazy")
+    monkeypatch.setattr(admin_service_module, "page_image_row", lambda *_a, **_k: None)
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_SCALE", 2.0)
+
+    rendered: list[tuple[int, float]] = []
+    stored: list[RenderedPage] = []
+
+    def _render(data: bytes, page_no: int, *, scale: float) -> RenderedPage:
+        assert data == b"%PDF-1.4 fake"
+        rendered.append((page_no, scale))
+        return RenderedPage(page_no=page_no, width=120, height=200, data=b"png")
+
+    def _store(job_id: str, page: RenderedPage, **_: Any) -> dict[str, Any]:
+        stored.append(page)
+        return {
+            "page_no": page.page_no,
+            "width": page.width,
+            "height": page.height,
+            "image_url": f"https://obs.example.com/{job_id}/lazy.png",
+        }
+
+    monkeypatch.setattr(admin_service_module, "render_pdf_page", _render)
+    monkeypatch.setattr(admin_service_module, "store_page_image", _store)
+
+    row = await KbParseJobAdminService(None).load_page_image("job-lazy", 51)
+
+    assert fetched == ["parse-normalized/job-lazy/1/normalized.pdf"]
+    assert rendered == [(51, 2.0)]
+    assert [page.page_no for page in stored] == [51]
+    assert set(row.model_dump()) == {"page_no", "width", "height", "image_url"}
+    assert row.image_url == "https://obs.example.com/job-lazy/lazy.png"
+
+
+async def test_lazy_page_out_of_range_is_readable_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    """页码越过文档末尾：404 说清共几页，而不是抛未捕获的 500。"""
+    _wire_pdf_source(monkeypatch, "job-lazy")
+    monkeypatch.setattr(admin_service_module, "page_image_row", lambda *_a, **_k: None)
+
+    def _boom(*_a: Any, **_k: Any) -> RenderedPage:
+        raise PdfPageOutOfRangeError(99, 13)
+
+    monkeypatch.setattr(admin_service_module, "render_pdf_page", _boom)
+
+    with pytest.raises(CustomException) as exc:
+        await KbParseJobAdminService(None).load_page_image("job-lazy", 99)
+
+    assert exc.value.status_code == 404
+    assert "第 99 页不存在" in str(exc.value) and "共 13 页" in str(exc.value)
+
+
+async def test_lazy_page_without_preview_capability(monkeypatch: pytest.MonkeyPatch) -> None:
+    """预览能力关闭：立刻给可读错误，不先去下载 PDF（避免一个没意义的 500）。"""
+    fetched = _wire_pdf_source(monkeypatch, "job-lazy")
+    monkeypatch.setattr(admin_service_module, "preview_available", lambda: False)
+
+    with pytest.raises(CustomException) as exc:
+        await KbParseJobAdminService(None).load_page_image("job-lazy", 5)
+
+    assert exc.value.status_code == 409
+    assert "未开启" in str(exc.value)
+    assert fetched == []
+
+
+async def test_lazy_page_when_pdf_read_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """归一化 PDF 读不到（对象被清理）：沿用预览链路的 404 话术，不把底层异常上抛成 500。"""
+    _wire_pdf_source(monkeypatch, "job-lazy", data=None)
+    monkeypatch.setattr(admin_service_module, "page_image_row", lambda *_a, **_k: None)
+
+    with pytest.raises(CustomException) as exc:
+        await KbParseJobAdminService(None).load_page_image("job-lazy", 5)
+
+    assert exc.value.status_code == 404
+    assert "预处理 PDF" in str(exc.value)
+
+
+@requires_db
+async def test_page_image_endpoint_returns_four_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """路由层只钉两件事：响应是「信封 + 四字段」，页码从 1 起在入口就拦住。"""
+    await _prepare_tables()
+    job_id = f"page-{uuid.uuid4().hex[:12]}"
+    await PARSE_JOB_SERVICE.create_job(job_id=job_id, resource_type="document", file_meta={"file_name": "a.pdf"})
+    try:
+        monkeypatch.setattr(admin_service_module, "preview_available", lambda: True)
+        monkeypatch.setattr(
+            admin_service_module,
+            "page_image_row",
+            lambda _job, page_no, **_: {
+                "page_no": page_no,
+                "width": 120,
+                "height": 200,
+                "image_url": "https://obs.example.com/page-51.png",
+            },
+        )
+
+        ok = await call("GET", PAGE_IMAGE_PATH.format(job_id=job_id, page_no=51))
+        assert ok.status_code == 200
+        assert ok.json()["data"] == {
+            "page_no": 51,
+            "width": 120,
+            "height": 200,
+            "image_url": "https://obs.example.com/page-51.png",
+        }
+
+        invalid = await call("GET", PAGE_IMAGE_PATH.format(job_id=job_id, page_no=0))
+        assert invalid.status_code == 422
+    finally:
+        await _cleanup(job_id)
+

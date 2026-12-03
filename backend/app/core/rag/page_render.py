@@ -1,8 +1,10 @@
-"""PDF 页图渲染与页文本提取（T2.4 / 页码回退）：把 PDF 逐页光栅化为 PNG，供 `#02` 的 `result.pages` 预览。
+"""PDF 页图渲染与页文本提取（T2.4 / 页码回退）：把 PDF 光栅化为 PNG，供 `#02` 的 `result.pages` 与管理端按需单页预览。
 
 为什么单独一个模块：
 - 只依赖 ``pypdfium2``，与解析/分片链路解耦：MinerU 负责内容提取，这里只负责「看得见」的页图
   与（MinerU 没给版面块时的）每页文本；
+- 渲染整段页与渲染单页共用 `_render_page`：两条路径产出的字节必须无区别，否则同一个对象键
+  会出现两种像素口径；
 - 渲染/抽取都是 CPU/内存密集的同步调用，异步链路里由调用方丢进线程池（``asyncio.to_thread``）；
 - 只输出 PNG 字节或纯文本，不落盘、不拼 URL——存储与有效期由业务层决定。
 
@@ -31,6 +33,19 @@ class PdfRenderResult:
 
     pages: list[RenderedPage]
     total_pages: int
+
+
+class PdfPageOutOfRangeError(ValueError):
+    """要的页码不在文档里。
+
+    带上总页数：调用方（管理端按需页图接口）要能说「第 51 页不存在：文档共 13 页」，
+    而不是只给一个「页码越界」——用户手上并没有 PDF 本体，不知道它到底几页。
+    """
+
+    def __init__(self, page_no: int, total_pages: int) -> None:
+        self.page_no = page_no
+        self.total_pages = total_pages
+        super().__init__(f"第 {page_no} 页不存在：文档共 {total_pages} 页。")
 
 
 def _png_chunk(kind: bytes, payload: bytes) -> bytes:
@@ -68,6 +83,20 @@ def _bitmap_to_png(bitmap) -> bytes:
     )
 
 
+def _render_page(page, page_no: int, scale: float) -> RenderedPage:
+    """pdfium 页对象 → PNG：预渲染与按需单页共用这一处，两条路径产出的图必须一致。"""
+    bitmap = page.render(scale=scale)
+    try:
+        return RenderedPage(
+            page_no=page_no,
+            width=int(bitmap.width),
+            height=int(bitmap.height),
+            data=_bitmap_to_png(bitmap),
+        )
+    finally:
+        bitmap.close()
+
+
 def render_pdf_pages(data: bytes, *, max_pages: int, scale: float) -> PdfRenderResult:
     """把 PDF 前 ``max_pages`` 页渲染成 PNG（同步阻塞，调用方负责放线程池）。
 
@@ -93,21 +122,43 @@ def render_pdf_pages(data: bytes, *, max_pages: int, scale: float) -> PdfRenderR
         for index in range(limit):
             page = document[index]
             try:
-                bitmap = page.render(scale=scale)
-                try:
-                    pages.append(
-                        RenderedPage(
-                            page_no=index + 1,
-                            width=int(bitmap.width),
-                            height=int(bitmap.height),
-                            data=_bitmap_to_png(bitmap),
-                        )
-                    )
-                finally:
-                    bitmap.close()
+                pages.append(_render_page(page, index + 1, scale))
             finally:
                 page.close()
         return PdfRenderResult(pages=pages, total_pages=total)
+    finally:
+        document.close()
+
+
+def render_pdf_page(data: bytes, page_no: int, *, scale: float) -> RenderedPage:
+    """只渲染指定的一页（页码从 1 起）：管理端按需页图接口用，同步阻塞。
+
+    与 :func:`render_pdf_pages` 共用同一页渲染与 PNG 编码实现，所以「按需补的那一页」
+    与预渲染页无区别（同一个对象键、同一份像素口径）。
+
+    Args:
+        data: PDF 字节。
+        page_no: 页码（从 1 起）。
+        scale: 缩放倍率。
+
+    Returns:
+        RenderedPage: 该页的页码、宽高与 PNG 字节。
+
+    Raises:
+        PdfPageOutOfRangeError: 页码小于 1 或大于文档总页数。
+    """
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(data)
+    try:
+        total = len(document)
+        if page_no < 1 or page_no > total:
+            raise PdfPageOutOfRangeError(page_no, total)
+        page = document[page_no - 1]
+        try:
+            return _render_page(page, page_no, scale)
+        finally:
+            page.close()
     finally:
         document.close()
 

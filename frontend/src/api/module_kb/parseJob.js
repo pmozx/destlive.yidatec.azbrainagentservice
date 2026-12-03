@@ -48,3 +48,14 @@ export function submitParseJob(data) {
   // 上传 + 落原件走同一个请求，默认 15s 对大文件偏紧，单独放宽超时
   return request.post('/kb/parse-jobs/upload', data, { timeout: 120000 })
 }
+
+/**
+ * 按需取单页页图（GET /api/v1/kb/parse-jobs/{job_id}/pages/{page_no}）
+ * 解析阶段只预渲染前几页，剩下的页选到哪页渲染哪页；返回 { page_no, width, height, image_url }。
+ * 服务端写的是与预渲染同一个对象键，已渲染过的页不会重渲染，只重签地址；
+ * 首次渲染要从对象存储读整份归档 PDF，默认 15s 不够，这里放宽到 60s。
+ * 第二个参数透传 axios config：详情页用 `{ quiet: true }` 把失败原因渲染在中栏，不再弹一次全局错误。
+ */
+export function getParsePageImage(jobId, pageNo, config = {}) {
+  return request.get(`/kb/parse-jobs/${jobId}/pages/${pageNo}`, { timeout: 60000, ...config })
+}

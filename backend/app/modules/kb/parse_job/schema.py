@@ -102,6 +102,15 @@ class KbParseChunkOutSchema(BaseModel):
     edited_time: str | None = Field(default=None, description="最近一次编辑时间（ISO 8601）")
 
 
+class KbParsePageOutSchema(BaseModel):
+    """按需单页页图：字段与契约 ``result.pages`` 的元素一致，不带内部的 ``object_key``。"""
+
+    page_no: int = Field(..., description="页码（从 1 起）")
+    width: int = Field(..., description="页图宽（像素）")
+    height: int = Field(..., description="页图高（像素）")
+    image_url: str = Field(..., description="对象存储预签名地址，过期后重新调用本接口即可")
+
+
 class KbParsePublishSchema(BaseModel):
     """把解析产物写成一份正式知识（03.1 等价）：切片取自产物，不再二次切分。
 

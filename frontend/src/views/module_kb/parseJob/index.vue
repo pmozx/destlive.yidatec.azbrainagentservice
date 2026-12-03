@@ -421,11 +421,17 @@
                       <span class="kb-merge__meta">{{ sourceFileName }}</span>
                     </header>
                     <div class="kb-merge__body kb-merge__body--preview">
+                      <div
+                        v-if="lazyLoading"
+                        v-loading="true"
+                        class="kb-merge__loading"
+                        element-loading-text="正在渲染该页页图…"
+                      />
                       <el-image
-                        v-if="activePage"
+                        v-else-if="activePage"
                         :key="`${activePage.page_no}-${previewRetryKey}`"
                         :src="activePage.image_url"
-                        :preview-src-list="pageUrls"
+                        :preview-src-list="previewList"
                         :initial-index="activePageIndex"
                         fit="contain"
                         preview-teleported
@@ -435,11 +441,14 @@
                         <template #error>
                           <div class="kb-merge__error">
                             <span>页面图片加载失败或预览地址已过期</span>
-                            <el-button size="small" @click.stop="previewRetryKey += 1">重试</el-button>
+                            <el-button size="small" @click.stop="retryActivePage">重试</el-button>
                           </div>
                         </template>
                       </el-image>
                       <el-empty v-else :description="previewHint" :image-size="70">
+                        <el-button v-if="lazyError" size="small" type="primary" plain @click="loadLazyPage(activeGroup?.pageNo)">
+                          重试
+                        </el-button>
                         <el-button
                           v-if="normalizedPreviewUrl"
                           size="small"
@@ -636,6 +645,7 @@ import {
   getParseJobDetail,
   getParseJobList,
   getParseJobSteps,
+  getParsePageImage,
   publishParseChunks,
   retryParseJob,
   submitParseJob,
@@ -982,7 +992,7 @@ async function resliceChunks() {
   await retryFromStep('chunk')
 }
 
-/** 页图预览数组：只保留带 image_url 的项，供缩略图与放大预览共用 */
+/** 预渲染页数组：只保留带 image_url 的项，供放大预览的缩略图条使用 */
 const pageItems = computed(() => (detail.value?.result?.pages || []).filter((page) => page?.image_url))
 const pageUrls = computed(() => pageItems.value.map((page) => page.image_url))
 
@@ -1025,21 +1035,89 @@ const activeGroup = computed(
 /** 右栏只列当前页的切片：目录已按页归并，这里直接取组内成员 */
 const pageChunks = computed(() => activeGroup.value?.chunks || [])
 
-/** 选中页：严格按页码取（超出渲染上限则留空，不拿第一页充数）；未标注页码的组不预览页图 */
+// ── 按需页图：解析阶段只预渲染前几页，剩下的页选到才拉，结果缓存到本次详情打开为止 ──
+/** 页码 → 接口返回的四字段（与预渲染项同构，可直接喂给中栏） */
+const lazyPages = ref({})
+/** 正在按需渲染的页码；并发切页时只对「发起的那一页」记账 */
+const lazyLoadingPage = ref(null)
+const lazyPending = new Set()
+/** 失败原因（后端给的可读文案）；非空时中栏空态换成「重试」入口 */
+const lazyError = ref('')
+
+/**
+ * 拉取单页页图。
+ * 只在「归档里有 PDF 可渲染」时发请求：预处理步骤没产出预览地址的多半不是 PDF，
+ * 按需接口只会回一条可读错误，为它跑一轮既不渲染也徒增一次提示。
+ */
+async function loadLazyPage(pageNo) {
+  const jobId = detail.value?.uuid
+  if (!jobId || !pageNo || !normalizedPreviewUrl.value) return
+  if (lazyPages.value[pageNo] || lazyPending.has(pageNo)) return
+  lazyPending.add(pageNo)
+  lazyError.value = ''
+  lazyLoadingPage.value = pageNo
+  try {
+    // quiet：失败原因渲染在中栏空态里，切页时不再弹一次全局错误
+    const row = await getParsePageImage(jobId, pageNo, { quiet: true })
+    lazyPages.value = { ...lazyPages.value, [pageNo]: row }
+  } catch (error) {
+    if (activeGroup.value?.pageNo === pageNo) lazyError.value = error?.message || '该页页图加载失败'
+  } finally {
+    lazyPending.delete(pageNo)
+    if (lazyLoadingPage.value === pageNo) lazyLoadingPage.value = null
+  }
+}
+
+watch(
+  () => [detail.value?.uuid, activeGroup.value?.pageNo],
+  ([, pageNo]) => {
+    lazyError.value = ''
+    loadLazyPage(pageNo)
+  },
+)
+
+/** 中栏只对当前选中页显加载态 */
+const lazyLoading = computed(() => lazyLoadingPage.value !== null && lazyLoadingPage.value === activeGroup.value?.pageNo)
+
+/** 选中页：先取预渲染页，其次取本次按需拉到的页；未标注页码的组不预览页图 */
 const activePage = computed(() => {
   const pageNo = activeGroup.value?.pageNo
   if (pageNo === null || pageNo === undefined) return null
-  return pageItems.value.find((page) => page.page_no === pageNo) || null
+  return pageItems.value.find((page) => page.page_no === pageNo) || lazyPages.value[pageNo] || null
 })
 
-const activePageIndex = computed(() => Math.max(pageItems.value.indexOf(activePage.value), 0))
+/** 放大预览的图集：缩略图条仍只列预渲染页；选中按需页时只放它自己，不定位到第一页 */
+const previewList = computed(() => {
+  const url = activePage.value?.image_url
+  return url && !pageUrls.value.includes(url) ? [url] : pageUrls.value
+})
 
-/** 中栏空态文案：区分「整个任务无页图」「该组无页码」「选中页超出渲染上限」 */
+const activePageIndex = computed(() => Math.max(previewList.value.indexOf(activePage.value?.image_url), 0))
+
+/** 中栏空态文案：区分「该组无页码」「整个任务无页图」「按需拉取失败」「这一页没有页图」 */
 const previewHint = computed(() => {
-  if (!pageItems.value.length) return '无页图预览：仅 PDF 且服务启用页图能力时生成'
+  if (lazyError.value) return lazyError.value
   if (!activeGroup.value?.pageNo) return '该组切片未标注页码，无法定位页图'
-  return `第 ${activeGroup.value.pageNo} 页无页图（可能超出单文档渲染上限）`
+  if (!pageItems.value.length) return '无页图预览：仅 PDF 且服务启用页图能力时生成'
+  return `第 ${activeGroup.value.pageNo} 页暂无页图`
 })
+
+/**
+ * 中栏图片加载失败后的重试。
+ * 按需页的失败多半是预签名过期，重建 img 用的还是旧地址，得重新要一份；
+ * 预渲染页的地址跟着详情一起下来，让 el-image 重新发一次请求就够了。
+ */
+function retryActivePage() {
+  const pageNo = activePage.value?.page_no
+  if (!pageNo || !lazyPages.value[pageNo]) {
+    previewRetryKey.value += 1
+    return
+  }
+  const next = { ...lazyPages.value }
+  delete next[pageNo]
+  lazyPages.value = next
+  loadLazyPage(pageNo)
+}
 
 const sourceFileName = computed(() => detail.value?.file_meta?.file_name || detail.value?.result?.file_name || '-')
 
@@ -1224,6 +1302,11 @@ async function openDetail(row) {
   // 三栏联动状态随任务切换重置，避免沿用上一条任务的选中页
   activePageKey.value = null
   previewRetryKey.value = 0
+  // 按需页图的缓存也随任务切换清空：预签名地址不跳任务复用，旧地址在新任务里必定 404
+  lazyPages.value = {}
+  lazyLoadingPage.value = null
+  lazyError.value = ''
+  lazyPending.clear()
   chunkEditor.visible = false
   publishDialog.visible = false
   pdfPreview.visible = false
@@ -1452,6 +1535,11 @@ async function openDetail(row) {
       height: 100%;
       object-fit: contain;
     }
+  }
+
+  &__loading {
+    width: 100%;
+    height: 100%;
   }
 
   &__error {

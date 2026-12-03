@@ -27,6 +27,7 @@ from .schema import (
     KbParseJobDetailOutSchema,
     KbParseJobOutSchema,
     KbParseJobQueryParam,
+    KbParsePageOutSchema,
     KbParsePublishOutSchema,
     KbParsePublishSchema,
     KbParseRetrySchema,
@@ -127,6 +128,26 @@ async def preview_preprocess_pdf_controller(
             headers=headers,
         )
     return Response(content=content, media_type="application/pdf", headers=headers)
+
+
+@KbParseJobRouter.get(
+    "/{job_id}/pages/{page_no}",
+    summary="02-4 按需取单页页图",
+    response_model=ResponseSchema[KbParsePageOutSchema],
+)
+async def get_parse_job_page_image_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    job_id: Annotated[str, Path(description="契约 job_id", min_length=1, max_length=64)],
+    page_no: Annotated[int, Path(description="页码（从 1 起）", ge=1)],
+    attempt: Annotated[int | None, Query(ge=1, description="执行轮次；缺省取最近一轮")] = None,
+) -> JSONResponse:
+    """预渲染之外的页按需渲染：写与预渲染同一个对象键，回可直接 ``<img>`` 的预签名地址。
+
+    页图只在解析阶段预渲染前几页，剩下的页选到哪页渲染哪页；已渲染过的页不重渲染，
+    只重新签一个地址。
+    """
+    result = await KbParseJobAdminService(db).load_page_image(job_id, page_no, attempt)
+    return SuccessResponse(data=result, msg="获取页图成功")
 
 
 @KbParseJobRouter.post(

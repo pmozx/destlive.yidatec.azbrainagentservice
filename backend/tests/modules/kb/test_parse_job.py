@@ -14,8 +14,14 @@ from langchain_core.messages import AIMessage
 
 from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_profile
+from app.core.clients.s3 import S3ClientError
 from app.core.rag import TextChunk, embedding_text, split_text
-from app.core.rag.page_render import render_pdf_pages
+from app.core.rag.page_render import (
+    PdfPageOutOfRangeError,
+    RenderedPage,
+    render_pdf_page,
+    render_pdf_pages,
+)
 from app.core.security_signature import build_signed_headers
 from app.modules.kb.parse_job import faq_answer, pipeline, runner as runner_module
 from app.modules.kb.parse_job.page_marks import (
@@ -302,14 +308,40 @@ def _multipage_pdf(pages: int, *, width: int = 120, height: int = 200) -> bytes:
 
 
 class _FakeS3:
-    """对象存储替身：只记录上传并回报可预期的预签名地址，避免用例真的走网络。"""
+    """对象存储替身：只记录上传并回报可预期的预签名地址，避免用例真的走网络。
+
+    ``metadata`` 按对象键留存自定义元数据：按需页图接口靠它判断「这张图已经有宽高」，
+    于是不必为了回四个字段再把整份 PDF 下一遍。
+    """
 
     def __init__(self) -> None:
         self.uploads: list[tuple[str, int, str | None]] = []
+        self.metadata: dict[str, dict[str, str]] = {}
 
-    def upload_bytes(self, data: bytes, object_key: str, *, content_type: str | None = None, **_: Any) -> str:
+    def upload_bytes(
+        self,
+        data: bytes,
+        object_key: str,
+        *,
+        content_type: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        **_: Any,
+    ) -> str:
         self.uploads.append((object_key, len(data), content_type))
+        self.metadata[object_key] = {key: str(value) for key, value in (metadata or {}).items()}
         return object_key
+
+    def stat_object(self, object_key: str) -> dict[str, Any]:
+        """与真实客户端同口径：不存在抛 ``S3ClientError``，存在回元信息字典。"""
+        if object_key not in self.metadata:
+            raise S3ClientError(f"读取对象元信息失败: 404 {object_key}")
+        return {
+            "size": 0,
+            "content_type": "image/png",
+            "last_modified": None,
+            "etag": "fake",
+            "metadata": self.metadata[object_key],
+        }
 
     def presign_get(self, object_key: str, expires_in: int | None = None) -> str:
         return f"https://obs.example.com/{object_key}?X-Amz-Expires={expires_in}"
@@ -342,6 +374,8 @@ async def test_build_pages_uploads_previews_to_object_storage(monkeypatch) -> No
     assert [(key, content_type) for key, _, content_type in fake.uploads] == [
         ("parse-previews/job-preview/page-1.png", "image/png")
     ]
+    # 预渲染也把宽高写进对象元数据：两条路径产出的对象可互换，按需接口读得到
+    assert fake.metadata["parse-previews/job-preview/page-1.png"] == {"width": "120", "height": "200"}
     assert pages and (pages[0]["width"], pages[0]["height"]) == (120, 200)
     assert pages[0]["object_key"] == "parse-previews/job-preview/page-1.png"
     assert pages[0]["image_url"] == (
@@ -426,6 +460,104 @@ async def test_build_pages_reports_upload_failure_without_changing_the_warning(m
     assert pages == []
     assert page_warnings == ["页图预览保存失败，未返回预览图。"]
     assert page_error is not None and page_error.startswith("页图上传对象存储失败")
+
+
+def test_render_pdf_page_renders_only_the_requested_page() -> None:
+    """按需单页与预渲染共用一条编码路径：页码、宽高来自实际位图，产物是可解码 PNG。"""
+    rendered = render_pdf_page(_multipage_pdf(3), 2, scale=1.0)
+
+    assert (rendered.page_no, rendered.width, rendered.height) == (2, 120, 200)
+    assert rendered.data.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_render_pdf_page_names_the_document_size_when_out_of_range() -> None:
+    """越界页码要能自愈：报错带上总页数，页面才能说清「共几页」。"""
+    with pytest.raises(PdfPageOutOfRangeError) as exc:
+        render_pdf_page(_multipage_pdf(3), 4, scale=1.0)
+
+    assert "第 4 页" in str(exc.value) and "共 3 页" in str(exc.value)
+    assert (exc.value.page_no, exc.value.total_pages) == (4, 3)
+
+
+def test_page_image_row_reuses_an_existing_object_without_rendering(monkeypatch) -> None:
+    """对象已存在：只重新预签名就返回，既不上传也不渲染（同一页不会有第二份图）。
+
+    宽高从对象元数据读，所以这条快路径连归一化 PDF 都不需要下载。
+    """
+    fake = _FakeS3()
+    fake.metadata["parse-previews/job-lazy/page-5.png"] = {"width": "120", "height": "200"}
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_ENABLE", True)
+    monkeypatch.setattr(settings, "S3_ENABLE", True)
+    monkeypatch.setattr(preview, "get_s3_client", lambda: fake)
+
+    row = preview.page_image_row("job-lazy", 5, ttl_seconds=600)
+
+    assert row is not None
+    assert row["page_no"] == 5
+    assert (row["width"], row["height"]) == (120, 200)
+    assert row["image_url"] == "https://obs.example.com/parse-previews/job-lazy/page-5.png?X-Amz-Expires=600"
+    assert set(row) == {"page_no", "width", "height", "image_url"}, "对外只给四个字段，不漏 object_key"
+    assert fake.uploads == []
+
+
+def test_page_image_row_returns_none_when_object_is_absent(monkeypatch) -> None:
+    """对象不存在时回报 ``None``，由调用方决定去渲染——不在这里猜页码越界与否。"""
+    fake = _FakeS3()
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_ENABLE", True)
+    monkeypatch.setattr(settings, "S3_ENABLE", True)
+    monkeypatch.setattr(preview, "get_s3_client", lambda: fake)
+
+    assert preview.page_image_row("job-lazy", 51) is None
+
+
+def test_page_image_row_gives_up_on_object_without_geometry(monkeypatch) -> None:
+    """旧对象没留下宽高元数据：回报「不能直接回」，让调用方重渲染一次同键自愈。"""
+    fake = _FakeS3()
+    fake.metadata["parse-previews/job-legacy/page-3.png"] = {}
+    monkeypatch.setattr(settings, "PARSE_PREVIEW_ENABLE", True)
+    monkeypatch.setattr(settings, "S3_ENABLE", True)
+    monkeypatch.setattr(preview, "get_s3_client", lambda: fake)
+
+    assert preview.page_image_row("job-legacy", 3) is None
+    assert fake.uploads == []
+
+
+def test_store_page_image_writes_the_shared_object_key_with_geometry() -> None:
+    """按需渲染写的是预渲染那套对象键，并把宽高留在对象元数据上。"""
+    fake = _FakeS3()
+
+    row = preview.store_page_image(
+        "job-lazy", RenderedPage(page_no=51, width=120, height=200, data=b"png"), ttl_seconds=600, client=fake
+    )
+
+    assert [(key, content_type) for key, _, content_type in fake.uploads] == [
+        ("parse-previews/job-lazy/page-51.png", "image/png")
+    ]
+    assert fake.metadata["parse-previews/job-lazy/page-51.png"] == {"width": "120", "height": "200"}
+    assert row == {
+        "page_no": 51,
+        "width": 120,
+        "height": 200,
+        "image_url": "https://obs.example.com/parse-previews/job-lazy/page-51.png?X-Amz-Expires=600",
+    }
+
+
+def test_concurrent_lazy_requests_settle_on_one_object() -> None:
+    """同一页被两个客户端同时请求：允许各渲染一次，但写同一个键、结果一致（后写覆盖）。"""
+    fake = _FakeS3()
+
+    rows = [
+        preview.store_page_image(
+            "job-race", RenderedPage(page_no=51, width=120, height=200, data=b"png"), ttl_seconds=60, client=fake
+        )
+        for _ in range(2)
+    ]
+
+    assert [key for key, _, _ in fake.uploads] == [
+        "parse-previews/job-race/page-51.png",
+        "parse-previews/job-race/page-51.png",
+    ]
+    assert rows[0] == rows[1]
 
 
 async def test_archive_document_uploads_markdown_json_and_images() -> None:

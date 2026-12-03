@@ -32,9 +32,10 @@ from app.core.clients.s3 import get_s3_client
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.query import PageRequest, Query
+from app.core.rag.page_render import PdfPageOutOfRangeError, render_pdf_page
 
 from ..parse_result.crud import KbParseResultCRUD
-from ..parse_result.preview import refresh_pages
+from ..parse_result.preview import page_image_row, preview_available, refresh_pages, store_page_image
 from ..publication.schema import KbPublicationEntryChunkSchema, KbPublicationEntryChunksWriteSchema
 from ..publication.service import KbPublicationService
 from .artifacts import artifacts_available, load_normalized, presign_artifacts
@@ -53,6 +54,7 @@ from .schema import (
     KbParseJobDetailOutSchema,
     KbParseJobOutSchema,
     KbParseJobQueryParam,
+    KbParsePageOutSchema,
     KbParsePublishOutSchema,
     KbParsePublishSchema,
     KbParseResultOutSchema,
@@ -197,6 +199,41 @@ class KbParseJobAdminService:
             raise CustomException(
                 msg="预处理 PDF 已不可用，请从预处理步骤重跑。", status_code=status.HTTP_404_NOT_FOUND
             ) from exc
+
+    async def load_page_image(self, job_id: str, page_no: int, attempt: int | None = None) -> KbParsePageOutSchema:
+        """按需取单页页图：对象已有就直接重签，没有才从归档 PDF 渲染那一页。
+
+        解析阶段只预渲染前 ``PARSE_PREVIEW_EAGER_PAGES`` 页，其余页靠这里补齐：
+        「这一页不在 ``result.pages`` 里」不等同于「看不到」。两条路径写同一个对象键，
+        所以按需渲染过一次后，这页与预渲染页再无区别。
+
+        Args:
+            job_id: 契约任务标识。
+            page_no: 页码（从 1 起）。
+            attempt: 执行轮次；缺省取最近一轮（与预处理 PDF 预览同口径）。
+
+        Returns:
+            KbParsePageOutSchema: 页码、宽高与新的预签名地址。
+        """
+        if not preview_available():
+            raise CustomException(
+                msg="页图预览能力未开启（PARSE_PREVIEW_ENABLE / S3_ENABLE），无法按需渲染页图。",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        existing = await asyncio.to_thread(page_image_row, job_id, page_no)
+        if existing is not None:
+            # 快路径：一次 HEAD 就够，不为「已知存在的一张图」去下整份归档 PDF
+            return KbParsePageOutSchema.model_validate(existing)
+
+        data = await self.load_preprocess_pdf(job_id, attempt)
+        try:
+            rendered = await asyncio.to_thread(render_pdf_page, data, page_no, scale=settings.PARSE_PREVIEW_SCALE)
+        except PdfPageOutOfRangeError as exc:
+            # 带总页数的可读话术（第 N 页不存在：文档共 M 页），不冒成 500
+            raise CustomException(msg=str(exc), status_code=status.HTTP_404_NOT_FOUND) from exc
+        row = await asyncio.to_thread(store_page_image, job_id, rendered)
+        logger.info("按需页图已渲染并归档（job_id={} page_no={}）", job_id, page_no)
+        return KbParsePageOutSchema.model_validate(row)
 
     async def retry(self, job_id: str, *, from_step: str | None = None) -> tuple[KbParseJobOutSchema, ParseRequest]:
         """重跑：把失败/卡死的任务重新排队，从失败那一步继续（响应后执行）。
