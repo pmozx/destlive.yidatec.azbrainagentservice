@@ -133,7 +133,7 @@ VECTOR_DIM=1024                  # 须与 embedding 模型输出一致（bge-m3=
 
 ### 对象存储（解析页图）
 
-`S3StorageClient` 曾随 `integration_kb` 域删除；现在的实现是 `app/core/clients/s3.py` 的 `S3Client`（boto3 + IO 线程池，进程级单例），消费方只有解析页图预览：PDF 页图渲染后上传到 `parse-previews/<job_id>/page-<n>.png`（再加 `S3_KEY_PREFIX`），`#02 result.pages[].image_url` 返回**预签名 GET URL**，不再落本地 `static/parse-previews`、也不再自建 `/previews/parse` 预览路由。
+`S3StorageClient` 曾随 `integration_kb` 域删除；现在的实现是 `app/core/clients/s3.py` 的 `S3Client`（boto3 + IO 线程池，进程级单例），消费方只有解析页图预览：PDF 页图渲染后上传到 `parse-previews/<job_id>/page-<n>.png`（再加 `S3_KEY_PREFIX`），`#02 result.pages[].image_url` 返回**预签名 GET URL**，不再落本地 `static/parse-previews`、也不再自建 `/previews/parse` 预览路由。管理端另有一个按需单页接口 `GET /api/v1/kb/parse-jobs/{job_id}/pages/{page_no}`：未预渲染的页选到哪页渲染哪页，写的是同一个对象键，宽高随图存进对象元数据，所以已渲染过的页只发一次 HEAD 就能回完四字段。
 
 启用只需把 `S3_ENABLE=true` 并填好 endpoint / 凭据 / 桶；`S3_AUTO_CREATE=true` 时启动期幂等建桶（失败只告警）。关掉 `S3_ENABLE` 即退化为 `pages=[]`，解析本身不受影响。MinIO 编排（`devops/common-server/docker-compose-minio.yml`）可直接复用，更完整的口径见 [devops/README.md 6.6](./devops/README.md)。
 
@@ -230,13 +230,15 @@ PREPROCESS_REQUIRED=false        # true 时启动自检不到 LibreOffice 直接
 
 步骤台账新增首步 `preprocess`（进度 15%）：台账记录真实类型、是否转换、引擎版本、输入/输出字节与耗时；转换失败按 `PREPROCESS_OFFICE_FALLBACK` 决定回退直解（步骤记 succeeded + 告警）还是任务失败。预处理的 PDF（Office 转换结果或 PDF 直通原件）会归档到 `parse-normalized/<job_id>/<attempt>/normalized.pdf`；步骤接口返回同源预览路径 `preview_url`（`/api/v1/kb/parse-jobs/preprocess/{job_id}/preview?attempt=N`），由后端代理读取 PDF 后交给前端 pdf.js，历史轮次各看各的 PDF，也不依赖对象存储的跨域配置。
 
-MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片时用单调游标按文本前缀回填 `page_no`（一级匹配不上退到窗口匹配、仍不中沿用上一块页码）。**flash 模式没有 `content_list`**，此时流水线用归一化 PDF 逐页抽文本兜底（`extract` 步骤 `detail.page_map_source=pdf-text`），让「解析产物 → 目录 / 页码」仍能定位页图；页图本身也始终从归一化 PDF 渲染，Office 文档不需要再转一次。解析阶段只预渲染前 `PARSE_PREVIEW_EAGER_PAGES` 页（默认 10，置 0 表示完全不预渲染），`result.pages` 里就只有这几页，且不回「仅返回前 N 页」这类告警 —— 预渲染是首屏优化，不是文档预览的能力上限。
+MinerU 返回的 `content_list` 会转成「文本 → 页码」映射，分片时用单调游标按文本前缀回填 `page_no`（一级匹配不上退到窗口匹配、仍不中沿用上一块页码）。**flash 模式没有 `content_list`**，此时流水线用归一化 PDF 逐页抽文本兜底（`extract` 步骤 `detail.page_map_source=pdf-text`），让「解析产物 → 目录 / 页码」仍能定位页图；页图本身也始终从归一化 PDF 渲染，Office 文档不需要再转一次。解析阶段只预渲染前 `PARSE_PREVIEW_EAGER_PAGES` 页（默认 10，置 0 表示完全不预渲染），`result.pages` 里就只有这几页，且不回「仅返回前 N 页」这类告警 —— 预渲染是首屏优化，不是文档预览的能力上限。剩下的页由管理端按需接口单页补（`GET /api/v1/kb/parse-jobs/{job_id}/pages/{page_no}`，可选 `?attempt=N`）：从该轮归一化 PDF 渲染那一页、写同一个对象键、返回与 `result.pages` 同形的四字段；能力关闭回 409，归档缺失与页码越界回 404（带总页数），不给 500。后台详情的三栏选中没预渲染页图的页时自动拉取，带加载态与失败重试，结果缓存在本次打开期间。
 两件事要注意：
 
 1. **flash 与 precise 差别很大**：未配 `MINERU_API_TOKEN` 走 flash，只回 Markdown —— 没有 `content_list`（页码改由 PDF 文本兜底）也没有图片（落不了 `content_list.json` / `images/`）。要完整版面产物必须配 token 走 precise；
 2. MinerU 的提交+轮询是分钟级阻塞调用，一律在解析线程池里执行，不占事件循环。
 
-解析产物正文不入对象存储：落库的是 `sbp_ai_kb_parse_result` 与 `sbp_ai_kb_chunk`。对象存储里与解析相关的对象分三类：PDF 页图（`parse-previews/`，供 `#02 result.pages` 预签名预览）、MinerU 完整产物（`parse-artifacts/` 下的 `full.md` / `content_list.json` / `images/`）、预处理归一化 PDF（`parse-normalized/`，供步骤预览、页码回退与续跑页图）。pdf.js 预览不直连对象存储：后端 `/api/v1/kb/parse-jobs/preprocess/{job_id}/preview` 同源代理读取归一化 PDF（支持 HTTP Range），因此**不需要给桶配 CORS**；页图 `<img>` 仍用预签名 URL。
+解析产物正文不入对象存储：落库的是 `sbp_ai_kb_parse_result` 与 `sbp_ai_kb_chunk`。对象存储里与解析相关的对象分三类：PDF 页图（`parse-previews/`，供 `#02 result.pages` 与按需接口预签名预览，两者写同一套键）、MinerU 完整产物（`parse-artifacts/` 下的 `full.md` / `content_list.json` / `images/`）、预处理归一化 PDF（`parse-normalized/`，供步骤预览、页码回退、续跑页图与按需渲染）。pdf.js 预览不直连对象存储：后端 `/api/v1/kb/parse-jobs/preprocess/{job_id}/preview` 同源代理读取归一化 PDF（支持 HTTP Range），因此**不需要给桶配 CORS**；页图 `<img>` 仍用预签名 URL。
+
+建议元数据（`suggest` 步）送模型前先剥页标记，再在 `PARSE_SUGGEST_SAMPLE_CHARS`（默认 30000）预算内按结构采样取「标题 + 每节首段、头尾优先、预算有余补中段」，而不是只取开头那一截。采样是内部行为：只在日志里记原长/采样长/预算，不再产出「仅使用前 N 字符」这类告警（「文档正文为空，建议元数据按规则推导」那条真告警保留）；规则兜底同样先剥页标记，`<<<PAGE n>>>` 不再泄漏进建议标题与摘要。
 
 联调验收用 `app/scripts/contract/verify_m1.py`（服务已启动后执行，退出码非 0 即验收不达标）：
 
