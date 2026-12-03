@@ -18,6 +18,8 @@
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from time import perf_counter
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -39,6 +41,17 @@ _MAX_KEYWORDS = 8
 # 候选放大倍数：SQL 只做命中过滤，最终顺序由应用层打分/融合决定，需要多取一些
 _CANDIDATE_FACTOR = 5
 _CANDIDATE_FLOOR = 50
+
+
+def _stage_ms(started: float) -> int:
+    """阶段起点 → 非负毫秒（观测分段耗时统一口径，与问答编排一致）。"""
+    return round((perf_counter() - started) * 1000)
+
+
+def _record(timing: dict[str, Any] | None, key: str, started: float) -> None:
+    """把一段耗时写进调用方给的收集器；``timing`` 为空（非问答链路）时什么都不做。"""
+    if timing is not None:
+        timing[key] = max(0, _stage_ms(started))
 
 
 class RetrievalAuthorizationUnavailable(Exception):
@@ -170,6 +183,7 @@ async def _rerank(
     fused: list[tuple[float, ChunkCandidate]],
     *,
     limit: int,
+    timing: dict[str, Any] | None = None,
 ) -> list[tuple[float, ChunkCandidate]]:
     """对融合结果精排；服务未接入、超时或调用失败时原样回落（RRF 序 + 相对分）。
 
@@ -188,9 +202,14 @@ async def _rerank(
     """
     window = fused[: max(1, settings.SEARCH_RERANK_WINDOW)]
     texts = [_rerank_input(candidate, score) for score, candidate in window]
+    started = perf_counter()
     ranked, used = await rerank_candidates(
         query, to_candidates(texts), len(texts), timeout=settings.SEARCH_RERANK_TIMEOUT
     )
+    if timing is not None:
+        # 重排远程调用的墙钟耗时；未生效（服务不可用 / 超时回落）记为 skipped
+        timing["rerank_ms"] = max(0, _stage_ms(started))
+        timing["rerank_skipped"] = not used
     if not used:
         # core.chat.rerank 已经记过降级日志，这里只回落到融合序
         return window[:limit]
@@ -261,21 +280,40 @@ class KbRetrievalService:
         )
         return SearchResult(hits=hits, authorized_publication_count=len(authorized))
 
-    async def natural_language_search(self, data: SearchQuery) -> SearchResult:
-        """自然语言检索：授权 → 向量召回 + 关键词召回 → RRF → 精排 → 截断。"""
+    async def natural_language_search(self, data: SearchQuery, *, timing: dict[str, Any] | None = None) -> SearchResult:
+        """自然语言检索：授权 → 向量召回 + 关键词召回 → RRF → 精排 → 截断。
+
+        Args:
+            data: 检索入参（query / 租户 / 用户 / 条数上限）。
+            timing: 问答编排层的阶段观测收集器（契约 #07 直接调用时不传）：给了就把
+                授权 / 向量化 / 向量检索 / 关键词 / 融合 / 重排各段毫秒与是否跳过重排写回去，
+                不影响检索结果本身。
+
+        Returns:
+            SearchResult: 授权范围内的 chunk 级命中；无授权时为空结果。
+
+        Raises:
+            RetrievalAuthorizationUnavailable: 授权数据不可用（契约转 503）。
+            RetrievalEmbeddingUnavailable: 向量化不可用（契约转 503）。
+        """
         keywords = _tokenize(data.query)
 
+        started = perf_counter()
         authorized = await self.authorized_publication_ids(data.user_id)
+        _record(timing, "authorize_ms", started)
         if not authorized:
             logger.info("自然语言检索授权：user_id={} 无可检索发布单元，返回空结果", data.user_id)
             return SearchResult(hits=())
 
         # 向量化是外部调用（bge-m3 单条也要上百毫秒），放在事务之外，不占连接池
+        started = perf_counter()
         embedding = await self._embed_query(data.query)
+        _record(timing, "embed_ms", started)
 
         window = _vector_window(data.limit)
         async with async_session_factory() as session:
             crud = KbSearchCRUD(session)
+            started = perf_counter()
             vector_candidates = await crud.vector_candidates(
                 embedding=embedding,
                 tenant_id=data.tenant_id,
@@ -283,15 +321,20 @@ class KbRetrievalService:
                 limit=window,
                 min_score=settings.KB_RETRIEVE_MIN_SCORE,
             )
+            _record(timing, "vector_ms", started)
+            started = perf_counter()
             keyword_candidates = await crud.keyword_candidates(
                 keywords=keywords,
                 tenant_id=data.tenant_id,
                 publication_ids=authorized,
                 limit=window,
             )
+            _record(timing, "keyword_ms", started)
 
+        started = perf_counter()
         fused = _rrf_fuse(vector_candidates, keyword_candidates)
-        hits = _to_hits(await _rerank(data.query, fused, limit=data.limit), limit=data.limit)
+        _record(timing, "fuse_ms", started)
+        hits = _to_hits(await _rerank(data.query, fused, limit=data.limit, timing=timing), limit=data.limit)
         logger.info(
             "自然语言检索完成：user_id={} 授权发布单元={} 向量候选={} 关键词候选={} 融合={} 命中={}",
             data.user_id,

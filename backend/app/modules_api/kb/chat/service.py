@@ -327,6 +327,7 @@ async def create_completion(payload: ChatCompletionRequest) -> ChatCompletionRes
             prompt_text=payload.prompt_text,
             language=payload.options.language,
             max_tokens=payload.options.max_output_tokens,
+            request_id=payload.request_id,
         )
     except ChatTurnDiscardedError as exc:
         # 迟到丢弃不是技术失败：会话在生成期间被删除/清空，结果按「已作废」登记

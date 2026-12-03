@@ -57,6 +57,7 @@ from ..retrieval.service import KbRetrievalService, RetrievalAuthorizationUnavai
 from . import sse
 from .crud import ChunkKey, KbChatEvidenceCRUD
 from .generation import GenerationRequest, get_answer_generator
+from .observability import ChatTurnObservation
 from .prompt import recall_block
 from .schema import (
     FINISH_NO_EVIDENCE,
@@ -123,6 +124,7 @@ class KbChatService:
         prompt_text: str,
         language: str = "zh-CN",
         max_tokens: int | None = None,
+        request_id: str = "",
     ) -> ChatTurn:
         """一轮问答：检索 → 生成（或拒答）→ 双消息落库 → 刷新会话活跃度。
 
@@ -132,6 +134,7 @@ class KbChatService:
             prompt_text: GSI 本轮下发的业务约束。
             language: 回答语言。
             max_tokens: 本轮输出上限；空则用档案里的值。
+            request_id: 台账请求标识，**仅供观测日志**定位本轮（契约请求体不因此变化）。
 
         Returns:
             ChatTurn: 答案、引用、来源快照与拒答标记。
@@ -147,10 +150,17 @@ class KbChatService:
         )
         meter.prompt(prompt_text)
         meter.annotate()
+        # 阶段观测：只往 logger 打一条，不落表、不影响答案与落库（采集失败静默）
+        observation = ChatTurnObservation(request_id=request_id, session_id=session_id)
+        retrieval_timing: dict[str, Any] = {}
 
         snapshot = await self._snapshot(session_id)
-        evidences = await self._retrieve(question, meter=meter)
-        if await self._insufficient(question, evidences):
+        evidences = await self._retrieve(question, meter=meter, timing=retrieval_timing)
+        observation.absorb_retrieval(retrieval_timing)
+        judge_started = perf_counter()
+        insufficient = await self._insufficient(question, evidences)
+        observation.judge_ms = _elapsed_ms(judge_started)
+        if insufficient:
             # 二判判为「资料不足」：当成无证据走拒答，不拿半相关材料硬答
             evidences = []
 
@@ -161,6 +171,8 @@ class KbChatService:
             snapshots: tuple[dict[str, Any], ...] = ()
             evidences = []
         else:
+            generation_usage: dict[str, Any] = {}
+            generate_started = perf_counter()
             answer = await self._generate(
                 session_id=session_id,
                 question=question,
@@ -171,11 +183,15 @@ class KbChatService:
                 max_tokens=max_tokens,
                 meter=meter,
                 profile=profile,
+                usage=generation_usage,
             )
+            observation.generate_ms = _elapsed_ms(generate_started)
+            observation.absorb_generation(generation_usage)
             no_evidence, finish_reason = False, FINISH_STOP
             citations = tuple(evidence.to_citation() for evidence in evidences)
             snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
 
+        persist_started = perf_counter()
         user_message_id, assistant_message_id = await self._persist(
             session_id=session_id,
             prior_status=snapshot.status,
@@ -185,7 +201,9 @@ class KbChatService:
             evidences=evidences,
             meter=meter,
         )
+        observation.persist_ms = _elapsed_ms(persist_started)
         await meter.save(no_evidence=no_evidence, finish_reason=finish_reason)
+        observation.log()
         return ChatTurn(
             session_id=session_id,
             user_message_id=user_message_id,
@@ -485,12 +503,15 @@ class KbChatService:
         )
 
     @traced(RUN_RETRIEVE, tags=("kb", "retrieval"))
-    async def _retrieve(self, question: str, *, meter: TurnMeter) -> list[ChatEvidence]:
+    async def _retrieve(
+        self, question: str, *, meter: TurnMeter, timing: dict[str, Any] | None = None
+    ) -> list[ChatEvidence]:
         """自然语言通道检索 → 回查切片原文 → 组装为带编号的证据。
 
         问答只能用自然语言通道：提问是整句而不是关键词，纯字面命中会把「怎么申请 VPN」
         这种问法漏掉。向量化不可用时**不降级**成关键词检索（契约 #07 同一口径），
-        交给上层按依赖故障处理。耗时与证据条数顺手记进 ``meter``（指标表与 trace 同源）。
+        交给上层按依赖故障处理。耗时与证据条数顺手记进 ``meter``（指标表与 trace 同源）；
+        ``timing`` 是给观测层的检索分段耗时收集器，原样透传给检索服务。
         """
         started = perf_counter()
         result = await KbRetrievalService().natural_language_search(
@@ -499,7 +520,8 @@ class KbChatService:
                 tenant_id=self.tenant_id,
                 user_id=str(self.user_id),
                 limit=max(1, settings.KB_RERANK_TOP_N),
-            )
+            ),
+            timing=timing,
         )
         hits = list(result.hits)
         if not hits:
@@ -658,8 +680,12 @@ class KbChatService:
         max_tokens: int | None,
         meter: TurnMeter,
         profile: ModelProfile,
+        usage: dict[str, Any] | None = None,
     ) -> str:
-        """调用生成接缝并清理越界引用编号（编号与证据一一对应，只摘除不重排）。"""
+        """调用生成接缝并清理越界引用编号（编号与证据一一对应，只摘除不重排）。
+
+        ``usage`` 是观测旁路：传给实现回填本轮模型用量，不影响返回的纯文本答案。
+        """
         started = perf_counter()
         answer = await get_answer_generator().answer(
             GenerationRequest(
@@ -671,6 +697,7 @@ class KbChatService:
                 history=history,
                 profile=profile,
                 max_tokens=max_tokens,
+                usage=usage,
             )
         )
         meter.generate_ms = _elapsed_ms(started)
