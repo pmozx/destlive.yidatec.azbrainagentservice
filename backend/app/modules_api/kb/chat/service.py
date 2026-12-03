@@ -202,7 +202,10 @@ async def query_session_detail(session_id: str, payload: ChatSessionDetailReques
     if payload.include_messages:
         service = KbChatService(user_id=user_pk, tenant_id=payload.tenant_id)
         try:
-            page = await service.history(session_id=session_id, cursor=payload.cursor, limit=payload.limit)
+            # 会话已在上面按归属读过（_session_record）：传给历史复用，不再二次查会话
+            page = await service.history(
+                session_id=session_id, cursor=payload.cursor, limit=payload.limit, session=record
+            )
         except ChatSessionNotFoundError as exc:
             raise ContractApiError(NOT_FOUND, _SESSION_NOT_FOUND) from exc
         messages = [_history_message(item) for item in page.items]

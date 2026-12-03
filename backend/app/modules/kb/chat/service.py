@@ -403,10 +403,24 @@ class KbChatService:
     # §二  历史（#10）
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-    async def history(self, *, session_id: str, cursor: str | None, limit: int) -> HistoryPage:
-        """按时间正序分页，并逐条判定依赖是否已失效（失效整条隐藏正文与引用）。"""
+    async def history(
+        self, *, session_id: str, cursor: str | None, limit: int, session: Any | None = None
+    ) -> HistoryPage:
+        """按时间正序分页，并逐条判定依赖是否已失效（失效整条隐藏正文与引用）。
+
+        Args:
+            session_id: 会话 ID。
+            cursor: offset 游标；空为首页。
+            limit: 本页条数。
+            session: 调用方**已读到**的会话记录（#10 详情接口先读过一次）；传了就不再
+                二次查会话，只为历史确认归属。为空时自己按归属读一次。
+
+        Returns:
+            HistoryPage: 分页消息与下一页游标。
+        """
         async with async_session_factory() as db:
-            session = await KbChatSessionCRUD(db).get_owned(session_id=session_id, user_id=self.user_id)
+            if session is None:
+                session = await KbChatSessionCRUD(db).get_owned(session_id=session_id, user_id=self.user_id)
             if session is None:
                 raise ChatSessionNotFoundError("会话不存在")
             offset = decode_cursor(cursor)
@@ -434,7 +448,13 @@ class KbChatService:
 
         一个依赖有效的充要条件：发布单元仍在授权范围内，且当前生效快照仍是当时那版。
         任一条件不满足即整条消息隐藏（契约 FR-RAG-08）——部分引用失效时，剩下的片段
-        已不足以支撑原答案，只藏一条引用反而会误导。
+        已不足以支撑原答案，只藏一条引用反而会误导。授权只针对这批依赖引用到的 publication。
+
+        Args:
+            batches: 每条消息的知识依赖列表（``[{publication_id, record_id}, ...]``）。
+
+        Returns:
+            list[bool]: 与 ``batches`` 等长的可见结论（True = 正文可展示）。
         """
         publication_ids = {
             str(dep.get("publication_id") or "")
@@ -446,7 +466,7 @@ class KbChatService:
             # 没有知识依赖（用户消息 / 拒答消息）：本来就无需授权，直接可见
             return [True] * len(batches)
 
-        authorized = await KbRetrievalService().authorized_publication_ids(str(self.user_id))
+        authorized = await KbRetrievalService().authorize_publications(str(self.user_id), publication_ids)
         pointers: dict[str, str | None] = {}
         if authorized:
             async with async_session_factory() as db:

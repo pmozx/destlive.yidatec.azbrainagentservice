@@ -100,15 +100,44 @@ class SbpKmDocPublicationService:
         GSI 表不可用时异常直接上抛，由契约层转 503 ``AUTHORIZATION_UNAVAILABLE``
         （禁止降级成全库检索）。
 
-        三步（对应契约 §四「候选数据必须继续执行的判断」2–4）：
+        Args:
+            user_id: 稳定数字主键的字符串形式（脏值按无权限返回空集）。
 
-        1. 取用户仍有效的团队编码；空集立即返回空集，绝不表示全库；
-        2. 按团队取候选发布单元，SQL 侧已拒绝逻辑删除 / 已归档 / 已下架的**主记录**；
-        3. 逐条解析生效快照：``invisibleTeams`` 命中用户任一团队即拒绝，
-           ``expireAt`` 早于当天（业务时区）即拒绝；规则不可解析也拒绝。
-
-        第 3 步只能放应用层：``snapshot_json`` 在 GSI 侧是 ``text``，无法用 ``->>`` 下推。
+        Returns:
+            set[str]: 当前用户可检索的全部发布单元 ID（无团队 / 无可见时为空集）。
         """
+        return await self._visible_authorized_ids(user_id, publication_ids=None)
+
+    async def authorize_publications(self, user_id: str, publication_ids: Collection[str]) -> set[str]:
+        """只判定给定集合中当前用户可见的那些（#10 本页授权）。
+
+        与 :meth:`list_authorized_publication_ids` 共用同一套团队键 / 有效规则 / 可见判定
+        与判定顺序，唯一区别是候选在 SQL 侧就收窄到 ``publication_ids``，不再枚举用户全部
+        可见单元。规则解析按 ``snapshot_json`` 在本次调用内记忆化（同一快照只解一次），不跨请求缓存。
+
+        Args:
+            user_id: 稳定数字主键的字符串形式；脏值按无权限返回空集。
+            publication_ids: 待判定的发布单元 ID 集合（本页消息引用到的那些）。
+
+        Returns:
+            set[str]: ``publication_ids`` 中当前可见的子集。
+        """
+        return await self._visible_authorized_ids(user_id, publication_ids=publication_ids)
+
+    async def _visible_authorized_ids(
+        self, user_id: str, *, publication_ids: Collection[str] | None
+    ) -> set[str]:
+        """团队键 → 候选 → 逐条解规则（本调用内按快照记忆化）；``publication_ids`` 不为空则先收窄候选。
+
+        三步对应契约 §四「候选数据必须继续执行的判断」2–4；第 3 步的 ``snapshot_json`` 是
+        ``text``，无法 ``->>`` 下推，只能在应用层解。返回可见集合；脏 user_id / 无团队→空集。
+        """
+        wanted: list[str] | None = None
+        if publication_ids is not None:
+            wanted = sorted({str(pid) for pid in publication_ids if str(pid)})
+            if not wanted:
+                return set()
+
         try:
             pk = int(str(user_id).strip())
         except (TypeError, ValueError):
@@ -120,10 +149,16 @@ class SbpKmDocPublicationService:
             return set()
 
         today = datetime.now(app_timezone()).date()
+        rule_cache: dict[str, EffectiveRule] = {}
         visible: set[str] = set()
         rejected_rules = 0
-        for candidate in await self.crud.list_authorized_candidates(team_keys=sorted(team_keys)):
-            rule = resolve_effective_rule(candidate.snapshot_json)
+        candidates = await self.crud.list_authorized_candidates(team_keys=sorted(team_keys), publication_ids=wanted)
+        for candidate in candidates:
+            rule = rule_cache.get(candidate.snapshot_json)
+            if rule is None:
+                # 同一快照文本本次只解一次：规则可变但一次请求内不变，因此缓存只在循环局部
+                rule = resolve_effective_rule(candidate.snapshot_json)
+                rule_cache[candidate.snapshot_json] = rule
             if is_rule_visible(rule, user_teams=team_keys, today=today):
                 visible.add(candidate.publication_id)
             elif not rule.valid:

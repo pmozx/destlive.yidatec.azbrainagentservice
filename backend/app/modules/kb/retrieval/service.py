@@ -361,6 +361,29 @@ class KbRetrievalService:
                 logger.error("检索授权查询失败（GSI 共享表不可用）: {}", exc)
                 raise RetrievalAuthorizationUnavailable("权限数据暂不可用，请稍后重试。") from exc
 
+    async def authorize_publications(self, user_id: str, publication_ids: Sequence[str]) -> set[str]:
+        """只算 ``publication_ids`` 中当前用户可见的那些（#10 本页可见性，不再枚举全库）。
+
+        失败口径与 :meth:`authorized_publication_ids` 一致：GSI 共享表不可用仍抛
+        :class:`RetrievalAuthorizationUnavailable`（契约转 503），不静默放行。
+
+        Args:
+            user_id: 稳定数字主键的字符串形式。
+            publication_ids: 待判定的发布单元 ID（本页消息引用到的那些）。
+
+        Returns:
+            set[str]: 给定集合中当前可见的子集。
+
+        Raises:
+            RetrievalAuthorizationUnavailable: 权限数据不可用（契约转 503）。
+        """
+        async with async_session_factory() as session:
+            try:
+                return await SbpKmDocPublicationService(session).authorize_publications(user_id, publication_ids)
+            except SQLAlchemyError as exc:
+                logger.error("检索授权查询失败（GSI 共享表不可用）: {}", exc)
+                raise RetrievalAuthorizationUnavailable("权限数据暂不可用，请稍后重试。") from exc
+
     @staticmethod
     async def _embed_query(query: str) -> list[float]:
         """查询向量：必须与写入用同一模型（bge-m3），维度不符按依赖故障处理。
