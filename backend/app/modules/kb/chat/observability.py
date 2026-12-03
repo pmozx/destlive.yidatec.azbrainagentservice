@@ -51,7 +51,7 @@ class ChatTurnObservation:
         self.output_tokens = 0
         self.reasoning_tokens = 0
         self.finish_reason: str | None = None
-        # 同步预算余量（毫秒）：预算方案（ticket 02）落地后填真实值，此处先占位
+        # 同步预算余量（毫秒）：编排层收尾按 ``KB_CHAT_SYNC_BUDGET_SECONDS`` 的实际剩余填入
         self.budget_remaining_ms: int | None = None
 
     def absorb_retrieval(self, timing: dict[str, Any] | None) -> None:
