@@ -417,7 +417,6 @@ class Settings(BaseSettings):
         default=["/v1"],
         description="命中即忽略方法白名单的路径前缀：契约 /v1 的 GET（如 #02 轮询）也必须全量留痕",
     )
-    API_LOG_MAX_PAYLOAD: int = Field(default=2000, description="请求/响应体入库最大字符数，超出截断")
     API_LOG_USER_HEADER: str = Field(
         default="",
         description="回填操作人的请求头名；留空表示只认 request.state 回填，避免客户端伪造操作人",

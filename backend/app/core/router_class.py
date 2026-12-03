@@ -15,6 +15,10 @@
 4. 安全校验留痕：``set_audit_security`` 写入 ``auth_mode`` / ``client_id`` / ``request_id`` /
    ``security_check(JSONB)``，由 ``/v1`` 的验签依赖在失败点逐步回填，被拒请求也能落审计；
 5. ``status`` 按响应码判定（<400 成功、≥400 失败），不再把 4xx 记成成功。
+
+载荷口径：**完整记录**，只保留键名脱敏这一条硬边界——不设长度上限，也不留「设为 0 即不限制」
+的开关。审计要复盘的恰恰是长问题、长回答、引用数组这类大载荷，截断后剩下的残句无法回答
+「GSI 到底发了什么、我们回了什么」；真出现异常大行，靠请求校验解决，而不是把截断加回来。
 """
 
 import asyncio
@@ -59,46 +63,6 @@ def _redact_sensitive(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_redact_sensitive(item) for item in obj]
     return obj
-
-
-def _truncate(text: str, limit: int) -> str:
-    """超长文本截断，保留前缀便于回溯定位。"""
-    if limit <= 0 or len(text) <= limit:
-        return text
-    return f"{text[:limit]}...(已截断, 原长 {len(text)} 字符)"
-
-
-def _truncate_strings(obj: Any, limit: int) -> Any:
-    """递归截断 JSON 里的字符串字段（结构保持完整，页面才能按 JSON 展开）。"""
-    if isinstance(obj, str):
-        return _truncate(obj, limit)
-    if isinstance(obj, dict):
-        return {k: _truncate_strings(v, limit) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_truncate_strings(item, limit) for item in obj]
-    return obj
-
-
-def _limit_json(obj: Any, limit: int) -> Any:
-    """把结构化载荷压进 ``limit`` 字符，且保证落库后仍是合法 JSON。
-
-    口径从「整串截断」改为「单个字符串字段截断」：整串截断会留下半截 JSON——既存不进
-    ``JSONB`` 列，也没法在详情页展开。字段太多怎么也压不下来时，退化成带 preview 的骨架，
-    宁可丢结构，也不让单行审计把库拖大。
-    """
-    if limit <= 0:
-        return obj
-    original = len(json.dumps(obj, ensure_ascii=False, default=str))
-    if original <= limit:
-        return obj
-
-    budget = limit
-    while budget > 0:
-        shrunk = _truncate_strings(obj, budget)
-        if len(json.dumps(shrunk, ensure_ascii=False, default=str)) <= limit:
-            return shrunk
-        budget //= 2
-    return {"_truncated": True, "_original_length": original, "preview": json.dumps(obj, ensure_ascii=False, default=str)[:limit]}
 
 
 def _get_client_ip(request: Request) -> str | None:
@@ -252,8 +216,8 @@ async def _extract_request_payload(request: Request) -> dict[str, Any] | None:
         oper_param["path_params"] = dict(request.path_params)
     if not oper_param:
         return None
-    # 直接存结构化 dict（JSONB 列），不再先 json.dumps：页面要展开的就是这个结构
-    return _limit_json(oper_param, settings.API_LOG_MAX_PAYLOAD)
+    # 直接存结构化 dict（JSONB 列），不做长度裁剪：页面要展开的就是这个结构
+    return oper_param
 
 
 def _extract_response_json(response: Response) -> Any | None:
@@ -264,10 +228,9 @@ def _extract_response_json(response: Response) -> Any | None:
     if not body:
         return None
     try:
-        data = _redact_sensitive(json.loads(bytes(body).decode()))
+        return _redact_sensitive(json.loads(bytes(body).decode()))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
-    return _limit_json(data, settings.API_LOG_MAX_PAYLOAD)
 
 
 def _route_summary(request: Request) -> str:
@@ -305,7 +268,7 @@ async def _build_log_data(
         "description": description,
         "request_path": request.url.path,
         "request_method": request.method,
-        "request_query": _truncate(request.url.query, settings.API_LOG_MAX_PAYLOAD) or None,
+        "request_query": request.url.query or None,
         "request_payload": await _extract_request_payload(request),
         "response_code": response_code,
         "response_json": response_json,
@@ -354,7 +317,7 @@ async def _record_failure(request: Request, exc: Exception, start: float) -> Non
             status=1,
             response_code=response_code,
             description=f"{summary} | {message}" if summary else message,
-            response_json=_limit_json({"error": message}, settings.API_LOG_MAX_PAYLOAD),
+            response_json={"error": message},
             start=start,
         )
         _schedule_write(log_data)
