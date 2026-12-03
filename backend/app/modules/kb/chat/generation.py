@@ -45,6 +45,10 @@ class GenerationRequest:
     的编号在编排层已定死，实现只按序放进上下文，不重排。``session_id`` 用来派生 thread。
     ``language`` 由本层原样写进本轮状态，由装配层的动态提示词按模板的 ``{{language}}``
     变量渲染进 system——语言口径属于模板发布版，本层不拼第二份。
+
+    ``usage`` 是**仅供观测**的旁路收集器（契约一次性出口的对外口径仍不带用量、指标记 0）：
+    实现把本轮模型调用次数 / token / ``finish_reason`` 写进去，供编排层打一条观测日志；
+    为 ``None`` 时实现什么都不做，因此老用例与流式路径不受影响。
     """
 
     session_id: str
@@ -55,6 +59,7 @@ class GenerationRequest:
     history: Sequence[tuple[str, str]]
     profile: ModelProfile
     max_tokens: int | None = None
+    usage: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +138,8 @@ class AgentAnswerGenerator:
         answer = _last_answer(state)
         if not answer:
             raise empty_answer()
+        if request.usage is not None:
+            request.usage.update(_collect_usage(state))
         return answer
 
     async def stream(self, request: GenerationRequest) -> AsyncIterator[AnswerChunk]:
@@ -260,6 +267,58 @@ async def _thread_chars(graph: AgentGraph, thread_id: str) -> int | None:
         text = content_text(getattr(message, "content", ""))
         total += len(asked_text(text)) if isinstance(message, HumanMessage) else len(text)
     return total
+
+
+def _turn_messages(state: Any) -> list[Any]:
+    """本轮新增的消息（最后一条 HumanMessage 之后）：不把上一轮的 AI 消息算进本轮用量。"""
+    messages = (state or {}).get("messages") or []
+    start = 0
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            start = index + 1
+            break
+    return messages[start:]
+
+
+def _reasoning_tokens(message: Any) -> int:
+    """一条消息的推理 token：取 ``usage_metadata.output_token_details.reasoning``（拿不到算 0）。"""
+    usage = getattr(message, "usage_metadata", None)
+    if not isinstance(usage, dict):
+        return 0
+    details = usage.get("output_token_details")
+    if not isinstance(details, dict):
+        return 0
+    value = details.get("reasoning")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _collect_usage(state: Any) -> dict[str, Any]:
+    """从本轮图状态提炼观测用量（调用次数 / token / ``finish_reason``）。
+
+    ``retries`` 需靠回调才能分离，单次 ``ainvoke`` 拿不到可靠值：同步预算用 ``wait_for``
+    取消整段生成（含客户端内部重试）把最坏墙钟收敛到预算内，并未接管客户端逐次计数，
+    故 ``retries`` 固定为 0——它是「未接入调用级回调」的缺省值，不等于「本轮确无重试」。
+    """
+    turn = [message for message in _turn_messages(state) if isinstance(message, AIMessage)]
+    tokens_in = tokens_out = reasoning = 0
+    finish_reason: str | None = None
+    for message in turn:
+        count_in, count_out = usage_counts(message)
+        tokens_in += count_in
+        tokens_out += count_out
+        reasoning += _reasoning_tokens(message)
+        meta = getattr(message, "response_metadata", None)
+        reason = meta.get("finish_reason") if isinstance(meta, dict) else None
+        if isinstance(reason, str) and reason:
+            finish_reason = reason
+    return {
+        "model_calls": len(turn),
+        "retries": 0,
+        "input_tokens": tokens_in,
+        "output_tokens": tokens_out,
+        "reasoning_tokens": reasoning,
+        "finish_reason": finish_reason,
+    }
 
 
 def _last_answer(state: Any) -> str:

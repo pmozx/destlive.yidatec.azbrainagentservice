@@ -57,6 +57,7 @@ from ..retrieval.service import KbRetrievalService, RetrievalAuthorizationUnavai
 from . import sse
 from .crud import ChunkKey, KbChatEvidenceCRUD
 from .generation import GenerationRequest, get_answer_generator
+from .observability import ChatTurnObservation
 from .prompt import recall_block
 from .schema import (
     FINISH_NO_EVIDENCE,
@@ -73,6 +74,34 @@ from .schema import (
 def _elapsed_ms(started: float) -> int:
     """帧与出参里的耗时统一为毫秒整数（进度帧、``done`` 帧、非流式出参同一口径）。"""
     return round((perf_counter() - started) * 1000)
+
+
+def _budget_remaining(deadline: float) -> float:
+    """同步整轮预算的剩余秒数。
+
+    耗尽即抛 :class:`TimeoutError`：让编排按既有内部错误路径收敛（不新增错误码），
+    且**不再发起新调用**。作为 ``asyncio.wait_for`` 的超时实参前先取它，既能拦截
+    「零预算还去调」，也避免创建了协程却没 await。
+
+    Args:
+        deadline: 以 ``loop.time()`` 计的绝对截止点。
+
+    Returns:
+        float: 剩余秒数（严格大于 0）。
+
+    Raises:
+        TimeoutError: 预算已耗尽。
+    """
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise TimeoutError("同步问答整轮预算已耗尽，取消在途调用")
+    return remaining
+
+
+def _budget_remaining_ms(deadline: float) -> int:
+    """预算余量（毫秒，取非负）：只写进观测日志，不因耗尽而报错。"""
+    remaining = deadline - asyncio.get_running_loop().time()
+    return max(0, round(remaining * 1000))
 
 
 async def _answer_profile() -> ModelProfile:
@@ -123,8 +152,13 @@ class KbChatService:
         prompt_text: str,
         language: str = "zh-CN",
         max_tokens: int | None = None,
+        request_id: str = "",
     ) -> ChatTurn:
         """一轮问答：检索 → 生成（或拒答）→ 双消息落库 → 刷新会话活跃度。
+
+        同步整轮受 ``KB_CHAT_SYNC_BUDGET_SECONDS`` 预算约束（覆盖检索 / 无证据判定 / 生成，
+        落库不占）：预算耗尽即取消在途调用并抛 :class:`TimeoutError`，由契约层按既有内部错误
+        收敛（台账失败、不落半条消息）。
 
         Args:
             session_id: 会话 ID（同时也用来派生模型上下文的 thread）。
@@ -132,6 +166,7 @@ class KbChatService:
             prompt_text: GSI 本轮下发的业务约束。
             language: 回答语言。
             max_tokens: 本轮输出上限；空则用档案里的值。
+            request_id: 台账请求标识，**仅供观测日志**定位本轮（契约请求体不因此变化）。
 
         Returns:
             ChatTurn: 答案、引用、来源快照与拒答标记。
@@ -147,55 +182,105 @@ class KbChatService:
         )
         meter.prompt(prompt_text)
         meter.annotate()
+        # 阶段观测：只往 logger 打一条，不落表、不影响答案与落库（采集失败静默）
+        observation = ChatTurnObservation(request_id=request_id, session_id=session_id)
+        retrieval_timing: dict[str, Any] = {}
+        judge_model_calls = 0
 
-        snapshot = await self._snapshot(session_id)
-        evidences = await self._retrieve(question, meter=meter)
-        if await self._insufficient(question, evidences):
-            # 二判判为「资料不足」：当成无证据走拒答，不拿半相关材料硬答
-            evidences = []
+        def _note_judge_call() -> None:
+            """二判发生一次模型调用（与生成图分开计数）。"""
+            nonlocal judge_model_calls
+            judge_model_calls += 1
 
-        if not self._has_evidence(evidences):
-            logger.info("问答无证据：user_id={} session={} 命中={}", self.user_id, session_id, len(evidences))
-            answer, no_evidence, finish_reason = NO_EVIDENCE_ANSWER, True, FINISH_NO_EVIDENCE
-            citations: tuple[dict[str, Any], ...] = ()
-            snapshots: tuple[dict[str, Any], ...] = ()
-            evidences = []
-        else:
-            answer = await self._generate(
+        # 同步整轮预算：进入即计时，覆盖检索 + 无证据判定 + 生成三段（快照与落库不占）。
+        # 每段前重算剩余，剩余不足即不再发起新调用；wait_for 包裹在途调用，超时即取消，
+        # 最坏墙钟收敛到预算内。取消会中断生成客户端内部的整段等待，因此本轮不会越过预算
+        # 继续重跑（单次重试的逐次准入受提供方客户端约束，未单独接管，见票面说明）。
+        deadline = asyncio.get_running_loop().time() + settings.KB_CHAT_SYNC_BUDGET_SECONDS
+        try:
+            snapshot = await self._snapshot(session_id)
+            remaining = _budget_remaining(deadline)
+            try:
+                evidences = await asyncio.wait_for(
+                    self._retrieve(question, meter=meter, timing=retrieval_timing), remaining
+                )
+            finally:
+                # 检索被预算取消时，已写入 timing 的分段耗时仍要吸收：超时轮「时间花在哪」最该看
+                observation.absorb_retrieval(retrieval_timing)
+            judge_started = perf_counter()
+            remaining = _budget_remaining(deadline)
+            try:
+                insufficient = await asyncio.wait_for(
+                    self._insufficient(question, evidences, on_model_call=_note_judge_call), remaining
+                )
+            finally:
+                observation.judge_ms = _elapsed_ms(judge_started)
+            if insufficient:
+                # 二判判为「资料不足」：当成无证据走拒答，不拿半相关材料硬答
+                evidences = []
+
+            if not self._has_evidence(evidences):
+                logger.info("问答无证据：user_id={} session={} 命中={}", self.user_id, session_id, len(evidences))
+                answer, no_evidence, finish_reason = NO_EVIDENCE_ANSWER, True, FINISH_NO_EVIDENCE
+                citations: tuple[dict[str, Any], ...] = ()
+                snapshots: tuple[dict[str, Any], ...] = ()
+                evidences = []
+            else:
+                generation_usage: dict[str, Any] = {}
+                generate_started = perf_counter()
+                remaining = _budget_remaining(deadline)
+                try:
+                    answer = await asyncio.wait_for(
+                        self._generate(
+                            session_id=session_id,
+                            question=question,
+                            prompt_text=prompt_text,
+                            language=language,
+                            evidences=evidences,
+                            history=snapshot.history,
+                            max_tokens=max_tokens,
+                            meter=meter,
+                            profile=profile,
+                            usage=generation_usage,
+                        ),
+                        remaining,
+                    )
+                finally:
+                    # 生成被预算取消时，已回填的用量与耗时仍要进观测（部分回写优于全空）
+                    observation.generate_ms = _elapsed_ms(generate_started)
+                    observation.absorb_generation(generation_usage)
+                no_evidence, finish_reason = False, FINISH_STOP
+                citations = tuple(evidence.to_citation() for evidence in evidences)
+                snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
+
+            persist_started = perf_counter()
+            user_message_id, assistant_message_id = await self._persist(
                 session_id=session_id,
+                prior_status=snapshot.status,
                 question=question,
-                prompt_text=prompt_text,
-                language=language,
+                answer=answer,
+                citations=citations,
                 evidences=evidences,
-                history=snapshot.history,
-                max_tokens=max_tokens,
                 meter=meter,
-                profile=profile,
             )
-            no_evidence, finish_reason = False, FINISH_STOP
-            citations = tuple(evidence.to_citation() for evidence in evidences)
-            snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
-
-        user_message_id, assistant_message_id = await self._persist(
-            session_id=session_id,
-            prior_status=snapshot.status,
-            question=question,
-            answer=answer,
-            citations=citations,
-            evidences=evidences,
-            meter=meter,
-        )
-        await meter.save(no_evidence=no_evidence, finish_reason=finish_reason)
-        return ChatTurn(
-            session_id=session_id,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            answer=answer,
-            citations=citations,
-            source_snapshots=snapshots,
-            no_evidence=no_evidence,
-            finish_reason=finish_reason,
-        )
+            observation.persist_ms = _elapsed_ms(persist_started)
+            await meter.save(no_evidence=no_evidence, finish_reason=finish_reason)
+            return ChatTurn(
+                session_id=session_id,
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id,
+                answer=answer,
+                citations=citations,
+                source_snapshots=snapshots,
+                no_evidence=no_evidence,
+                finish_reason=finish_reason,
+            )
+        finally:
+            # 成功、无证据还是预算中止，本轮都打一条观测日志：预算中止的耗时分布正是运维要看的
+            # 二判独立于生成图，收尾并入本轮模型调用次数（判后拒答的轮不会显示 0）
+            observation.model_calls += judge_model_calls
+            observation.budget_remaining_ms = _budget_remaining_ms(deadline)
+            observation.log()
 
     @traced(RUN_TURN, tags=("kb", "qa", MODE_STREAM))
     async def completion_stream(
@@ -385,10 +470,24 @@ class KbChatService:
     # §二  历史（#10）
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-    async def history(self, *, session_id: str, cursor: str | None, limit: int) -> HistoryPage:
-        """按时间正序分页，并逐条判定依赖是否已失效（失效整条隐藏正文与引用）。"""
+    async def history(
+        self, *, session_id: str, cursor: str | None, limit: int, session: Any | None = None
+    ) -> HistoryPage:
+        """按时间正序分页，并逐条判定依赖是否已失效（失效整条隐藏正文与引用）。
+
+        Args:
+            session_id: 会话 ID。
+            cursor: offset 游标；空为首页。
+            limit: 本页条数。
+            session: 调用方**已读到**的会话记录（#10 详情接口先读过一次）；传了就不再
+                二次查会话，只为历史确认归属。为空时自己按归属读一次。
+
+        Returns:
+            HistoryPage: 分页消息与下一页游标。
+        """
         async with async_session_factory() as db:
-            session = await KbChatSessionCRUD(db).get_owned(session_id=session_id, user_id=self.user_id)
+            if session is None:
+                session = await KbChatSessionCRUD(db).get_owned(session_id=session_id, user_id=self.user_id)
             if session is None:
                 raise ChatSessionNotFoundError("会话不存在")
             offset = decode_cursor(cursor)
@@ -416,7 +515,13 @@ class KbChatService:
 
         一个依赖有效的充要条件：发布单元仍在授权范围内，且当前生效快照仍是当时那版。
         任一条件不满足即整条消息隐藏（契约 FR-RAG-08）——部分引用失效时，剩下的片段
-        已不足以支撑原答案，只藏一条引用反而会误导。
+        已不足以支撑原答案，只藏一条引用反而会误导。授权只针对这批依赖引用到的 publication。
+
+        Args:
+            batches: 每条消息的知识依赖列表（``[{publication_id, record_id}, ...]``）。
+
+        Returns:
+            list[bool]: 与 ``batches`` 等长的可见结论（True = 正文可展示）。
         """
         publication_ids = {
             str(dep.get("publication_id") or "")
@@ -428,7 +533,7 @@ class KbChatService:
             # 没有知识依赖（用户消息 / 拒答消息）：本来就无需授权，直接可见
             return [True] * len(batches)
 
-        authorized = await KbRetrievalService().authorized_publication_ids(str(self.user_id))
+        authorized = await KbRetrievalService().authorize_publications(str(self.user_id), publication_ids)
         pointers: dict[str, str | None] = {}
         if authorized:
             async with async_session_factory() as db:
@@ -485,12 +590,15 @@ class KbChatService:
         )
 
     @traced(RUN_RETRIEVE, tags=("kb", "retrieval"))
-    async def _retrieve(self, question: str, *, meter: TurnMeter) -> list[ChatEvidence]:
+    async def _retrieve(
+        self, question: str, *, meter: TurnMeter, timing: dict[str, Any] | None = None
+    ) -> list[ChatEvidence]:
         """自然语言通道检索 → 回查切片原文 → 组装为带编号的证据。
 
         问答只能用自然语言通道：提问是整句而不是关键词，纯字面命中会把「怎么申请 VPN」
         这种问法漏掉。向量化不可用时**不降级**成关键词检索（契约 #07 同一口径），
-        交给上层按依赖故障处理。耗时与证据条数顺手记进 ``meter``（指标表与 trace 同源）。
+        交给上层按依赖故障处理。耗时与证据条数顺手记进 ``meter``（指标表与 trace 同源）；
+        ``timing`` 是给观测层的检索分段耗时收集器，原样透传给检索服务。
         """
         started = perf_counter()
         result = await KbRetrievalService().natural_language_search(
@@ -499,7 +607,8 @@ class KbChatService:
                 tenant_id=self.tenant_id,
                 user_id=str(self.user_id),
                 limit=max(1, settings.KB_RERANK_TOP_N),
-            )
+            ),
+            timing=timing,
         )
         hits = list(result.hits)
         if not hits:
@@ -551,18 +660,29 @@ class KbChatService:
         """证据够不够：少于 ``KB_GRADE_MIN_CHUNKS`` 直接拒答（流式与非流式同一口径）。"""
         return len(evidences) >= max(1, settings.KB_GRADE_MIN_CHUNKS)
 
-    async def _insufficient(self, question: str, evidences: Sequence[ChatEvidence]) -> bool:
+    async def _insufficient(
+        self, question: str, evidences: Sequence[ChatEvidence], *, on_model_call: Callable[[], None] | None = None
+    ) -> bool:
         """灰区二判：条数与绝对分闸过关、但最高相关度偏低时，让模型判一次「资料够不够」。
 
         只在 ``KB_GRADE_JUDGE_ENABLE`` 打开且 ``top_score < KB_GRADE_JUDGE_TOP_SCORE`` 时
         才多花一次模型调用；判定失败按「够答」处理（``judge_sufficiency`` 内部已降级），
         给不出结论时宁可按原样回答，也不因为质检异常而拒答。
+
+        Args:
+            question: 本轮问题。
+            evidences: 检索拿到的证据（用于取 top_score 与拼判定上下文）。
+            on_model_call: 真要发起二判模型调用时的回调（同步问答用它把这次独立于生成图的
+                模型调用计入观测）；流式与不需要计数的调用方留空即可。
         """
         if not settings.KB_GRADE_JUDGE_ENABLE or not evidences:
             return False
         top_score = max((evidence.score for evidence in evidences), default=0.0)
         if top_score >= settings.KB_GRADE_JUDGE_TOP_SCORE:
             return False
+        if on_model_call is not None:
+            # 二判是一次独立于生成图的模型调用，计入本轮调用次数（不数则判后拒答的轮会显示 0）
+            on_model_call()
         sufficient, missing = await judge_sufficiency(question, recall_block(evidences))
         trace_metadata(grade_judge="sufficient" if sufficient else "insufficient", grade_top_score=round(top_score, 4))
         if sufficient:
@@ -658,8 +778,12 @@ class KbChatService:
         max_tokens: int | None,
         meter: TurnMeter,
         profile: ModelProfile,
+        usage: dict[str, Any] | None = None,
     ) -> str:
-        """调用生成接缝并清理越界引用编号（编号与证据一一对应，只摘除不重排）。"""
+        """调用生成接缝并清理越界引用编号（编号与证据一一对应，只摘除不重排）。
+
+        ``usage`` 是观测旁路：传给实现回填本轮模型用量，不影响返回的纯文本答案。
+        """
         started = perf_counter()
         answer = await get_answer_generator().answer(
             GenerationRequest(
@@ -671,6 +795,7 @@ class KbChatService:
                 history=history,
                 profile=profile,
                 max_tokens=max_tokens,
+                usage=usage,
             )
         )
         meter.generate_ms = _elapsed_ms(started)

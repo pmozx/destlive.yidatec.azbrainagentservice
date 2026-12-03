@@ -167,10 +167,39 @@ async def test_rerank_window_caps_documents_and_returned_hits(monkeypatch: pytes
     _stub_rerank(monkeypatch, fake_rerank)
     fused = [(round(1.0 - index * 0.05, 4), _candidate(index + 1)) for index in range(8)]
 
-    result = await _rerank("语义检索问题", fused, limit=10)
+    result = await _rerank("语义检索问题", fused, limit=5)
 
     assert len(seen) == 3  # 只送窗口内的候选
     assert [candidate.seq for _, candidate in result] == [1, 2, 3]  # 尾部 5 条不补进结果
+
+
+async def test_rerank_skips_remote_call_when_candidates_within_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """候选数不超过证据条数（limit）时不调重排提供方，直接返回融合序（省一次远程调用）。
+
+    重排对「裁剪到 limit」已无可裁，却要为几条候选押上一次跨网络调用；跳过后的输出与
+    「精排不可用」降级出口同构（都是融合序 + RRF 相对分），观测里 ``rerank_skipped=True``。
+    """
+    monkeypatch.setattr(settings, "SEARCH_RERANK_WINDOW", 6)
+    called = 0
+
+    async def fake_rerank(query: str, documents: Any) -> list[RerankHit]:
+        nonlocal called
+        called += 1
+        return [RerankHit(index=index, score=1.0, document=document) for index, document in enumerate(documents)]
+
+    _stub_rerank(monkeypatch, fake_rerank)
+    fused = [(round(1.0 - index * 0.05, 4), _candidate(index + 1)) for index in range(4)]
+    timing: dict[str, Any] = {}
+
+    result = await _rerank("语义检索问题", fused, limit=5, timing=timing)
+
+    assert called == 0  # 未调重排提供方
+    assert [candidate.seq for _, candidate in result] == [1, 2, 3, 4]  # 保持融合序
+    assert [score for score, _ in result] == [round(1.0 - index * 0.05, 4) for index in range(4)]  # RRF 相对分不变
+    assert timing["rerank_skipped"] is True
+    assert timing["rerank_ms"] == 0
 
 
 # ── 接口回归 ─────────────────────────────────────────────────────────
@@ -282,7 +311,11 @@ async def test_natural_language_reads_current_snapshot_only() -> None:
 
 @requires_db
 async def test_natural_language_uses_rerank_order_and_score(monkeypatch: pytest.MonkeyPatch) -> None:
-    """精排可用时按重排序相关度排序，`score` 是 logit 经 sigmoid 后的 0–1 值（覆盖融合序）。"""
+    """候选数超过证据条数时仍走精排：按重排序相关度排序，`score` 是 logit 经 sigmoid 后的 0–1 值。
+
+    取 ``limit=1`` 使两条候选大于证据条数（否则命中新规则的「候选不超 limit 则跳过精排」），
+    精排反转后的 top1（seq2）才会胜出；融合序本会先给 seq1，返回 seq2 即证明精排生效。
+    """
 
     async def fake_rerank(query: str, documents: Any) -> list[RerankHit]:
         # 反转融合序：第二个候选更相关；分值按 llama.cpp 的真实口径给 logit（均高于闸门）
@@ -303,11 +336,11 @@ async def test_natural_language_uses_rerank_order_and_score(monkeypatch: pytest.
         ],
     )
     try:
-        response = await _search(_search_payload(query="语义检索问题", mode="natural_language"))
+        response = await _search(_search_payload(query="语义检索问题", mode="natural_language", limit=1))
         assert response.status_code == 200, response.text
         hits = response.json()["hits"]
-        assert [hit["chunk_id"] for hit in hits] == [f"{record_id}:2", f"{record_id}:1"]
-        assert [hit["score"] for hit in hits] == [0.9168, 0.7503]
+        assert [hit["chunk_id"] for hit in hits] == [f"{record_id}:2"]  # 精排胜出而非融合序
+        assert [hit["score"] for hit in hits] == [0.9168]
     finally:
         await _cleanup([publication_id], [team_id])
 
@@ -321,6 +354,8 @@ async def test_natural_language_feeds_document_title_and_truncates_content(
     实测缺文档标题时中文 query × 英文正文的 logit 全为负（-0.44 / -2.62 / -3.81），
     整批命中会被判成无证据；补上标题后回到 3.64 / 3.15 / 1.56。正文截断只影响送
     交叉编码器的原文量（耗时），不影响返回给调用方的 ``snippet``。
+
+    取 ``limit=1`` 并配两条候选，使候选数超过证据条数，避开「≤ limit 则跳过精排」的新规则。
     """
     marker = "尾部标记不得送入精排"
     seen: list[str] = []
@@ -341,29 +376,36 @@ async def test_natural_language_feeds_document_title_and_truncates_content(
                 "heading": "远程接入",
                 "content": "开篇正文。" + "填充" * 400 + marker,
                 "embedding": _vector(dim=0),
-            }
+            },
+            {"seq": 2, "content": "另一条语义正文", "embedding": _vector(dim=0)},
         ],
     )
     try:
-        response = await _search(_search_payload(query="语义检索问题", mode="natural_language"))
+        response = await _search(_search_payload(query="语义检索问题", mode="natural_language", limit=1))
         assert response.status_code == 200, response.text
         assert [hit["score"] for hit in response.json()["hits"]] == [0.9168]
     finally:
         await _cleanup([publication_id], [team_id])
 
-    assert len(seen) == 1
-    assert TITLE in seen[0]  # 跨语言锚点：文档标题必须进精排而非只给切片
-    assert "远程接入" in seen[0]  # 切片小标题同样保留
-    assert seen[0].startswith(TITLE)
-    assert "开篇正文。" in seen[0]  # 正文头部保留
-    assert marker not in seen[0]  # 超出 SEARCH_RERANK_DOC_CHARS 的尾巴被截掉
+    assert len(seen) == 2  # 两条候选都进精排窗口
+    # 不依赖候选送精排的顺序：按“开篇正文”定位目标切片（标题不截断、正文截到配置长）
+    target = next(text for text in seen if "开篇正文" in text)
+    assert TITLE in target  # 跨语言锚点：文档标题必须进精排而非只给切片
+    assert "远程接入" in target  # 切片小标题同样保留
+    assert target.startswith(TITLE)
+    assert "开篇正文。" in target  # 正文头部保留
+    assert marker not in target  # 超出 SEARCH_RERANK_DOC_CHARS 的尾巴被截掉
     title_len = len(TITLE) + 1 + len("远程接入")
-    assert len(seen[0]) == title_len + 1 + settings.SEARCH_RERANK_DOC_CHARS
+    assert len(target) == title_len + 1 + settings.SEARCH_RERANK_DOC_CHARS
 
 
 @requires_db
 async def test_natural_language_drops_hits_below_rerank_floor(monkeypatch: pytest.MonkeyPatch) -> None:
-    """精排认为都不相关时（logit -3.0 归一后约 0.05，低于绝对下限）返回空结果而不是凑数。"""
+    """精排认为都不相关时（logit -3.0 归一后约 0.05，低于绝对下限）返回空结果而不是凑数。
+
+    取 ``limit=1`` 配两条候选：候选数超过证据条数才会走精排（否则命中“≤ limit 就跳过”的新规则），
+    才能验证精排的绝对闸门仍会整批丢弃。
+    """
 
     async def low_score_rerank(query: str, documents: Any) -> list[RerankHit]:
         return [RerankHit(index=index, score=-3.0, document=document) for index, document in enumerate(documents)]
@@ -373,10 +415,14 @@ async def test_natural_language_drops_hits_below_rerank_floor(monkeypatch: pytes
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])
     publication_id, _ = await _entry(
-        team=group_code, chunks=[{"seq": 1, "content": "勉强相关的语义正文", "embedding": _vector(dim=0)}]
+        team=group_code,
+        chunks=[
+            {"seq": 1, "content": "勉强相关的语义正文", "embedding": _vector(dim=0)},
+            {"seq": 2, "content": "另一条勉强相关的语义正文", "embedding": _vector(dim=0)},
+        ],
     )
     try:
-        response = await _search(_search_payload(query="语义检索问题", mode="natural_language"))
+        response = await _search(_search_payload(query="语义检索问题", mode="natural_language", limit=1))
         assert response.status_code == 200, response.text
         assert response.json()["no_evidence"] is True
     finally:
