@@ -7,7 +7,9 @@
 2. **模型建议只当候选**：页面已填值优先 → 模型候选 → 规则兜底，逐字段合并；
 3. **输出按契约收口**：title ≤100 字、summary ≤200 字、tags 去重去空且 ≤5、``doc_type``
    枚举外丢弃（页面自己传的值不过滤——那是调用方的既有口径）；
-4. **失败只降级**：超时、上游异常、非 JSON、正文为空都回落规则并写一条 warning，任务不失败。
+4. **失败只降级**：超时、上游异常、非 JSON、正文为空都回落规则并写一条 warning，任务不失败；
+5. **长文档按结构采样**：送模型的正文在预算内覆盖头/中/尾的标题与首段，不产生用户告警，
+   页标记既不进模型也不进兜底标题/摘要。
 
 不连数据库、不连模型：客户端是桩，档案由 ``build_profile`` 直接构造。
 """
@@ -212,15 +214,97 @@ async def test_empty_text_skips_the_model(monkeypatch: pytest.MonkeyPatch) -> No
     assert warnings == ["文档正文为空，建议元数据按规则推导。"]
 
 
-async def test_long_text_is_truncated_with_warning(monkeypatch: pytest.MonkeyPatch) -> None:
-    """正文超过预算时截断后再送模型，并写一条 warning（否则「为什么后半段没生效」无从解释）。"""
-    monkeypatch.setattr(pipeline.settings, "PARSE_SUGGEST_MAX_CHARS", 5)
+def _long_document(sections: int = 24) -> str:
+    """带页标记、标题、首段与长正文的文档：首、中、尾都有可辨识的标题。"""
+    return "\n\n".join(
+        f"<<<PAGE {index}>>>\n\n## 第{index}节\n\n第{index}节的开篇段落。\n\n第{index}节的补充段落。" + "中段正文很长。" * 12
+        for index in range(1, sections + 1)
+    )
+
+
+def _sent_body(model: _FakeModel) -> str:
+    """从桩模型收到的 human 消息里取「文档正文：」之后的部分（采样结果就在里面）。"""
+    return model.seen[0][1].content.split("文档正文：\n", 1)[1]
+
+
+async def test_long_document_is_sampled_across_the_whole_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """采样覆盖头/中/尾的标题与各节首段，且不再回「仅使用前 N 字符」告警。
+
+    旧的「只取前 6000 字」让 300 页文档的元数据只描述开头，中后段对模型完全不可见。
+    """
+    monkeypatch.setattr(pipeline.settings, "PARSE_SUGGEST_SAMPLE_CHARS", 1200)
     model = _install(monkeypatch, '{"title": "标题"}')
 
     _, _, warnings = await pipeline.suggest_metadata(
-        {}, "0123456789", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
+        {}, _long_document(), "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
     )
 
-    assert "01234" in model.seen[0][1].content
-    assert "56789" not in model.seen[0][1].content
-    assert any("仅使用前 5 字符" in item for item in warnings)
+    body = _sent_body(model)
+    assert "## 第1节" in body
+    assert "## 第12节" in body, "中段标题也要在，否则元数据只描述了开头"
+    assert "## 第24节" in body, "结尾标题也要在"
+    assert "第1节的开篇段落" in body and "第24节的开篇段落" in body
+    assert "<<<PAGE" not in body
+    assert warnings == [], "采样是内部行为，不该占住用户的告警列表"
+
+
+async def test_a_tighter_budget_fills_the_ends_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """预算调小：开头与结尾先满足，中段让位，总长不超预算。"""
+    monkeypatch.setattr(pipeline.settings, "PARSE_SUGGEST_SAMPLE_CHARS", 300)
+    model = _install(monkeypatch, '{"title": "标题"}')
+
+    await pipeline.suggest_metadata(
+        {}, _long_document(), "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
+    )
+
+    body = _sent_body(model)
+    assert len(body) <= 300
+    assert "## 第1节" in body and "## 第24节" in body
+    assert "## 第12节" not in body
+
+
+async def test_sampling_budget_is_configurable_and_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """预算可配：调小后送入文本相应变短；原长与采样长只进日志。"""
+    logged: list[str] = []
+    monkeypatch.setattr(pipeline.logger, "info", lambda msg, *args: logged.append(msg.format(*args)))
+
+    lengths: dict[int, int] = {}
+    for budget in (300, 1500):
+        monkeypatch.setattr(pipeline.settings, "PARSE_SUGGEST_SAMPLE_CHARS", budget)
+        model = _install(monkeypatch, '{"title": "标题"}')
+        await pipeline.suggest_metadata(
+            {}, _long_document(), "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
+        )
+        lengths[budget] = len(_sent_body(model))
+
+    assert lengths[300] < lengths[1500] <= 1500
+    assert any("原长=" in line and "采样后=" in line for line in logged)
+
+
+async def test_short_document_is_only_stripped_not_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没超预算的文档不丢正文，但仍剔页标记（模型输入不该看见内部记号）。"""
+    monkeypatch.setattr(pipeline.settings, "PARSE_SUGGEST_SAMPLE_CHARS", 6000)
+    model = _install(monkeypatch, '{"title": "标题"}')
+
+    await pipeline.suggest_metadata(
+        {}, "<<<PAGE 1>>>\n\n# 手册\n\n这段正文很短。", "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
+    )
+
+    body = _sent_body(model)
+    assert "这段正文很短。" in body
+    assert "<<<PAGE" not in body
+
+
+async def test_fallback_title_and_summary_drop_page_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型失败回落规则时，建议标题与摘要里也不该出现 ``<<<PAGE n>>>``。"""
+    _install(monkeypatch, RuntimeError("模型服务不可用"))
+    text = "<<<PAGE 1>>>\n\n# 账号归还流程\n\n<<<PAGE 2>>>\n\n员工离职前需归还账号。" + "补充说明。" * 30
+
+    suggested, _, warnings = await pipeline.suggest_metadata(
+        {}, text, "guide.md", bone=BONE, profile=_profile(PURPOSE_PARSE_SUGGESTED)
+    )
+
+    assert suggested is not None
+    assert suggested["title"] == "账号归还流程"
+    assert "<<<PAGE" not in suggested["summary"]
+    assert warnings == ["AI 建议元数据生成失败，已按规则推导。"]

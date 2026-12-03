@@ -54,6 +54,7 @@ from .json_output import json_object
 from .page_marks import leading_page, strip_markers
 from .service import KbParseJobService
 from .step import KbParseStepService
+from .text_sample import sample_document
 
 PARSE_JOB_SERVICE = KbParseJobService()
 STEP_SERVICE = KbParseStepService()
@@ -313,14 +314,21 @@ async def suggest_metadata(
     if not body:
         warnings.append("文档正文为空，建议元数据按规则推导。")
     else:
-        if len(body) > settings.PARSE_SUGGEST_MAX_CHARS:
-            body = body[: settings.PARSE_SUGGEST_MAX_CHARS]
-            warnings.append(
-                f"文档正文超过 {settings.PARSE_SUGGEST_MAX_CHARS} 字符，"
-                f"建议元数据仅使用前 {settings.PARSE_SUGGEST_MAX_CHARS} 字符。"
+        # 结构采样而不只取开头：文档已全量解析，元数据不能只看前几千字。
+        # 采样是内部行为，只记日志，不再占用户的告警列表。
+        sampled = sample_document(body, settings.PARSE_SUGGEST_SAMPLE_CHARS)
+        if len(sampled) < len(body):
+            logger.info(
+                "建议元数据按结构采样（file_name={}）：原长={} 采样后={} 预算={}",
+                file_name,
+                len(body),
+                len(sampled),
+                settings.PARSE_SUGGEST_SAMPLE_CHARS,
             )
         try:
-            model_meta = _validated_meta(await _model_metadata(body, file_name=file_name, bone=bone, profile=profile))
+            model_meta = _validated_meta(
+                await _model_metadata(sampled, file_name=file_name, bone=bone, profile=profile)
+            )
         except Exception as exc:  # noqa: BLE001 建议元数据只降级，从不影响任务成功
             logger.warning("建议元数据生成失败，回落规则推导（file_name={}）：{}", file_name, exc)
             warnings.append("AI 建议元数据生成失败，已按规则推导。")
@@ -351,20 +359,22 @@ def build_suggested(
 
     GSI 已经传入 title/summary/tags/doc_type，这些本身就是页面侧的建议口径；
     文档没有填写时，用首个标题行与正文首段兜底，保证 ``suggested`` 不是空壳。
+    推导前**先剥页标记**：``<<<PAGE n>>>`` 独占一行，不剥就会当作「首个非空行」进标题。
     模型侧的建议（见 :func:`suggest_metadata`）只是候选，这里始终是不会失败的那一版。
 
     Args:
         metadata: 调用方传入的元数据（页面已填值，可能是空）。
-        text: 已归一化的文档正文。
+        text: 已归一化的文档正文（可含页标记）。
         file_name: 原始文件名，标题的最后一级兜底。
 
     Returns:
         ``(suggested, doc_type)``：按契约字段收口后的建议与文档类型（未填为空）。
     """
     meta = metadata or {}
+    plain, _ = strip_markers(text or "")
     title = _text_value(meta.get("title"))[:_SUGGESTED_TITLE_CHARS]
     if not title:
-        first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        first_line = next((line.strip() for line in plain.splitlines() if line.strip()), "")
         title = re.sub(r"^#{1,6}\s*", "", first_line).strip()[:_SUGGESTED_TITLE_CHARS]
     if not title:
         title = Path(file_name).stem[:_SUGGESTED_TITLE_CHARS]
@@ -372,7 +382,7 @@ def build_suggested(
     summary = _text_value(meta.get("summary"))[:_SUGGESTED_SUMMARY_CHARS]
     if not summary:
         body = " ".join(
-            line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")
+            line.strip() for line in plain.splitlines() if line.strip() and not line.lstrip().startswith("#")
         )
         summary = body[:_SUGGESTED_SUMMARY_CHARS]
 

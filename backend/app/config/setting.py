@@ -205,8 +205,12 @@ class Settings(BaseSettings):
         default=60.0,
         description="建议元数据调用模型的整体预算（秒）：失败只降级为规则推导，不该拖住整份解析",
     )
-    PARSE_SUGGEST_MAX_CHARS: int = Field(
-        default=6000, description="建议元数据送给模型的文档正文上限（字符数），超出截断（标题与摘要只需开头部分）"
+    PARSE_SUGGEST_SAMPLE_CHARS: int = Field(
+        default=30000,
+        description=(
+            "建议元数据送给模型的正文采样预算（字符数）：按「标题 + 每节首段、头尾优先」结构采样，"
+            "而不是砍掉开头之外的部分；超出预算只记日志，不产出用户告警"
+        ),
     )
     PARSE_STEP_STALL_SECONDS: float = Field(
         default=1800.0,
