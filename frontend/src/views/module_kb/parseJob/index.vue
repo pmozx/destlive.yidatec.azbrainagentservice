@@ -620,7 +620,7 @@
       </template>
     </el-dialog>
 
-    <!-- 预处理 PDF 预览：pdf.js 直读对象存储预签名地址，页图超过渲染上限时也能看原页 -->
+    <!-- 预处理 PDF 预览：pdf.js 原生滚动看原页，也是按需页图拉不到时的兜底 -->
     <el-dialog
       v-model="pdfPreview.visible"
       :title="pdfPreview.title"
@@ -810,7 +810,7 @@ function openStepPreview(row) {
   pdfPreview.visible = true
 }
 
-/** 从解析产物的页图面板跳到预处理 PDF 原页：页图超出渲染上限时仍可查看 */
+/** 从解析产物的页图面板跳到预处理 PDF 原页：整页上下文与按需页图失败时的兜底都看这里 */
 function openNormalizedPreview(page) {
   if (!normalizedPreviewUrl.value) return
   pdfPreview.url = normalizedPreviewUrl.value
