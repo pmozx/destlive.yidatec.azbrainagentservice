@@ -2,11 +2,12 @@
 
 验收断言：
 1. keyword 命中返回 chunk 级 hits，字段与契约 #07 对齐、`score` 落在 0–1；
-2. 多个关键词按 **AND** 命中（每个词都必须出现在正文或标题里）；
-3. 授权按受众团队下推：非成员团队的发布单元即使命中也是 0 条（不是「召回后再过滤」）；
-4. 租户、``searchable``、发布单元状态、当前生效指针都是硬过滤条件；
-5. 无受众团队 / ``user_id`` 非数字 → 空结果 ``no_evidence=true``，不报 500；
-6. 参数非法 → 400 ``INVALID_REQUEST``；``mode=natural_language`` 的语义检索见
+2. 多个关键词按 **AND** 命中（每个词都必须出现在切片正文/小标题或发布单元标题/摘要里）；
+3. 发布单元标题/摘要也是召回来源，但权重低于切片正文；
+4. 授权按受众团队下推：非成员团队的发布单元即使命中也是 0 条（不是「召回后再过滤」）；
+5. 租户、``searchable``、发布单元状态、当前生效指针都是硬过滤条件；
+6. 无受众团队 / ``user_id`` 非数字 → 空结果 ``no_evidence=true``，不报 500；
+7. 参数非法 → 400 ``INVALID_REQUEST``；``mode=natural_language`` 的语义检索见
    ``test_natural_language_search.py``（本文件只管关键词通道）。
 
 数据装置在 ``search_support.py``（直接落到 AI 侧三张表和 GSI 侧三张授权链表上，而不走 #03 写入链路）：
@@ -71,10 +72,20 @@ def test_tokenize_splits_on_punctuation_and_dedupes() -> None:
 
 
 def test_score_rewards_coverage_density_and_heading() -> None:
-    """覆盖率 / 密度 / 标题命中都拉满 → 1.0；完全不命中 → 0；少命中一个词必然掉分。"""
-    assert _score("vpn vpn vpn 申请 申请 申请", "vpn 申请", ("vpn", "申请")) == 1.0
+    """覆盖率 / 密度 / 切片标题拉满 → 0.9；完全不命中 → 0；少命中一个词必然掉分。"""
+    assert _score("vpn vpn vpn 申请 申请 申请", "vpn 申请", ("vpn", "申请")) == 0.9
     assert _score("无关正文", None, ("vpn",)) == 0.0
     assert _score("vpn 申请", None, ("vpn", "申请")) > _score("vpn", None, ("vpn", "申请"))
+
+
+def test_score_weights_document_title_and_summary_below_body() -> None:
+    """发布单元标题 0.07 / 摘要 0.03：能把整篇文档往前推，但低于任何正文命中。"""
+    body_hit = _score("vpn 正文", None, ("vpn",))
+    title_hit = _score("无关正文", None, ("vpn",), title="VPN申请操作手册")
+    summary_hit = _score("无关正文", None, ("vpn",), summary="VPN 开通说明")
+    assert title_hit == 0.07
+    assert summary_hit == 0.03
+    assert body_hit > title_hit > summary_hit > 0.0
 
 
 # ── 接口回归 ─────────────────────────────────────────────────────────
@@ -82,7 +93,11 @@ def test_score_rewards_coverage_density_and_heading() -> None:
 
 @requires_db
 async def test_keyword_search_returns_chunk_hit_with_contract_fields() -> None:
-    """命中：chunk 级 hits，字段与契约一致，`score` 落在 0–1、`snippet` 是本切片的完整正文。"""
+    """命中：chunk 级 hits，字段与契约一致，`score` 落在 0–1、`snippet` 是本切片的完整正文。
+
+    查询词也出现在发布单元标题（``TITLE``）里，所以同文档的两片都会被召回——正文命中的
+    第 1 片分数更高、排在前面，仅靠标题命中的第 2 片排在后面。
+    """
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])
     publication_id, record_id = await _entry(team=group_code, chunks=_vpn_chunks())
@@ -90,10 +105,10 @@ async def test_keyword_search_returns_chunk_hit_with_contract_fields() -> None:
         response = await _search(_search_payload(query="vpn"))
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body["returned_count"] == len(body["hits"]) == 1
+        assert body["returned_count"] == len(body["hits"]) == 2
         assert body["no_evidence"] is False
 
-        hit = body["hits"][0]
+        hit, tail = body["hits"]
         assert hit["publication_id"] == publication_id
         assert hit["record_id"] == record_id
         assert hit["chunk_id"] == f"{record_id}:1"
@@ -102,6 +117,7 @@ async def test_keyword_search_returns_chunk_hit_with_contract_fields() -> None:
         assert (hit["version_id"], hit["revision"], hit["knowledge_no"]) == ("1", 101, KNOWLEDGE_NO)
         assert (hit["title"], hit["page_from"], hit["page_to"]) == (TITLE, 1, 1)
         assert 0.0 < hit["score"] <= 1.0
+        assert hit["score"] > tail["score"] > 0.0
         # 契约 #04 的示例值就是切片全文：不截断、不折叠、不补省略号
         assert hit["snippet"] == "在服务台提交 vpn 申请，由负责人开通账号。"
     finally:
@@ -110,22 +126,55 @@ async def test_keyword_search_returns_chunk_hit_with_contract_fields() -> None:
 
 @requires_db
 async def test_keyword_search_matches_every_keyword() -> None:
-    """多词按 AND：`vpn 审核` 无切片同时命中（0 条），`vpn 申请` 只命中第 1 条。"""
+    """多词按 AND：每个词都要落在切片或文档级字段里，跨字段拼齐也算命中。"""
     await _ready()
     team_id, group_code = await _team(members=[USER_ID])
     publication_id, record_id = await _entry(team=group_code, chunks=_vpn_chunks())
     try:
         both = await _search(_search_payload(query="vpn 申请"))
         assert both.status_code == 200, both.text
-        assert [hit["chunk_id"] for hit in both.json()["hits"]] == [f"{record_id}:1"]
+        # 文档标题含「VPN 申请」，两片都过 AND；正文命中的第 1 片排在前面
+        assert [hit["chunk_id"] for hit in both.json()["hits"]] == [f"{record_id}:1", f"{record_id}:2"]
 
-        missing = await _search(_search_payload(query="vpn 审核"))
+        # 「vpn」来自文档标题、「审核」来自第 2 片正文：跨字段拼齐仍算命中
+        split = await _search(_search_payload(query="vpn 审核"))
+        assert split.status_code == 200, split.text
+        assert [hit["chunk_id"] for hit in split.json()["hits"]] == [f"{record_id}:2"]
+
+        missing = await _search(_search_payload(query="vpn 报销"))
         assert missing.status_code == 200, missing.text
         assert missing.json()["hits"] == []
         assert missing.json()["returned_count"] == 0
         assert missing.json()["no_evidence"] is True
     finally:
         await _cleanup([publication_id], [team_id])
+
+
+@requires_db
+async def test_keyword_search_recalls_by_document_title_and_summary() -> None:
+    """正文完全不含查询词时，发布单元标题/摘要仍能召回（整篇文档相关）。"""
+    await _ready()
+    team_id, group_code = await _team(members=[USER_ID])
+    by_title_id, _ = await _entry(
+        team=group_code,
+        chunks=[{"seq": 1, "content": "远程接入流程见附件。"}],
+        title="VPN申请操作手册",
+    )
+    by_summary_id, _ = await _entry(
+        team=group_code,
+        chunks=[{"seq": 1, "content": "远程接入流程见附件。"}],
+        title="操作手册",
+        summary="VPN 开通与审批说明",
+    )
+    try:
+        response = await _search(_search_payload(query="vpn"))
+        assert response.status_code == 200, response.text
+        hits = response.json()["hits"]
+        assert [hit["publication_id"] for hit in hits] == [by_title_id, by_summary_id]
+        # 标题权重高于摘要：整篇文档仅靠标题命中排在前
+        assert hits[0]["score"] > hits[1]["score"] > 0.0
+    finally:
+        await _cleanup([by_title_id, by_summary_id], [team_id])
 
 
 @requires_db

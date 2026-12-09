@@ -19,6 +19,7 @@
 """
 
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -30,7 +31,7 @@ from app.core.clients import RerankHit
 from app.core.exceptions import CustomException
 from app.modules.kb.retrieval import service as retrieval_service
 from app.modules.kb.retrieval.crud import ChunkCandidate
-from app.modules.kb.retrieval.service import _rerank, _rrf_fuse
+from app.modules.kb.retrieval.service import _cap_per_publication, _rerank, _rrf_fuse
 from app.modules_api.base import errors as contract_errors
 
 from tests.support import requires_db
@@ -145,6 +146,30 @@ def test_rrf_fuse_handles_single_empty_channel() -> None:
     assert _rrf_fuse([], []) == []
 
 
+# ── 纯函数：单文档片数上限 ──────────────────────────────────────────
+
+
+def test_cap_per_publication_keeps_top_chunks_in_fused_order() -> None:
+    """同一发布单元只留融合序靠前的 ``cap`` 片，其余文档不受影响、整体顺序不变。"""
+    ranked = [
+        (1.0, _candidate(1, publication_id="pub-a")),
+        (0.9, _candidate(2, publication_id="pub-a")),
+        (0.8, _candidate(3, publication_id="pub-a")),
+        (0.7, _candidate(4, publication_id="pub-b")),
+        (0.6, _candidate(5, publication_id="pub-a")),
+    ]
+
+    capped = _cap_per_publication(ranked, cap=3)
+
+    assert [(candidate.publication_id, candidate.seq) for _, candidate in capped] == [
+        ("pub-a", 1),
+        ("pub-a", 2),
+        ("pub-a", 3),
+        ("pub-b", 4),
+    ]
+    assert _cap_per_publication(ranked, cap=0) == ranked  # 非正值表示不限制
+
+
 # ── 纯函数：精排窗口（同时是返回条数上限）───────────────────────────
 
 
@@ -237,6 +262,34 @@ async def test_natural_language_recalls_semantically_without_keyword_hit() -> No
         assert hit["snippet"] == "开通专线账号需要先在服务台提交工单。"
     finally:
         await _cleanup([publication_id], [team_id])
+
+
+@requires_db
+async def test_natural_language_caps_chunks_per_publication() -> None:
+    """融合后同一发布单元最多 3 片：一篇文档不能占满整个结果页，其它文档仍能进结果。"""
+    await _ready()
+    team_id, group_code = await _team(members=[USER_ID])
+    heavy_id, heavy_record = await _entry(
+        team=group_code,
+        chunks=[
+            {"seq": seq, "content": f"重文档第 {seq} 片", "embedding": _vector(dim=0)} for seq in range(1, 6)
+        ],
+    )
+    light_id, _ = await _entry(
+        team=group_code,
+        chunks=[{"seq": 1, "content": "轻文档正文", "embedding": _vector(dim=0)}],
+    )
+    try:
+        response = await _search(_search_payload(query="语义检索问题", mode="natural_language", limit=8))
+        assert response.status_code == 200, response.text
+        hits = response.json()["hits"]
+        counts = Counter(hit["publication_id"] for hit in hits)
+        assert counts[heavy_id] == 3
+        assert counts[light_id] == 1
+        kept = {hit["chunk_id"] for hit in hits if hit["publication_id"] == heavy_id}
+        assert kept == {f"{heavy_record}:{seq}" for seq in (1, 2, 3)}  # 融合序靠前的三片
+    finally:
+        await _cleanup([heavy_id, light_id], [team_id])
 
 
 @requires_db

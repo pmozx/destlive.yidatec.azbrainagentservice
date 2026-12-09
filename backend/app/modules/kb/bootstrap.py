@@ -26,6 +26,7 @@ from .models import (
     KbPublicationModel,
     KbRevisionModel,
 )
+from .revision.crud import ensure_revision_schema
 
 # 依赖顺序：发布单元 → 版本记录 → 分片；解析任务 → 解析结果 / 步骤台账；重复分组 → 检测结果；会话 → 消息 → 单轮指标
 TABLES: tuple[Table, ...] = (
@@ -44,5 +45,7 @@ TABLES: tuple[Table, ...] = (
 
 
 async def ensure_tables() -> list[str]:
-    """幂等创建知识平台域 11 张表。"""
-    return await create_missing_tables(TABLES, "kb")
+    """幂等创建知识平台域 11 张表，并补齐存量表的新增列。"""
+    created = await create_missing_tables(TABLES, "kb")
+    await ensure_revision_schema()
+    return created

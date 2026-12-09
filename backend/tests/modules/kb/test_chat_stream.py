@@ -29,7 +29,7 @@ from tests.modules.kb.chat_support import (
     stub_search,
     stub_stream,
 )
-from tests.modules.kb.search_support import USER_ID, cleanup, entry, ready, team
+from tests.modules.kb.search_support import TITLE, USER_ID, cleanup, entry, ready, team
 from tests.support import call, call_sse
 
 
@@ -81,7 +81,7 @@ async def test_chat_stream_headers_disable_buffering(monkeypatch: pytest.MonkeyP
         assert response.headers["Content-Type"].startswith("text/event-stream")
         assert response.headers.get("X-Accel-Buffering") == "no"
         assert "no-transform" in response.headers.get("Cache-Control", "")
-        assert response.headers.get("X-Stream-Version") == "1"
+        assert response.headers.get("X-Stream-Version") == "2"
         sessions.append(_first(frames, "meta")["session_id"])
     finally:
         await drop_sessions(sessions)
@@ -123,28 +123,37 @@ async def test_chat_stream_orders_frames_and_persists_same_answer(monkeypatch: p
         assert events.count("done") == 1
         assert "error" not in events
         assert events.index("citations") < events.index("done")
-        # 检索与生成两段各一次 stage，且 stage 永远夹在 meta 与 delta 之间
-        assert events.count("stage") == 2
+        # 检索 / 检索完成 / 生成三段 stage，且 stage 永远夹在 meta 与 delta 之间
+        stages = [frame["data"] for frame in frames if frame["event"] == "stage"]
+        assert [item["phase"] for item in stages] == ["retrieving", "retrieved", "generating"]
+        assert stages[1]["hit_count"] == 1
 
         meta = _first(frames, "meta")
-        assert meta["v"] == 1
+        assert meta["protocol_version"] == 2
         assert meta["request_id"]
         sessions.append(meta["session_id"])
 
         deltas_out = [frame["data"] for frame in frames if frame["event"] == "delta"]
         assert [item["seq"] for item in deltas_out] == [1, 2]
         assert [item["text"] for item in deltas_out] == deltas
+        # seq 同时作 SSE id：解析器丢掉 id 行后仍能从 data.seq 看到单调序号
+        assert [frame["id"] for frame in frames if frame["event"] == "delta"] == ["1", "2"]
 
         citations = _first(frames, "citations")["citations"]
-        assert [item["citation_id"] for item in citations] == ["c1"]
-        assert citations[0]["quote"] == CONTENT
-        assert citations[0]["chunk_id"] == f"{record_id}:1"
+        # 展示条目：只给编号/标题/摘要/页码/预览地址，文档与切片主键不进帧
+        assert set(citations[0]) == {"index", "title", "summary", "page", "preview_url"}
+        assert [item["index"] for item in citations] == [1]
+        assert citations[0]["title"] == TITLE
+        assert citations[0]["page"] == 1
+        assert citations[0]["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1"
 
         done = _first(frames, "done")
         assert done["answer"] == "".join(deltas)
         assert done["no_evidence"] is False
         assert done["finish_reason"] == FINISH_STOP
         assert done["session_id"] == meta["session_id"]
+        assert done["used_citation_indexes"] == [1]
+        assert done["protocol_version"] == 2
 
         # 落库一致：同一会话两条消息，助手正文与 done.answer 一字不差
         assert await _message_total(meta["session_id"]) == 2
@@ -178,6 +187,7 @@ async def test_chat_stream_no_evidence_emits_single_delta(monkeypatch: pytest.Mo
         assert done["no_evidence"] is True
         assert done["finish_reason"] == FINISH_NO_EVIDENCE
         assert done["answer"] == NO_EVIDENCE_ANSWER
+        assert done["used_citation_indexes"] == []
         assert await _message_total(done["session_id"]) == 2
     finally:
         await drop_sessions(sessions)

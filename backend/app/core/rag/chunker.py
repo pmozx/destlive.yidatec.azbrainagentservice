@@ -26,6 +26,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.config.setting import settings
 from app.core.exceptions import CustomException
+from app.core.logger import logger
 
 # 块类型：只决定装配与兜底策略，不落库（落库的来源类型仍由调用方决定）
 BLOCK_TEXT = "text"
@@ -75,6 +76,87 @@ _MAX_HEADING_CHARS = 500
 _ATOMIC_LIMIT_FACTOR = 3
 # 短片段并回前一片的容忍上限倍数：允许略超分片长度，但不让两片拼成一片半
 _MERGE_LIMIT_FACTOR = 1.5
+# CJK 字符（含日韩表音与全角标点）：BPE 里基本是 1 字 1 token，按字计数
+_CJK_CHAR = re.compile(r"[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
+
+
+def count_tokens(text: str) -> int:
+    """近似 token 数（观测口径，不是计费口径）。
+
+    没有随仓库分发的分词器资源（bge-m3 / DeepSeek 各自一套），而 ``token_count`` 只服务
+    上下文预算观测与换模型前评估，因此用固定估算规则保证**确定性、可测试、离线可用**：
+
+    - CJK 字符（含全角标点）每字 1 token——中文 BPE 的实际倍率在 0.5–1.5 之间，取下界；
+    - 拉丁字母 / 数字连续串每 4 字符 1 token（向上取整）；
+    - 其余可见标点每字符 1 token；空白不计。
+
+    Args:
+        text: 待计数的正文。
+
+    Returns:
+        int: 估算 token 数；空文本为 0。
+    """
+    tokens = 0
+    run = 0
+    for char in text:
+        if char.isspace():
+            if run:
+                tokens += (run + 3) // 4
+                run = 0
+        elif _CJK_CHAR.match(char):
+            if run:
+                tokens += (run + 3) // 4
+                run = 0
+            tokens += 1
+        elif char.isalnum():
+            run += 1
+        else:
+            if run:
+                tokens += (run + 3) // 4
+                run = 0
+            tokens += 1
+    if run:
+        tokens += (run + 3) // 4
+    return tokens
+
+
+@dataclass(frozen=True)
+class ChunkParams:
+    """一次切片实际生效的尺寸参数（全局设定，或资源类型级覆盖）。"""
+
+    size: int
+    overlap: int
+    min_chars: int
+
+
+def chunk_params(resource_type: str | None = None) -> ChunkParams:
+    """解析切片参数：``PARSE_CHUNK_OVERRIDES`` 按资源类型覆盖，缺省沿用全局值。
+
+    覆盖值只影响新切片，不触发存量重切（#02 入参冻结，覆盖只来自配置）。
+    覆盖组合非法（如 ``overlap >= size``）时整组回落全局值并告警——半套覆盖会让
+    切片边界既不是全局口径也不是配置口径，比直接不覆盖更难排查。
+
+    Args:
+        resource_type: 资源类型（``document`` / ``faq`` 等）；空值只用全局参数。
+
+    Returns:
+        ChunkParams: 生效的 ``(size, overlap, min_chars)``。
+    """
+    size, gap, floor = settings.PARSE_CHUNK_SIZE, settings.PARSE_CHUNK_OVERLAP, settings.PARSE_CHUNK_MIN
+    key = (resource_type or "").strip().lower()
+    override = settings.PARSE_CHUNK_OVERRIDES.get(key) if key else None
+    if not override:
+        return ChunkParams(size, gap, floor)
+
+    values = (override.get("size", size), override.get("overlap", gap), override.get("min", floor))
+    if not all(isinstance(value, int) and not isinstance(value, bool) for value in values):
+        logger.warning("切片参数覆盖无效（需整数），回落全局值：resource_type={} override={}", key, override)
+        return ChunkParams(size, gap, floor)
+    size, gap, floor = (int(value) for value in values)
+    if size <= 0 or gap < 0 or gap >= size or floor < 0:
+        logger.warning("切片参数覆盖不合法（需 0<=overlap<size），回落全局值：resource_type={} override={}", key, override)
+        return ChunkParams(settings.PARSE_CHUNK_SIZE, settings.PARSE_CHUNK_OVERLAP, settings.PARSE_CHUNK_MIN)
+    return ChunkParams(size, gap, min(floor, size))
 
 
 def embedding_text(content: str, heading: str | None) -> str:
@@ -95,6 +177,8 @@ class TextChunk:
     index: int
     content: str
     meta: dict[str, Any] = field(default_factory=dict)
+    #: 近似 token 数（口径见 :func:`count_tokens`），写入切片表供预算观测，不参与切分决策
+    token_count: int = 0
 
     @property
     def embed_text(self) -> str:
@@ -418,11 +502,24 @@ def split_text(
     *,
     chunk_size: int | None = None,
     overlap: int | None = None,
+    min_chars: int | None = None,
     meta: dict[str, Any] | None = None,
 ) -> list[TextChunk]:
-    """分片入口：返回按顺序编号的分片列表（空文本返回空列表）。"""
+    """分片入口：返回按顺序编号的分片列表（空文本返回空列表）。
+
+    Args:
+        text: 原文（Markdown / 纯文本）。
+        chunk_size: 分片长度；省略取 ``PARSE_CHUNK_SIZE``。
+        overlap: 相邻分片重叠字符数；省略取 ``PARSE_CHUNK_OVERLAP``，须小于分片长度。
+        min_chars: 短片段并回阈值；省略取 ``PARSE_CHUNK_MIN``，超过分片长度时按分片长度截断。
+        meta: 附加到每个分片的元数据（如来源类型）。
+
+    Returns:
+        list[TextChunk]: 顺序编号的分片；``token_count`` 为写入切片表的估算值。
+    """
     size = settings.PARSE_CHUNK_SIZE if chunk_size is None else chunk_size
     gap = settings.PARSE_CHUNK_OVERLAP if overlap is None else overlap
+    floor = settings.PARSE_CHUNK_MIN if min_chars is None else min_chars
     if size <= 0:
         raise CustomException(msg="分片长度必须大于 0", status_code=status.HTTP_400_BAD_REQUEST)
     if gap < 0 or gap >= size:
@@ -439,12 +536,14 @@ def split_text(
             if piece.strip():
                 pieces.append((piece.strip(), block))
     # 短块阈值不得超过分片长度，否则「小尺寸联调」会把所有切片都判成短块
-    pieces = _merge_short(pieces, chunk_size=size, min_chars=min(settings.PARSE_CHUNK_MIN, size))
+    pieces = _merge_short(pieces, chunk_size=size, min_chars=min(floor, size))
 
     chunks: list[TextChunk] = []
     for content, block in pieces:
         chunk_meta = dict(base_meta)
         if block.heading:
             chunk_meta["section_title"] = block.heading
-        chunks.append(TextChunk(index=len(chunks), content=content, meta=chunk_meta))
+        chunks.append(
+            TextChunk(index=len(chunks), content=content, meta=chunk_meta, token_count=count_tokens(content))
+        )
     return chunks

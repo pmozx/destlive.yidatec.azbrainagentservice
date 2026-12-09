@@ -18,7 +18,7 @@
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import perf_counter
@@ -28,7 +28,7 @@ from fastapi import status as http_status
 
 from app.config.setting import settings
 from app.core.agents import SCENE_KB_ANSWER, ModelProfile, get_agent_runtime
-from app.core.chat.cite import sanitize_citations
+from app.core.chat.cite import cited_indexes, sanitize_citations
 from app.core.chat.judge import judge_sufficiency
 from app.core.chat.streaming import (
     TICK,
@@ -75,6 +75,7 @@ from .schema import (
     ChatTurn,
     HistoryMessage,
     HistoryPage,
+    display_citation,
 )
 
 
@@ -257,7 +258,12 @@ class KbChatService:
                     observation.generate_ms = _elapsed_ms(generate_started)
                     observation.absorb_generation(generation_usage)
                 no_evidence, finish_reason = False, FINISH_STOP
-                citations = tuple(evidence.to_citation() for evidence in evidences)
+                # 只回模型实际引用到的条目：编号映射与正文一致，没被引用的来源仍由
+                # source_snapshots 覆盖（GSI 侧逐项再授权，口径不变）
+                used = cited_indexes(answer, len(evidences))
+                citations = tuple(
+                    evidence.to_stored_citation() for evidence in evidences if evidence.index in used
+                )
                 snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
 
             persist_started = perf_counter()
@@ -300,16 +306,19 @@ class KbChatService:
         language: str = "zh-CN",
         max_tokens: int | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+        done_body: Callable[[ChatTurn, Sequence[int]], Mapping[str, Any]] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """同 ``completion`` 的一轮问答，改为逐帧交给调用方（SSE）。
+        """同 ``completion`` 的一轮问答，改为逐帧交给调用方（SSE，协议 v2）。
 
-        帧序：``meta`` → ``stage(retrieving)`` → [ping]* → ``stage(generating)`` → ``delta``*
-        → ``citations`` → ``done``；失败则以 ``error`` 收尾。三条不变式：
+        帧序：``meta`` → ``stage(retrieving)`` → [ping]* → ``stage(retrieved, hit_count)``
+        → ``stage(generating)`` → ``delta``* → ``citations`` → ``done``（无证据时跳过
+        ``generating``，直接一条 ``delta`` 拒答）；失败则以 ``error`` 收尾。三条不变式：
 
         1. ``meta`` 第一帧，``done``/``error`` 唯一且最后一帧；
         2. **落库在 citations 之后、done 之前**：事务失败则一条不写并发 ``error``，
            不允许「半截答案入库」给下一轮带来没头没尾的上下文；
         3. **客户端断开立即停**（``iter_stream`` 断连探测）：不落库、不发帧，避免继续烧 token。
+           契约 #16 不传 ``is_disconnected``，由契约层把帧流放进后台任务继续跑完。
 
         超时不是「等得久」而是三种：首字超时、两片间的空闲超时、整轮总预算（`KB_LLM_TIMEOUT`）。
         预算以绝对 deadline 传给每个等待点，**不用 ``asyncio.timeout`` 包住 ``yield``**——
@@ -323,6 +332,8 @@ class KbChatService:
             language: 回答语言。
             max_tokens: 本轮输出上限；空则用档案里的值。
             is_disconnected: 客户端断连探测；断连则本轮不落库。
+            done_body: ``done`` 帧正文构造器 ``(turn, used_indexes) -> payload``；留空用
+                管理端页面字段（契约 #16 由契约层传 #14 响应字段，协议字段仍由 ``sse`` 追加）。
 
         Yields:
             dict[str, Any]: SSE 帧（``meta`` / ``stage`` / ``ping`` / ``delta`` / ``citations`` /
@@ -358,10 +369,16 @@ class KbChatService:
                     yield sse.ping_event(elapsed_ms=_elapsed_ms(started))
                 else:
                     evidences = item.value
+            # 候选命中数在二判之前给：retrieved 只承诺「检索到了几条」，不对最终引用背书
+            yield sse.stage_event(
+                phase=sse.PHASE_RETRIEVED, elapsed_ms=_elapsed_ms(started), hit_count=len(evidences)
+            )
 
             if await self._insufficient(question, evidences):
                 # 同非流式：判为资料不足就走拒答分支（帧序不变）
                 evidences = []
+            used: tuple[int, ...] = ()
+            snapshots: tuple[dict[str, Any], ...] = ()
             if self._has_evidence(evidences):
                 yield sse.stage_event(phase=sse.PHASE_GENERATING, elapsed_ms=_elapsed_ms(started))
                 parts: list[str] = []
@@ -387,7 +404,11 @@ class KbChatService:
                 if invalid:
                     logger.warning("模型引用了不存在的证据编号，已摘除：user_id={} invalid={}", self.user_id, invalid)
                 answer = answer.strip() or NO_EVIDENCE_ANSWER
-                citations: tuple[dict[str, Any], ...] = tuple(evidence.to_citation() for evidence in evidences)
+                used = tuple(cited_indexes(answer, len(evidences)))
+                citations: tuple[dict[str, Any], ...] = tuple(
+                    evidence.to_stored_citation() for evidence in evidences if evidence.index in used
+                )
+                snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
                 no_evidence, finish_reason = False, FINISH_STOP
             else:
                 logger.info("问答无证据（流式）：user_id={} session={} 命中={}", self.user_id, session_id, len(evidences))
@@ -397,7 +418,7 @@ class KbChatService:
                 # 拒答也走 delta：前端只需要「渲染正文」，不必为拒答写分支
                 yield sse.delta_event(seq=1, text=answer)
 
-            yield sse.citations_event(citations=citations)
+            yield sse.citations_event(citations=[display_citation(item) for item in citations])
 
             user_message_id, assistant_message_id = await self._persist(
                 session_id=session_id,
@@ -409,15 +430,29 @@ class KbChatService:
                 meter=meter,
             )
             await meter.save(no_evidence=no_evidence, finish_reason=finish_reason)
-            yield sse.done_event(
+            turn = ChatTurn(
                 session_id=session_id,
                 user_message_id=user_message_id,
                 assistant_message_id=assistant_message_id,
                 answer=answer,
+                citations=citations,
+                source_snapshots=snapshots,
                 no_evidence=no_evidence,
                 finish_reason=finish_reason,
-                elapsed_ms=_elapsed_ms(started),
             )
+            if done_body is None:
+                body: dict[str, Any] = {
+                    "session_id": session_id,
+                    "user_message_id": user_message_id,
+                    "assistant_message_id": assistant_message_id,
+                    "answer": answer,
+                    "no_evidence": no_evidence,
+                    "finish_reason": finish_reason,
+                    "elapsed_ms": _elapsed_ms(started),
+                }
+            else:
+                body = dict(done_body(turn, used))
+            yield sse.done_event(payload=body, used_citation_indexes=used)
         except ChatSessionNotFoundError as exc:
             await meter.fail(sse.ERR_SESSION_NOT_FOUND)
             yield sse.error_event(
@@ -655,6 +690,8 @@ class KbChatService:
                     quote=content[:quote_limit],
                     content=content,
                     title=hit.title,
+                    summary=hit.summary,
+                    page=hit.page_from or 1,
                     score=hit.score,
                 )
             )

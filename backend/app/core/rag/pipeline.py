@@ -114,6 +114,18 @@ def build_embedding_rows(
 
     ``page_map`` 由解析器提供：定位器按分片顺序复用同一实例，才能做到游标单调前进
     与「沿用上一块页码」；无版面块时全部为 None。
+
+    Args:
+        chunks: 已切分的分片（与 ``vectors`` 一一对应）。
+        vectors: 每条分片的向量。
+        identifiers: 业务标识列（逐行原样带上）。
+        index_field: 分片序号列名。
+        page_map: 版面块 → 页码映射；无版面块时为空。
+        field_map: 通用字段 → 目标列名的适配表（``None`` 表示丢弃该字段）。
+        extra_fields: 追加的固定列。
+
+    Returns:
+        list[dict]: 可直接写入的分片行。
     """
     if len(chunks) != len(vectors):
         raise CustomException(
@@ -137,7 +149,7 @@ def build_embedding_rows(
         optional = {
             "page_no": locator.locate(chunk.content),
             "section_title": chunk.meta.get("section_title") or None,
-            "token_count": len(chunk.content),
+            "token_count": chunk.token_count,
             "meta": dict(chunk.meta),
         }
         for name, value in optional.items():

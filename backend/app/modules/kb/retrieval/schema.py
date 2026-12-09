@@ -40,6 +40,7 @@ class SearchHit:
     title: str
     snippet: str
     score: float
+    summary: str = ""
     page_from: int | None = None
     page_to: int | None = None
 

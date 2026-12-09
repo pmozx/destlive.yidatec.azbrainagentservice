@@ -23,7 +23,7 @@ from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.rag import validate_embedding
-from app.core.rag.chunker import embedding_text
+from app.core.rag.chunker import count_tokens, embedding_text
 
 from ..chunk.crud import KbChunkCRUD
 from ..revision.crud import KbRevisionCRUD
@@ -434,6 +434,7 @@ class KbEntryService:
                 "page_to": chunk.page_to,
                 "source_type": "text",
                 "content_hash": hashlib.sha256(chunk.content.encode("utf-8")).hexdigest(),
+                "token_count": count_tokens(chunk.content),
                 "embedding": vector,
                 "status": REVISION_ONLINE,
             }

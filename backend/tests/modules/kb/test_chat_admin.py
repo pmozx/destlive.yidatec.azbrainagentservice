@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app.core.database import async_session_factory
 from app.modules.kb.chat import service as chat_service
@@ -53,7 +53,15 @@ def _body(**overrides: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode()
 
 
-def _hit(publication_id: str, record_id: str) -> SearchHit:
+def _hit(
+    publication_id: str,
+    record_id: str,
+    *,
+    seq: int = 1,
+    content: str = CONTENT,
+    title: str = TITLE,
+    summary: str = "",
+) -> SearchHit:
     """一条 chunk 级命中（字段口径与 #07 一致，``snippet`` 是切片完整正文）。"""
     return SearchHit(
         resource_type="document",
@@ -63,10 +71,11 @@ def _hit(publication_id: str, record_id: str) -> SearchHit:
         version_id="1",
         revision=101,
         knowledge_no=KNOWLEDGE_NO,
-        chunk_id=f"{record_id}:1",
-        title=TITLE,
-        snippet=CONTENT,
+        chunk_id=f"{record_id}:{seq}",
+        title=title,
+        snippet=content,
         score=0.9,
+        summary=summary,
         page_from=1,
         page_to=1,
     )
@@ -146,14 +155,26 @@ async def test_chat_ask_answers_with_citations(monkeypatch: pytest.MonkeyPatch) 
 
         assert data["no_evidence"] is False
         assert data["finish_reason"] == FINISH_STOP
-        assert [item["citation_id"] for item in data["citations"]] == ["c1"]
         citation = data["citations"][0]
-        assert citation["publication_id"] == publication_id
-        assert citation["record_id"] == record_id
-        assert citation["chunk_id"] == f"{record_id}:1"
-        # 引用必须能在切片正文里逐字找到（按命中键回查库内原文，不直接用检索结果）
-        assert citation["quote"] == CONTENT
+        # 展示条目只给最小信息，文档/切片主键不外露
+        assert set(citation) == {"index", "title", "summary", "page", "preview_url"}
+        assert citation["index"] == 1
+        assert citation["title"] == TITLE
+        assert citation["page"] == 1
+        assert citation["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1"
         assert data["elapsed_ms"] >= 0
+
+        # 落库仍是契约八元组的超集：#14/#10 按旧键投影，管理端历史直接渲染展示字段
+        async with async_session_factory() as session:
+            stored = (
+                await session.execute(
+                    select(KbChatMessageModel).where(KbChatMessageModel.uuid == data["assistant_message_id"])
+                )
+            ).scalar_one()
+        assert stored.citations[0]["publication_id"] == publication_id
+        assert stored.citations[0]["chunk_id"] == f"{record_id}:1"
+        assert stored.citations[0]["quote"] == CONTENT
+        assert stored.citations[0]["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1"
 
         detail = await call("GET", f"/api/v1/kb/chat-session/detail/{data['session_id']}")
         assert detail.status_code == 200, detail.text
@@ -190,6 +211,68 @@ async def test_chat_ask_returns_no_evidence_without_recall(monkeypatch: pytest.M
         assert data["citations"] == []
     finally:
         await _drop_sessions(sessions)
+
+
+@requires_db
+async def test_chat_ask_citations_follow_used_marks_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """两条证据但正文只标注 [2]：引用只回第 2 条，摘要是检索命中里的发布单元摘要。"""
+    await ready()
+    team_id, group_code = await team(members=[USER_ID])
+    publication_id, record_id = await entry(
+        team=group_code,
+        chunks=[
+            {"seq": 1, "heading": "开通流程", "content": "第一段原文。"},
+            {"seq": 2, "heading": "办理时限", "content": "第二段原文。"},
+        ],
+    )
+    _stub_search(
+        monkeypatch,
+        [
+            _hit(publication_id, record_id, seq=1, content="第一段原文。"),
+            _hit(publication_id, record_id, seq=2, content="第二段原文。", summary="第二段的摘要"),
+        ],
+    )
+    _stub_llm(monkeypatch, "请按 [2] 办理。")
+    sessions: list[str] = []
+    try:
+        response = await call("POST", ASK_PATH, body=_body())
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        sessions.append(data["session_id"])
+
+        assert data["no_evidence"] is False
+        assert [item["index"] for item in data["citations"]] == [2]
+        assert data["citations"][0]["summary"] == "第二段的摘要"
+        assert data["citations"][0]["title"] == TITLE
+    finally:
+        await _drop_sessions(sessions)
+        await cleanup([publication_id], [team_id])
+
+
+@requires_db
+async def test_chat_ask_without_marks_returns_no_citations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型没标注任何编号：引用为空，但仍有证据（no_evidence=false，不是拒答）。"""
+    await ready()
+    team_id, group_code = await team(members=[USER_ID])
+    publication_id, record_id = await entry(
+        team=group_code,
+        chunks=[{"seq": 1, "heading": "开通流程", "content": CONTENT}],
+    )
+    _stub_search(monkeypatch, [_hit(publication_id, record_id)])
+    _stub_llm(monkeypatch, "按流程在服务台提交申请即可。")
+    sessions: list[str] = []
+    try:
+        response = await call("POST", ASK_PATH, body=_body())
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        sessions.append(data["session_id"])
+
+        assert data["citations"] == []
+        assert data["no_evidence"] is False
+        assert data["finish_reason"] == FINISH_STOP
+    finally:
+        await _drop_sessions(sessions)
+        await cleanup([publication_id], [team_id])
 
 
 @requires_db

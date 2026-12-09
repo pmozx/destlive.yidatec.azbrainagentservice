@@ -1,8 +1,10 @@
-"""`/v1` 会话与生成接口（#08–#15）：controller 只做参数接收、调 service、包响应。
+"""`/v1` 会话与生成接口（#08–#16）：controller 只做参数接收、调 service、包响应。
 
 幂等域按契约 C3 分工：
 
 - **请求域**（`idempotent_request`）：#08 / #11 / #14 —— 同 `request_id` 同正文回放首次回执；
+  #16 的幂等预约在 ``service.create_completion_stream`` 内手工完成（流式响应与依赖收尾
+  存在时序竞争，预约必须跟着后台泵走，不能用带 yield 收尾的依赖）；
 - **事件域**（`idempotent_event`）：#12 / #13 —— DELETE 带 JSON 正文，键取正文里的 `request_id`，
   删除类另留幂等墓碑（`expires_at=NULL`），防止「删除后重发同一 ID」把已删内容复活；
 - **读接口**：#09 / #10 / #15 不占幂等键，重复查询本来就该返回同一事实。
@@ -12,10 +14,14 @@
 而不是回一个 `null` 或空串（手册对 `content` / `citations` / `reason` 的要求）。
 """
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, Request, status
-from fastapi.responses import JSONResponse
+from fastapi import Depends, Request, Response, status
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from app.modules.kb.chat.sse import PROTOCOL_VERSION
+from app.utils.sse import SSE_HEADERS, SSE_MEDIA_TYPE, format_sse
 
 from ...base.common import make_contract_router
 from ...base.deps import idempotent_event, idempotent_request, record_receipt, replay_response
@@ -23,6 +29,7 @@ from ...base.idempotency import Reservation
 from .schema import (
     ChatCompletionRequest,
     ChatCompletionResponse,
+    ChatCompletionStreamRequest,
     ChatRequestResultRequest,
     ChatRequestResultResponse,
     ChatSessionClearReceipt,
@@ -40,6 +47,7 @@ from .schema import (
 from .service import (
     clear_messages,
     create_completion,
+    create_completion_stream,
     create_session,
     delete_session,
     query_request_result,
@@ -48,7 +56,7 @@ from .service import (
     rename_session,
 )
 
-ChatRouter = make_contract_router(prefix="/chat", tags=["契约 /v1 会话与生成（#08–#15）"])
+ChatRouter = make_contract_router(prefix="/chat", tags=["契约 /v1 会话与生成（#08–#16）"])
 
 
 # ── 会话：#08 / #09 / #10 / #11 / #12 / #13 ──────────────────────────
@@ -177,6 +185,40 @@ async def create_chat_completion(
     body = await create_completion(payload)
     await record_receipt(request, reservation, status_code=status.HTTP_200_OK, body=body)
     return body
+
+
+@ChatRouter.post(
+    "/completions/stream",
+    summary="#16 发送问题并流式生成回答（SSE）",
+    response_model=None,
+    responses={
+        200: {
+            "description": (
+                "SSE 帧流（协议 v2）：meta → stage(retrieving) → stage(retrieved) → "
+                "stage(generating) → delta* → citations → done（失败以 error 收尾）；"
+                "同 ID 同正文重试回首次回执（JSON + X-Idempotent-Replay）"
+            ),
+            "content": {SSE_MEDIA_TYPE: {"schema": {"type": "string"}}},
+        }
+    },
+)
+async def create_chat_completion_stream(
+    request: Request, payload: ChatCompletionStreamRequest
+) -> Response:
+    """首帧前的校验失败仍是普通 JSON 4xx（与 #14 同款错误体），断言在返回响应之前完成。"""
+    result = await create_completion_stream(request, payload)
+    if isinstance(result, JSONResponse):
+        return result
+
+    async def _frames() -> AsyncIterator[str]:
+        async for frame in result:
+            yield format_sse(frame)
+
+    return StreamingResponse(
+        _frames(),
+        media_type=SSE_MEDIA_TYPE,
+        headers={**SSE_HEADERS, "X-Stream-Version": str(PROTOCOL_VERSION)},
+    )
 
 
 @ChatRouter.post(

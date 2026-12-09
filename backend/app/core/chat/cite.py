@@ -31,4 +31,18 @@ def sanitize_citations(content: str, cite_count: int) -> tuple[str, list[int]]:
     return cleaned, sorted(set(invalid))
 
 
-__all__ = ["sanitize_citations"]
+def cited_indexes(content: str, cite_count: int) -> list[int]:
+    """正文里实际用到的合法引用编号（去重升序）。
+
+    只返回 ``1..cite_count`` 范围内的编号；清洗后的终稿不会再出现越界编号，
+    但这里仍按范围过滤，避免调用方误把年份一类的 ``[2026]`` 当引用。
+
+    Args:
+        content: 已清洗的终稿正文。
+        cite_count: 本轮证据条数，也就是编号上限。
+    """
+    numbers = {int(match.group(1)) for match in _CITE_RE.finditer(content or "")}
+    return sorted(number for number in numbers if 1 <= number <= cite_count)
+
+
+__all__ = ["cited_indexes", "sanitize_citations"]

@@ -1,0 +1,26 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  mvc:
+    async:
+      # 单条流上限 300s，这里留余量；SseEmitter(0L) 本身不超时
+      request-timeout: 360s
+
+ai:
+  contract:
+    # AI 服务地址（契约 /v1 与管理端 /api/v1 同主机）
+    base-url: ${AI_CONTRACT_BASE_URL:http://127.0.0.1:8000}
+    # 契约固定客户端标识
+    client-id: ${AI_CONTRACT_CLIENT_ID:gsi-service}
+    # 环境变量/密钥管理注入；为空时启动后首次调用直接报错（失败关闭）
+    shared-secret: ${AI_CONTRACT_SHARED_SECRET:}
+    tenant-id: ${AI_TENANT_ID:gsi-default}
+    # 样例用固定演示用户；真实接入时替换为当前登录用户的数字主键
+    demo-user-id: ${AI_DEMO_USER_ID:1}
+    # 业务提示词：只写业务约束，输出格式归 AI 侧模板
+    prompt-text: ${AI_PROMPT_TEXT:仅依据参考资料回答；资料未覆盖时明确说明。}
+
+logging:
+  level:
+    com.example.gsiai: INFO

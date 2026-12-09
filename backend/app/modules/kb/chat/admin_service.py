@@ -35,6 +35,7 @@ from .schema import (
     KbChatAskOutSchema,
     KbChatAskSchema,
     KbChatCitationOutSchema,
+    display_citation,
 )
 from .service import ChatTurnDiscardedError, KbChatService
 
@@ -43,7 +44,11 @@ class KbChatAdminService:
     """AI 对话管理端服务（无请求级会话：编排层自己开事务）。"""
 
     async def ask(self, data: KbChatAskSchema) -> KbChatAskOutSchema:
-        """一轮问答：缺会话先建，再交给编排层检索 → 生成 → 落库。"""
+        """一轮问答：缺会话先建，再交给编排层检索 → 生成 → 落库。
+
+        Args:
+            data: 管理端问答入参；``session_id`` 留空时首轮自动建会话。
+        """
         user_pk = self._user_pk(data.user_id)
         session_id = (data.session_id or "").strip() or await self._create_session(user_pk)
         started = perf_counter()
@@ -72,7 +77,7 @@ class KbChatAdminService:
             no_evidence=turn.no_evidence,
             finish_reason=turn.finish_reason,
             elapsed_ms=round((perf_counter() - started) * 1000),
-            citations=[KbChatCitationOutSchema.model_validate(item) for item in turn.citations],
+            citations=[KbChatCitationOutSchema.model_validate(display_citation(item)) for item in turn.citations],
         )
 
     # ── 流式（SSE）──────────────────────────────────────────────────────

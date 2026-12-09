@@ -104,29 +104,39 @@ async def call(method: str, path: str, *, body: bytes = b"", headers: dict[str, 
 
 
 def parse_sse_frames(text: str) -> list[dict[str, Any]]:
-    """SSE 文本 → 帧列表 ``[{"event": str, "data": dict}]``。
+    """SSE 文本 → 帧列表 ``[{"event": str, "data": dict, "id"?: str}]``。
 
     只认本项目规范内的帧形：``event:`` 一行 + 单行 ``data:`` + 空行结尾（规范 S7）；
+    ``id:`` 行（``delta`` 帧的序号）按帧收集，未出现时该帧不带 ``id`` 键；
     注释行（``:`` 开头）忽略；``data`` 不是 JSON 直接抛错——测试里不接受畸形帧。
     """
     frames: list[dict[str, Any]] = []
     event: str | None = None
     data: str | None = None
+    frame_id: str | None = None
     for raw in text.splitlines():
         line = raw.rstrip("\r")
         if not line:
             if event is not None and data is not None:
-                frames.append({"event": event, "data": json.loads(data)})
-            event, data = None, None
+                frame: dict[str, Any] = {"event": event, "data": json.loads(data)}
+                if frame_id is not None:
+                    frame["id"] = frame_id
+                frames.append(frame)
+            event, data, frame_id = None, None, None
             continue
         if line.startswith(":"):
             continue
-        if line.startswith("event:"):
+        if line.startswith("id:"):
+            frame_id = line.removeprefix("id:").strip()
+        elif line.startswith("event:"):
             event = line.removeprefix("event:").strip()
         elif line.startswith("data:"):
             data = line.removeprefix("data:").strip()
     if event is not None and data is not None:
-        frames.append({"event": event, "data": json.loads(data)})
+        frame = {"event": event, "data": json.loads(data)}
+        if frame_id is not None:
+            frame["id"] = frame_id
+        frames.append(frame)
     return frames
 
 

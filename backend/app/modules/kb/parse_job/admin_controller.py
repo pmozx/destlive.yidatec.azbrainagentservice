@@ -9,7 +9,7 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Path, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.core.base_schema import PageResultSchema, PaginationQueryParam
 from app.core.dependencies import db_getter
 from app.core.query import PageRequest
 from app.core.router_class import ApiLogRoute
+from app.utils.http_range import build_file_response
 
 from .admin_service import KbParseJobAdminService
 from .runner import run_parse_job
@@ -98,36 +99,7 @@ async def preview_preprocess_pdf_controller(
     首字节与总长都在内存里，切片即可，不必再做流式改造。
     """
     content = await KbParseJobAdminService(db).load_preprocess_pdf(job_id, attempt)
-    total = len(content)
-    headers = {
-        "Content-Disposition": 'inline; filename="normalized.pdf"',
-        "Cache-Control": "private, max-age=60",
-        "X-Content-Type-Options": "nosniff",
-        "Accept-Ranges": "bytes",
-    }
-    range_header = (request.headers.get("range") or "").strip()
-    if range_header.startswith("bytes=") and total > 0:
-        try:
-            spec = range_header.removeprefix("bytes=").split(",")[0]
-            start_text, _, end_text = spec.partition("-")
-            if start_text:
-                start = int(start_text)
-                end = int(end_text) if end_text else total - 1
-            else:  # 后缀区间 bytes=-N：取最后 N 字节
-                start = max(0, total - int(end_text))
-                end = total - 1
-        except ValueError:
-            start, end = 0, total - 1
-        start = max(0, min(start, total - 1))
-        end = max(start, min(end, total - 1))
-        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
-        return Response(
-            content=content[start : end + 1],
-            status_code=status.HTTP_206_PARTIAL_CONTENT,
-            media_type="application/pdf",
-            headers=headers,
-        )
-    return Response(content=content, media_type="application/pdf", headers=headers)
+    return build_file_response(request, content, media_type="application/pdf", filename="normalized.pdf")
 
 
 @KbParseJobRouter.get(

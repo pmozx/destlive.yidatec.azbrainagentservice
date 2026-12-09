@@ -156,8 +156,13 @@ async def publication(
     tenant_id: str = TENANT,
     current_revision: int = 101,
     status: str = "active",
+    title: str = TITLE,
+    summary: str | None = None,
 ) -> None:
-    """发布单元主表：``current_record_id`` 是检索唯一认可的生效指针。"""
+    """发布单元主表：``current_record_id`` 是检索唯一认可的生效指针。
+
+    ``title`` / ``summary`` 同时是关键词通道的召回来源（权重低于切片正文），用例可按需覆盖。
+    """
     async with async_session_factory() as session, session.begin():
         session.add(
             KbPublicationModel(
@@ -168,7 +173,8 @@ async def publication(
                 current_record_id=current_record_id,
                 current_revision=current_revision,
                 status=status,
-                title=TITLE,
+                title=title,
+                summary=summary,
             )
         )
 
@@ -230,6 +236,8 @@ async def entry(
     searchable: bool = True,
     publication_status: str = "active",
     chunk_status: str = "online",
+    title: str = TITLE,
+    summary: str | None = None,
 ) -> tuple[str, str]:
     """一个「已授权 + 当前生效」的发布单元：返回 ``(publication_id, record_id)``。"""
     publication_id = f"pub-{uuid.uuid4().hex[:12]}"
@@ -241,6 +249,8 @@ async def entry(
         tenant_id=tenant_id,
         current_revision=revision,
         status=publication_status,
+        title=title,
+        summary=summary,
     )
     await snapshot(
         publication_id,

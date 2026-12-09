@@ -90,13 +90,14 @@
             </div>
             <el-collapse v-if="(item.citations || []).length" class="bubble__citations">
               <el-collapse-item :title="`引用 ${item.citations.length} 条`" :name="`cite-${index}`">
-                <div v-for="citation in item.citations" :key="citation.citation_id" class="cite">
+                <div v-for="citation in item.citations" :key="citation.index" class="cite">
                   <p class="cite__head">
-                    [{{ citation.index }}] {{ citation.resource_type }} · {{ citation.publication_id }}
+                    [{{ citation.index }}] {{ citation.title || '未命名资料' }}
+                    <span class="cite__page">· 第 {{ citation.page || 1 }} 页</span>
                   </p>
-                  <p class="cite__quote">{{ citation.quote }}</p>
+                  <p v-if="citationSummary(citation)" class="cite__quote">{{ citationSummary(citation) }}</p>
                   <p class="cite__meta">
-                    chunk {{ citation.chunk_id }} · record {{ citation.record_id }} · v{{ citation.revision }}
+                    <el-button link type="primary" size="small" @click="openCitation(citation)">查看原文</el-button>
                   </p>
                 </div>
               </el-collapse-item>
@@ -205,9 +206,28 @@ const emptyText = computed(() =>
   activeSessionId.value ? '该会话没有可用消息（可能已清空）' : '直接提问即可开始新对话，会话会在首轮提问后创建',
 )
 
-/** 助手消息没有引用即当时的「证据不足」：与后端 no_evidence 同一判定（不另存列） */
+/** 「证据不足」只认后端/回放算出的 no_evidence：没有引用不等于没有证据（模型可能没标注） */
 function isNoEvidence(item) {
-  return item.no_evidence === true || (item.role === 'assistant' && !(item.citations || []).length)
+  return item.no_evidence === true
+}
+
+/** 旧会话回放只有 quote：没有摘要时退回引用原文，避免引用块空白 */
+function citationSummary(citation) {
+  return citation.summary || citation.quote || ''
+}
+
+/** 引用条目只带相对预览路径；补 /api/v1 前缀与当前用户，未授权由后端统一 404 */
+function openCitation(citation) {
+  const base = citation.preview_url
+    || (citation.publication_id ? `/kb/documents/${citation.publication_id}/preview?page=1` : '')
+  if (!base) {
+    ElMessage.warning('该引用没有可用的原文预览')
+    return
+  }
+  const apiPath = /^https?:\/\//.test(base) ? base : `/api/v1${base.startsWith('/') ? '' : '/'}${base}`
+  const url = new URL(apiPath, window.location.origin)
+  url.searchParams.set('user_id', form.user_id.trim())
+  window.open(url.toString(), '_blank', 'noopener')
 }
 
 function scrollToBottom() {
@@ -278,6 +298,8 @@ async function reloadMessages() {
         role: item.role,
         content: item.content,
         citations: item.citations || [],
+        // 引用只含正文实际标注的条目；「证据不足」要连知识依赖一起判，不能只看引用是否为空
+        no_evidence: item.role === 'assistant' && !(item.citations || []).length && !(item.knowledge_deps || []).length,
         status: 'done',
       }))
     if ((data.total || 0) > messages.value.length) {
@@ -681,6 +703,11 @@ onMounted(async () => {
     font-size: 12px;
     font-weight: 600;
     color: var(--app-text-regular);
+  }
+
+  &__page {
+    font-weight: 400;
+    color: var(--app-text-muted);
   }
 
   &__quote {

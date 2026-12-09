@@ -18,10 +18,18 @@ SSE_MEDIA_TYPE = "text/event-stream"
 
 
 def format_sse(event: dict) -> str:
-    """事件字典 → SSE 帧（``event:`` + 单行 ``data:`` + 空行结尾）。
+    """事件字典 → SSE 帧（可选 ``id:`` 行 + ``event:`` + 单行 ``data:`` + 空行结尾）。
 
+    ``id`` 只在帧字典里带了键时输出（当前只有 ``delta`` 帧用 ``seq`` 当 ``id``）。
     ``data`` 只写一行：多行 ``data:`` 虽然 SSE 规范允许（拼接时插 ``\\n``），但会让 JSON
     解析依赖客户端实现细节；中文不转义，线上抓包可读且字节更少。
+
+    Args:
+        event: 帧字典，至少含 ``event`` 与 ``data``；``id`` 可选。
+
+    Returns:
+        str: 可直接写进响应体的一段 SSE 文本。
     """
     payload = json.dumps(event["data"], ensure_ascii=False, separators=(",", ":"))
-    return f"event: {event['event']}\ndata: {payload}\n\n"
+    frame = f"id: {event['id']}\n" if event.get("id") is not None else ""
+    return f"{frame}event: {event['event']}\ndata: {payload}\n\n"

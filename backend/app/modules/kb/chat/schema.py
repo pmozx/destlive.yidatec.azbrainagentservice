@@ -10,20 +10,25 @@
   模型只能拿半截切片硬答。
 - ``citations`` 是 **八元组**，``source_snapshots`` 是 **六元组**：前者多 ``chunk_id`` 与
   ``quote``。两者同时返回是契约要求：``source_snapshots`` 要覆盖「进入上下文的全部来源」，
-  包括模型没显式引用的那些，GSI 据此逐项再授权。
+  包括模型没显式引用的那些，GSI 据此逐项再授权。``citations`` 只保留终稿里实际出现的
+  ``[n]``（编号映射与正文一致）；落库时再追加标题/摘要/页码/预览地址，形成给管理端历史
+  直接渲染的超集，契约侧仍按旧键投影。
 - ``knowledge_deps`` 落库只留 ``publication_id + record_id + revision``：判定失效只需要这三项
   （当前指针是否还等于当时的 ``record_id``、发布单元是否仍生效、是否仍在授权范围内），
   存更多字段只会让失效判定多几个可能不一致的口径。
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
+from app.config.setting import settings
 from app.core.validator import ensure_non_blank
 
 from ..chat_message.schema import MessageRecord
+from ..document_preview.paths import publication_preview_path
 
 # ── 契约枚举 ────────────────────────────────────────────────────────────────
 FINISH_STOP = "stop"
@@ -57,12 +62,42 @@ class ChatEvidence:
     quote: str
     content: str = ""
     title: str = ""
+    summary: str = ""
+    page: int = 1
     score: float = 0.0
 
     @property
     def citation_id(self) -> str:
         """引用别名：本轮内唯一，从 1 连续递增（与 ``index`` 同源，不另起编号体系）。"""
         return f"c{self.index}"
+
+    def to_entry(self) -> dict[str, Any]:
+        """→ 管理端/契约流式的展示条目：只含编号、标题、摘要、页码与预览地址。"""
+        return {
+            "index": self.index,
+            "title": self.title,
+            "summary": self._summary_text(),
+            "page": self.page,
+            "preview_url": publication_preview_path(self.publication_id, self.page),
+        }
+
+    def to_stored_citation(self) -> dict[str, Any]:
+        """→ 落库引用：契约八元组 + 展示字段的超集。
+
+        #10 / #14 仍按旧键投影（``_CITATION_FIELDS``），管理端历史则直接渲染展示字段；
+        两套消费方共用一行，不必为展示再存一份。
+        """
+        return {
+            **self.to_citation(),
+            "title": self.title,
+            "summary": self._summary_text(),
+            "page": self.page,
+            "preview_url": publication_preview_path(self.publication_id, self.page),
+        }
+
+    def _summary_text(self) -> str:
+        """引用列表里的摘要：与引用片段同一长度口径，超长截断而不是折叠换行。"""
+        return (self.summary or "").strip()[: max(1, settings.KB_SNIPPET_CHARS)]
 
     def to_citation(self) -> dict[str, Any]:
         """→ 契约 ``citations[]`` 的八元组（顺序与手册字段表一致）。"""
@@ -165,21 +200,32 @@ class KbChatAskSchema(BaseModel):
         return ensure_non_blank(value)
 
 
-class KbChatCitationOutSchema(BaseModel):
-    """管理端引用投影：与契约引用八元组同构，页面直接照着渲染 ``[index]`` 与原文。"""
+def display_citation(citation: Mapping[str, Any]) -> dict[str, Any]:
+    """落库引用（超集）→ 展示条目：剥离文档/切片主键，旧数据缺字段时按发布单元兜底预览路径。
 
-    model_config = ConfigDict(from_attributes=True)
+    Args:
+        citation: 落库引用的一个元素（契约八元组 + 展示字段的超集）。
+    """
+    page = max(1, int(citation.get("page") or 1))
+    publication_id = str(citation.get("publication_id") or "")
+    return {
+        "index": int(citation.get("index") or 0),
+        "title": str(citation.get("title") or ""),
+        "summary": str(citation.get("summary") or ""),
+        "page": page,
+        "preview_url": str(citation.get("preview_url") or "")
+        or (publication_preview_path(publication_id, page) if publication_id else ""),
+    }
+
+
+class KbChatCitationOutSchema(BaseModel):
+    """管理端引用投影：只给展示所需的最小信息，文档与切片主键不外露。"""
 
     index: int = Field(..., ge=1, description="本轮内编号，与正文里的 [n] 一致")
-    citation_id: str = Field(..., description="引用别名（c1、c2…）")
-    resource_type: str = Field(..., description="资源类型")
-    resource_id: str = Field(..., description="原始资源 ID")
-    publication_id: str = Field(..., description="发布单元 ID")
-    record_id: str = Field(..., description="版本快照记录 ID")
-    version_id: str = Field(..., description="版本 ID")
-    revision: int = Field(..., description="版本号")
-    chunk_id: str = Field(..., description="切片 ID")
-    quote: str = Field(..., description="引用原文（可在切片正文里逐字校验）")
+    title: str = Field(..., description="文档标题")
+    summary: str = Field(..., description="文档摘要（超长截断；为空时前端只显示标题）")
+    page: int = Field(default=1, ge=1, description="命中切片所在页码")
+    preview_url: str = Field(..., description="原文预览路径（相对 API 前缀，需补调用方前缀与 user_id）")
 
 
 class KbChatAskOutSchema(BaseModel):

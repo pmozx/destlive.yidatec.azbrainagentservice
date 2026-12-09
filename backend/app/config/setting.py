@@ -152,12 +152,12 @@ class Settings(BaseSettings):
         description="RRF 融合平滑常数 k：单通道得分 1/(k+rank)，越大越弱化头部差异（Google 论文经验值 60）",
     )
     SEARCH_RERANK_WINDOW: int = Field(
-        default=6,
+        default=10,
         description=(
             "重排序窗口：融合后送入精排的候选上限（超出按融合序截断），同时是该通道的返回条数上限。"
-            "默认 6 由实测推导：CPU 上 bge-reranker 与条数严格线性（1 条 1.6s / 3 条 3.2s / 6 条 6.1s / "
-            "10 条 9.9s / 20 条 18.9s，正文 500 字符），6 条≈6s 加向量化与库检索仍能压在 "
-            "SEARCH_RERANK_TIMEOUT 内；窗口给到 20 会必然耗尽预算再降级，等于白付一次尾段耗时"
+            "CPU 上 bge-reranker 与条数严格线性（1 条 1.6s / 3 条 3.2s / 6 条 6.1s / 10 条 9.9s，"
+            "正文 500 字符）：窗口 10 需要 SEARCH_RERANK_TIMEOUT 同步放宽到 12s，否则会稳定超时降级；"
+            "给到 20 则必然耗尽预算，等于白付一次尾段耗时"
         ),
     )
     SEARCH_RERANK_DOC_CHARS: int = Field(
@@ -165,8 +165,26 @@ class Settings(BaseSettings):
         description="送精排的单条正文字符上限（标题不截断）；实测 800→500 字符可省约 25% 耗时且不影响排序",
     )
     SEARCH_RERANK_TIMEOUT: float = Field(
-        default=8.0,
+        default=12.0,
         description="检索链路的精排尾段预算（秒）：超时即降级为 RRF 融合序，不让调用方白等 RERANK_TIMEOUT",
+    )
+    SEARCH_MAX_PER_PUBLICATION: int = Field(
+        default=3,
+        description="融合精排后同一发布单元最多保留的切片数：提升引用多样性，避免一份文档占满全部证据位",
+    )
+    SEARCH_HNSW_EF_SEARCH: int = Field(
+        default=100,
+        description=(
+            "查询期 hnsw.ef_search（SET LOCAL，不常驻）：授权 + 租户 + 状态过滤很重，"
+            "默认 40 的候选集常被过滤光，100 给迭代扫描留出继续找的余量"
+        ),
+    )
+    SEARCH_HNSW_ITERATIVE_SCAN: str = Field(
+        default="relaxed_order",
+        description=(
+            "查询期 hnsw.iterative_scan（pgvector >=0.8）：off / relaxed_order / strict_order。"
+            "relaxed_order 在重过滤下继续扫描直到凑够结果；旧版本不支持时自动降级并告警"
+        ),
     )
     PARSE_THREAD_POOL_SIZE: int = Field(default=4, description="文档解析线程池并发（CPU/IO 密集，建议不超过逻辑核数）")
     PARSE_CHUNK_SIZE: int = Field(default=800, description="默认分片长度（字符数）")
@@ -174,6 +192,13 @@ class Settings(BaseSettings):
     PARSE_CHUNK_MIN: int = Field(
         default=120,
         description="分片最小长度（字符数）：末片低于该值并回前一片，避免短残片占一条 seq；取值不超过 PARSE_CHUNK_SIZE",
+    )
+    PARSE_CHUNK_OVERRIDES: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description=(
+            "按资源类型覆盖切片参数（JSON 对象，如 {\"faq\": {\"size\": 400, \"overlap\": 0, \"min\": 80}}）；"
+            "缺省键沿用 PARSE_CHUNK_* 全局值。只影响新切片，不触发存量重切"
+        ),
     )
     PARSE_FAQ_MAX_CHARS: int = Field(
         default=20000,

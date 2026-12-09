@@ -19,12 +19,13 @@ from sqlalchemy import delete, select
 
 from app import create_app
 from app.config.setting import settings
-from app.core.clients.embedding import EmbeddingClient
 from app.core.database import async_session_factory
+from app.core.rag.chunker import count_tokens
 from app.core.security_signature import build_signed_headers
 from app.modules_api.base import errors as contract_errors
 from app.modules_api.kb.knowledge.schema import canonical_content_hash
 from app.modules.kb.chunk.model import KbChunkModel
+from app.modules.kb.publication import entry_service as entry_service_module
 from app.modules.kb.publication.model import KbPublicationModel
 from app.modules.kb.revision.model import KbRevisionModel
 from app.modules.system.idempotency.model import SystemIdempotencyModel
@@ -159,17 +160,22 @@ async def _call(method: str, path: str, payload: dict[str, Any] | None = None):
 
 @pytest.fixture(autouse=True)
 def _stub_embedding(monkeypatch: pytest.MonkeyPatch):
-    """确定性向量：第 i 条切片在第 i 维置 1，其余为 0（维度必须等于 VECTOR_DIM）。"""
+    """确定性向量：第 i 条切片在第 i 维置 1，其余为 0（维度必须等于 VECTOR_DIM）。
 
-    async def fake_embed_texts(self: EmbeddingClient, texts, *, batch_size: int | None = None):
-        vectors: list[list[float]] = []
-        for index, _ in enumerate(texts):
-            vector = [0.0] * settings.VECTOR_DIM
-            vector[index % settings.VECTOR_DIM] = 1.0
-            vectors.append(vector)
-        return vectors
+    桩打在**客户端工厂**上：ADR-0009 之后连接只来自配置表的默认行，测试进程没有预热配置
+    快照时工厂直接 503，桩在 ``EmbeddingClient.embed_texts`` 上根本轮不到执行。
+    """
 
-    monkeypatch.setattr(EmbeddingClient, "embed_texts", fake_embed_texts)
+    class _StubEmbedding:
+        async def embed_texts(self, texts, *, batch_size: int | None = None):
+            vectors: list[list[float]] = []
+            for index, _ in enumerate(texts):
+                vector = [0.0] * settings.VECTOR_DIM
+                vector[index % settings.VECTOR_DIM] = 1.0
+                vectors.append(vector)
+            return vectors
+
+    monkeypatch.setattr(entry_service_module, "get_embedding_client", lambda: _StubEmbedding())
 
 
 async def _cleanup(publication_id: str, request_ids: list[str]) -> None:
@@ -230,6 +236,8 @@ async def test_create_entry_persists_chunks_with_vectors() -> None:
         assert [row.seq for row in rows] == [1, 2, 3]
         assert all(row.embedding is not None and len(row.embedding) == settings.VECTOR_DIM for row in rows)
         assert all(row.status == "online" for row in rows)
+        # 新写入带 token_count（观测口径）；口径见 app.core.rag.chunker.count_tokens
+        assert all(row.token_count == count_tokens(row.content) > 0 for row in rows)
 
         publication = await _publication(publication_id)
         assert publication is not None
@@ -575,10 +583,11 @@ async def test_embedding_failure_leaves_no_partial_rows(monkeypatch: pytest.Monk
     record_id = f"record-{uuid.uuid4().hex[:12]}"
     request_id = f"req-{uuid.uuid4().hex[:12]}"
 
-    async def failing_embed_texts(self: EmbeddingClient, texts, *, batch_size: int | None = None):
-        raise RuntimeError("embedding down")
+    class _BrokenEmbedding:
+        async def embed_texts(self, texts, *, batch_size: int | None = None):
+            raise RuntimeError("embedding down")
 
-    monkeypatch.setattr(EmbeddingClient, "embed_texts", failing_embed_texts)
+    monkeypatch.setattr(entry_service_module, "get_embedding_client", lambda: _BrokenEmbedding())
     try:
         response = await _call(
             "POST",

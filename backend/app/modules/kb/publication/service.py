@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.base_schema import PageResultSchema
 from app.core.exceptions import CustomException
 from app.core.query import PageRequest, Query
-from app.core.rag.chunker import split_text
+from app.core.rag.chunker import chunk_params, split_text
 
 from ..chunk.crud import KbChunkCRUD
 from ..parse_job.model import KbParseJobModel
@@ -372,10 +372,13 @@ class KbPublicationService:
         「新增发布单元」建出的是空壳（``current_record_id`` 为空），此时不能用
         ``KbEntryService.create``（它见到同 ID 一律 409），而要按「有没有快照」分流：
         已有生效快照属误用，直接 409 提示改用修订。
+
+        Args:
+            data: 管理端正文写入载荷（首发或空壳补录）。
         """
         return await self._write_entry(
             publication_id=(data.publication_id or f"kb-{uuid4().hex[:12]}").strip(),
-            chunks=self._entry_chunks(data.content),
+            chunks=self._entry_chunks(data.content, data.resource_type),
             data=data,
             metadata=self._entry_metadata(
                 title=data.title,
@@ -474,7 +477,12 @@ class KbPublicationService:
     async def revise_entry(
         self, publication_id: str, data: KbPublicationEntryReviseSchema
     ) -> KbPublicationEntryWriteOutSchema:
-        """03.3 修订：整篇重新切分写入新快照，旧快照保留（基线一致才允许）。"""
+        """03.3 修订：整篇重新切分写入新快照，旧快照保留（基线一致才允许）。
+
+        Args:
+            publication_id: 发布单元 ID。
+            data: 修订载荷（正文与展示字段）。
+        """
         publication = await self._ensure_publication(publication_id)
         if publication.current_record_id is None:
             raise CustomException(
@@ -509,7 +517,7 @@ class KbPublicationService:
             KbEntryService().revise(
                 self._entry_write_data(
                     publication_id=publication_id,
-                    chunks=self._entry_chunks(data.content),
+                    chunks=self._entry_chunks(data.content, publication.resource_type),
                     revision=publication.current_revision + 1,
                     base_record_id=publication.current_record_id,
                     resource_type=publication.resource_type or "document",
@@ -569,12 +577,18 @@ class KbPublicationService:
     # ── 私有 ──────────────────────────────────────────────────────────
 
     @staticmethod
-    def _entry_chunks(content: str) -> tuple[EntryChunkData, ...]:
-        """整篇正文按解析链路同一口径切分（``PARSE_CHUNK_SIZE`` / ``PARSE_CHUNK_OVERLAP``）。
+    def _entry_chunks(content: str, resource_type: str | None = None) -> tuple[EntryChunkData, ...]:
+        """整篇正文按解析链路同一口径切分（``chunk_params`` 按资源类型解析尺寸参数）。
 
         切片身份交给 ``KbEntryService`` 按 ``record_id:seq`` 分配，这里不造 chunk_id。
         """
-        pieces = split_text(content)
+        params = chunk_params(resource_type)
+        pieces = split_text(
+            content,
+            chunk_size=params.size,
+            overlap=params.overlap,
+            min_chars=params.min_chars,
+        )
         if not pieces:
             raise CustomException(msg="正文为空，无法写入", status_code=status.HTTP_400_BAD_REQUEST)
         return tuple(

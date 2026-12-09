@@ -55,3 +55,10 @@ class KbRevisionModel(ModelMixin):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False, comment="切片数")
     searchable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False, comment="是否已可检索")
     status: Mapped[str] = mapped_column(String(20), default="online", server_default=text("'online'"), nullable=False, comment="online/archived")
+    # 解析产物写入时落下的强指针：预览回退链不必只靠 metadata / doc_id 启发式
+    source_job_id: Mapped[str | None] = mapped_column(
+        String(64), default=None, nullable=True, comment="来源解析任务 ID（管理端写入才有）"
+    )
+    source_attempt: Mapped[int | None] = mapped_column(
+        Integer, default=None, nullable=True, comment="来源解析任务的执行轮次（重跑后仍指向当时的产物）"
+    )

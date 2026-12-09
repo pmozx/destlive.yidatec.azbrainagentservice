@@ -34,12 +34,19 @@ from app.core.logger import logger
 from app.core.query import PageRequest, Query
 from app.core.rag.page_render import PdfPageOutOfRangeError, render_pdf_page
 
+from ..document_preview.artifacts import archive_publication_pdf, publication_archive_available
 from ..parse_result.crud import KbParseResultCRUD
 from ..parse_result.preview import page_image_row, preview_available, refresh_pages, store_page_image
-from ..publication.schema import KbPublicationEntryChunkSchema, KbPublicationEntryChunksWriteSchema
+from ..publication.schema import (
+    KbPublicationEntryChunkSchema,
+    KbPublicationEntryChunksWriteSchema,
+    KbPublicationEntryWriteOutSchema,
+)
 from ..publication.service import KbPublicationService
+from ..revision.crud import KbRevisionCRUD
 from .artifacts import artifacts_available, load_normalized, presign_artifacts
 from .crud import KbParseJobCRUD
+from .model import KbParseJobModel
 from .pipeline import (
     PARSE_JOB_SERVICE,
     ParseFileTooLargeError,
@@ -445,6 +452,10 @@ class KbParseJobAdminService:
         缺省的展示字段从任务快照推导（标题取文件名、租户取契约固定值、资源 ID 取 ``doc_id``）。
         防重：产物已有 ``publication_id`` 就拒绍——同一产物写两次会产生两个发布单元，
         而对外口径是「一份解析产物 = 一份知识」；要改内容请到发布单元页修订。
+
+        Args:
+            job_id: 解析任务 ID（产物即该任务的唯一快照）。
+            data: 发布入参；留空的展示字段从任务快照推导。
         """
         job = await self.crud.get_or_404(uuid=job_id, msg="解析任务不存在")
         crud = KbParseResultCRUD(self.db)
@@ -487,6 +498,7 @@ class KbParseJobAdminService:
         # 回执写回产物行：它既是页面上的「已写入」标识，也是防止重复发布的唯一依据
         published_time = datetime.now(UTC)
         await crud.update(result.id, {"publication_id": receipt.publication_id, "published_time": published_time})
+        await self._bind_source(job, receipt)
         logger.info(
             "解析产物已写入知识平台：job_id={} publication_id={} 切片数={}",
             job_id,
@@ -505,6 +517,38 @@ class KbParseJobAdminService:
             status=receipt.status,
             published_time=published_time,
         )
+
+    async def _bind_source(self, job: KbParseJobModel, receipt: KbPublicationEntryWriteOutSchema) -> None:
+        """记录来源解析任务，并把归一化 PDF 归档到发布单元作用域。
+
+        两件事都是预览增强：指针写不进去或对象存储不可用，发布本身仍然成功，
+        预览接口再按回退链去解析产物 / 原件里找。
+        """
+        try:
+            await KbRevisionCRUD(self.db).set_source(
+                publication_id=receipt.publication_id,
+                revision=receipt.revision,
+                job_id=job.uuid,
+                attempt=int(job.attempt),
+            )
+        except Exception as exc:  # noqa: BLE001 指针失败不拖垮发布
+            logger.warning("发布版本来源指针写入失败（job_id={} publication={}）：{}", job.uuid, receipt.publication_id, exc)
+        if not publication_archive_available():
+            return
+        try:
+            data = await self.load_preprocess_pdf(job.uuid, int(job.attempt))
+        except CustomException as exc:
+            logger.info("发布版没有可归档的归一化 PDF（job_id={}）：{}", job.uuid, exc.msg)
+            return
+        try:
+            await asyncio.to_thread(archive_publication_pdf, receipt.publication_id, receipt.revision, data)
+        except Exception as exc:  # noqa: BLE001 归档失败只降级为按需回退
+            logger.warning(
+                "发布预览 PDF 归档失败（publication={} revision={}）：{}",
+                receipt.publication_id,
+                receipt.revision,
+                exc,
+            )
 
     @staticmethod
     def _publishable_chunks(raw: list[Any]) -> list[KbPublicationEntryChunkSchema]:

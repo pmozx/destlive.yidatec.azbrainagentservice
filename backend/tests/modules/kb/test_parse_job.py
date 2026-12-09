@@ -16,6 +16,7 @@ from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_profile
 from app.core.clients.s3 import S3ClientError
 from app.core.rag import TextChunk, embedding_text, split_text
+from app.core.rag.chunker import count_tokens
 from app.core.rag.page_render import (
     PdfPageOutOfRangeError,
     RenderedPage,
@@ -1047,10 +1048,19 @@ def test_build_result_chunks_keeps_the_start_page_for_cross_page_pieces() -> Non
 
 def test_build_result_chunks_defaults_to_page_one_without_markers() -> None:
     """无分页文档（全文无标记）页码恒为 1，且不再有「省略页码」的分支。"""
-    rows = pipeline.build_result_chunks([_piece(0, "纯文本正文。")], enabled=True)
+    chunk = split_text("纯文本正文。", chunk_size=settings.PARSE_CHUNK_SIZE, overlap=0)[0]
+    rows = pipeline.build_result_chunks([chunk], enabled=True)
 
     assert rows == [
-        {"seq": 1, "content": "纯文本正文。", "source_type": "text", "page_from": 1, "page_to": 1}
+        {
+            "seq": 1,
+            "content": "纯文本正文。",
+            "source_type": "text",
+            "page_from": 1,
+            "page_to": 1,
+            # 解析结果透传切片的 token 观测值（#02 契约模型忽略该多余键，不改变出参形状）
+            "token_count": count_tokens("纯文本正文。"),
+        }
     ]
 
 

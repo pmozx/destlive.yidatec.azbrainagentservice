@@ -3,12 +3,37 @@
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_crud import CRUDBase
+from app.core.database import async_engine
+from app.core.logger import logger
 
 from .model import KbRevisionModel
+
+#: 当前进程是否已补列（多进程各自执行一次，DDL 本身幂等）
+_SCHEMA_READY = False
+
+_EXTRA_COLUMNS: tuple[str, ...] = (
+    "ALTER TABLE sbp_ai_kb_revision ADD COLUMN IF NOT EXISTS source_job_id VARCHAR(64)",
+    "ALTER TABLE sbp_ai_kb_revision ADD COLUMN IF NOT EXISTS source_attempt INTEGER",
+)
+
+
+async def ensure_revision_schema() -> None:
+    """幂等补齐版本表的后续新增列（表不存在时交给建表流程，这里只告警）。"""
+    global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
+    try:
+        async with async_engine.begin() as conn:
+            for statement in _EXTRA_COLUMNS:
+                await conn.execute(text(statement))
+    except Exception as exc:  # noqa: BLE001 建表失败/库不可用时由实际读写给出可读错误
+        logger.warning("版本表补列失败（来源指针可能不可用）: {}", exc)
+        return
+    _SCHEMA_READY = True
 
 
 class KbRevisionCRUD(CRUDBase[KbRevisionModel, BaseModel, BaseModel]):
@@ -29,6 +54,50 @@ class KbRevisionCRUD(CRUDBase[KbRevisionModel, BaseModel, BaseModel]):
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def get_by_revision(self, *, publication_id: str, revision: int) -> KbRevisionModel | None:
+        """按版本号读一行（预览回退链取 ``metadata.parse_job_id`` / 来源指针）。
+
+        Args:
+            publication_id: 发布单元 ID。
+            revision: 版本号。
+        """
+        await ensure_revision_schema()
+        result = await self.db.execute(
+            select(KbRevisionModel)
+            .where(
+                KbRevisionModel.publication_id == publication_id,
+                KbRevisionModel.revision == revision,
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def set_source(
+        self,
+        *,
+        publication_id: str,
+        revision: int,
+        job_id: str,
+        attempt: int,
+    ) -> None:
+        """把管理端写入的那一版绑定到解析任务（预览回退用；不影响检索）。
+
+        Args:
+            publication_id: 发布单元 ID。
+            revision: 本版版本号。
+            job_id: 来源解析任务 ID。
+            attempt: 来源任务的执行轮次；小于 1 时按 1 记录。
+        """
+        await ensure_revision_schema()
+        await self.db.execute(
+            update(KbRevisionModel)
+            .where(
+                KbRevisionModel.publication_id == publication_id,
+                KbRevisionModel.revision == revision,
+            )
+            .values(source_job_id=job_id, source_attempt=max(1, int(attempt)))
+        )
 
     async def record_exists(self, *, publication_id: str, record_id: str) -> bool:
         """该快照 ID 是否已在该发布单元使用过（03.3 禁止复用历史 record_id）。"""

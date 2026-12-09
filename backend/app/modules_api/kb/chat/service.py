@@ -1,4 +1,4 @@
-"""契约会话与生成服务（#08–#15）：校验 → 领域服务 → 契约投影。
+"""契约会话与生成服务（#08–#16）：校验 → 领域服务 → 契约投影。
 
 本层只做契约相关的事，业务规则一律落在 ``app.modules.kb.chat*``：
 
@@ -17,16 +17,21 @@
 因此收尾失败只记日志（见 ``SystemRequestLogService.finish``）。
 """
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
+from fastapi import Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.agents import ignore_model_key
 from app.core.database import async_session_factory
 from app.core.logger import logger
+from app.core.request_body import get_json_body
+from app.modules.kb.chat import sse as chat_sse
 from app.modules.kb.chat.schema import REASON_SOURCE_UNAVAILABLE, ChatTurn, HistoryMessage
 from app.modules.kb.chat.service import ChatTurnDiscardedError, KbChatService
 from app.modules.kb.chat_message.schema import MESSAGE_ACTIVE, MESSAGE_ASSISTANT
@@ -49,8 +54,10 @@ from app.modules.system.request_log.service import (
     STATUS_SUCCEEDED,
     SystemRequestLogService,
 )
+from app.utils.common_util import canonical_json_sha256
 from app.utils.cursor import decode_cursor
 
+from ...base.deps import idempotency_payload, replay_response
 from ...base.errors import (
     AUTHORIZATION_UNAVAILABLE,
     DEFAULT_MESSAGES,
@@ -63,6 +70,7 @@ from ...base.errors import (
     UNSUPPORTED_STREAM,
     ContractApiError,
 )
+from ...base.idempotency import SCOPE_REQUEST, complete, release, reserve
 from .schema import (
     COMPLETION_STATUS_COMPLETED,
     STATUS_COMPLETED,
@@ -70,8 +78,10 @@ from .schema import (
     STATUS_PENDING,
     ChatBaseRequest,
     ChatCitation,
+    ChatCompletionCore,
     ChatCompletionRequest,
     ChatCompletionResponse,
+    ChatCompletionStreamRequest,
     ChatHistoryMessage,
     ChatRequestResultRequest,
     ChatRequestResultResponse,
@@ -130,6 +140,26 @@ _LEDGER_TO_CONTRACT_STATUS: dict[str, str] = {
     STATUS_FAILED: CONTRACT_STATUS_FAILED,
     STATUS_CANCELLED: STATUS_CANCELLED,
     STATUS_EXPIRED: STATUS_CANCELLED,
+}
+
+#: #16 断线续跑的回收上限（秒）：客户端断开后没人取回执的在途任务最多再跑这么久
+_STREAM_RECLAIM_SECONDS = 300.0
+
+#: 后台泵的结束哨兵（与帧同队列，靠 ``is`` 判定，不与任何帧字典混淆）
+_STREAM_END = object()
+
+#: 持有后台任务强引用：HTTP 响应生成器被断开后任务仍要跑完，不能被 GC 回收
+_STREAM_TASKS: set[asyncio.Task[None]] = set()
+
+#: 协议错误码（SSE 封闭集合）→ 契约错误码：契约 #16 对外与 #14 的错误体同源
+_STREAM_ERROR_TO_CONTRACT: dict[str, str] = {
+    chat_sse.ERR_INVALID_REQUEST: INVALID_REQUEST,
+    chat_sse.ERR_SESSION_NOT_FOUND: NOT_FOUND,
+    chat_sse.ERR_TURN_DISCARDED: RESULT_EXPIRED,
+    chat_sse.ERR_DEPENDENCY_UNAVAILABLE: AUTHORIZATION_UNAVAILABLE,
+    chat_sse.ERR_MODEL_FAILED: INTERNAL_ERROR,
+    chat_sse.ERR_TIMEOUT: INTERNAL_ERROR,
+    chat_sse.ERR_INTERNAL: INTERNAL_ERROR,
 }
 
 
@@ -298,7 +328,7 @@ async def clear_messages(session_id: str, payload: ChatSessionClearRequest) -> C
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# §二  生成：#14 / #15
+# §二  生成：#14 / #15 / #16
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 
@@ -354,6 +384,157 @@ async def create_completion(payload: ChatCompletionRequest) -> ChatCompletionRes
     body = _completion_body(payload, turn)
     await _LEDGER.finish(request_id=payload.request_id, status=STATUS_SUCCEEDED, result=_completion_ref(body))
     return body
+
+
+async def create_completion_stream(
+    request: Request, payload: ChatCompletionStreamRequest
+) -> AsyncIterator[dict[str, Any]] | JSONResponse:
+    """#16：流式生成（SSE，协议 v2）。首帧前完成全部校验，失败仍是 #14 同款 JSON 4xx。
+
+    与 #14 的差别只在「答案怎么交付」，其余口径完全一致：
+
+    1. **幂等键同域**（请求域 ``request_id``）：同 ID 异正文 409、处理中 409；已完成的
+       同 ID 同正文重试回首次回执（JSON + ``X-Idempotent-Replay``），不重放 SSE 字节；
+    2. **台账同表**：开流前记 ``running``，``done`` 帧后记 ``succeeded`` 并回填 #15 的
+       ``completion`` 回执；``error`` 帧后记 ``failed``（生成期间被清空/删除记 ``cancelled``，
+       与 #14 的 ``RESULT_EXPIRED`` 对应）；
+    3. **断线续跑**：帧流放在后台任务里跑，HTTP 响应只负责把队列里的帧写出去；客户端
+       断开后生成继续到落库，凭 #15 取回执。无人取回执超过 5 分钟则回收在途任务；
+    4. **错误码**：流内 ``error`` 帧把协议的封闭错误码映射为契约错误码（与 #14 错误体同源）。
+
+    Args:
+        request: 当前请求；只读已解析正文，用其原始正文摘要算幂等键。
+        payload: #16 请求体（#14 去 ``stream`` 字段）。
+
+    Returns:
+        AsyncIterator[dict[str, Any]] | JSONResponse: 首次请求返回帧流；幂等回放返回
+        首次回执（JSON）。首帧前的失败直接抛 :class:`ContractApiError`。
+    """
+    # model_key 已废弃：与 #14 同一口径（字段必填，取值不参与选型，ADR-0009）
+    ignore_model_key(payload.model_key, surface="#16 流式对话生成")
+    user_pk = _user_pk(payload)
+
+    digest = canonical_json_sha256(idempotency_payload(await get_json_body(request)))
+    reservation = await reserve(scope=SCOPE_REQUEST, biz_id=payload.request_id, body_hash=digest)
+    if reservation.is_replay:
+        replayed = replay_response(reservation)
+        assert replayed is not None  # is_replay 时结果必然存在
+        return replayed
+
+    try:
+        await _LEDGER.start(request_id=payload.request_id, operation=OPERATION_COMPLETION)
+        service = KbChatService(user_id=user_pk, tenant_id=payload.tenant_id)
+        # 归属在首帧前判掉：不属于自己的会话与不存在同一个出口（404 不泄漏存在性）
+        if not await service.owns_session(payload.session_id):
+            raise ContractApiError(NOT_FOUND, _SESSION_NOT_FOUND)
+    except ContractApiError as exc:
+        await _LEDGER.finish(request_id=payload.request_id, status=STATUS_FAILED, error_code=exc.code)
+        await _release_quietly(biz_id=payload.request_id, body_hash=digest)
+        raise
+    except Exception:
+        await _LEDGER.finish(request_id=payload.request_id, status=STATUS_FAILED, error_code=INTERNAL_ERROR)
+        await _release_quietly(biz_id=payload.request_id, body_hash=digest)
+        raise
+
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    task = asyncio.create_task(
+        _pump_stream(service=service, payload=payload, queue=queue, body_hash=digest)
+    )
+    _STREAM_TASKS.add(task)
+    task.add_done_callback(_STREAM_TASKS.discard)
+    return _drain_frames(queue)
+
+
+async def _pump_stream(
+    *,
+    service: KbChatService,
+    payload: ChatCompletionStreamRequest,
+    queue: asyncio.Queue[Any],
+    body_hash: str,
+) -> None:
+    """后台泵：把域层帧流跑完，顺带收尾台账与幂等预约（与 HTTP 响应解耦）。
+
+    帧先入队列，收尾在 ``finally``：无论客户端是否还在，落库与台账都必须有个确定结论。
+    ``done`` 帧正文即 #14 回执（协议字段除外），幂等回放与 #15 都从这份形状取数。
+
+    Args:
+        service: 本轮问答的领域服务（已绑定身份与租户）。
+        payload: #16 请求体。
+        queue: 帧队列；最后必定写入 :data:`_STREAM_END`。
+        body_hash: 本次请求正文摘要，幂等预约的完成/释放要用。
+    """
+    status = STATUS_FAILED
+    error_code: str | None = INTERNAL_ERROR
+    receipt: ChatCompletionResponse | None = None
+    try:
+        async with asyncio.timeout(_STREAM_RECLAIM_SECONDS):
+            async for frame in service.completion_stream(
+                session_id=payload.session_id,
+                question=payload.question,
+                prompt_text=payload.prompt_text,
+                request_id=payload.request_id,
+                language=payload.options.language,
+                max_tokens=payload.options.max_output_tokens,
+                done_body=lambda turn, used: _stream_done_payload(payload, turn),
+            ):
+                event = frame["event"]
+                if event == chat_sse.EVENT_DONE:
+                    receipt = _stream_receipt(frame["data"])
+                    status, error_code = STATUS_SUCCEEDED, None
+                elif event == chat_sse.EVENT_ERROR:
+                    code = _STREAM_ERROR_TO_CONTRACT.get(str(frame["data"].get("code")), INTERNAL_ERROR)
+                    # 生成期间被清空/删除是「作废」而不是技术失败：台账口径与 #14 一致
+                    if code == RESULT_EXPIRED:
+                        status, error_code = STATUS_CANCELLED, RESULT_EXPIRED
+                    else:
+                        status, error_code = STATUS_FAILED, code
+                    frame = _contract_error_frame(code, session_id=payload.session_id)
+                queue.put_nowait(frame)
+    except TimeoutError:
+        # 5 分钟无人取回执：回收在途任务，台账给出确定结论（不能让 #15 永远 pending）
+        logger.warning("#16 流式问答超时未完成，已回收在途任务：request_id={}", payload.request_id)
+        status, error_code = STATUS_FAILED, INTERNAL_ERROR
+        queue.put_nowait(_contract_error_frame(INTERNAL_ERROR, session_id=payload.session_id))
+    except Exception:
+        logger.exception("#16 流式问答后台任务异常：request_id={}", payload.request_id)
+        status, error_code = STATUS_FAILED, INTERNAL_ERROR
+        queue.put_nowait(_contract_error_frame(INTERNAL_ERROR, session_id=payload.session_id))
+    finally:
+        try:
+            if receipt is not None:
+                body = receipt.model_dump(mode="json")
+                ref = dict(body)
+                # DR-08：台账不存正文；答案由 #15 按 assistant_message_id 回查消息表补回
+                ref.pop("answer", None)
+                await _LEDGER.finish(request_id=payload.request_id, status=STATUS_SUCCEEDED, result=ref)
+                await complete(
+                    scope=SCOPE_REQUEST,
+                    biz_id=payload.request_id,
+                    body_hash=body_hash,
+                    result={"status_code": 200, "body": body},
+                )
+            else:
+                await _LEDGER.finish(request_id=payload.request_id, status=status, error_code=error_code)
+                await _release_quietly(biz_id=payload.request_id, body_hash=body_hash)
+        except Exception:
+            logger.exception("#16 流式问答收尾失败：request_id={}", payload.request_id)
+        queue.put_nowait(_STREAM_END)
+
+
+async def _drain_frames(queue: asyncio.Queue[Any]) -> AsyncIterator[dict[str, Any]]:
+    """从后台泵的队列取帧；本生成器被客户端断开时关闭，后台泵继续跑完。
+
+    Args:
+        queue: :func:`_pump_stream` 写入帧与结束哨兵的队列。
+
+    Yields:
+        dict[str, Any]: 已按协议 v2 构造好的 SSE 帧。
+    """
+    while True:
+        item = await queue.get()
+        if item is _STREAM_END:
+            return
+        yield item
 
 
 async def query_request_result(
@@ -563,7 +744,7 @@ def _history_message(item: HistoryMessage) -> ChatHistoryMessage:
     return ChatHistoryMessage.model_validate(body)
 
 
-def _completion_body(payload: ChatCompletionRequest, turn: ChatTurn) -> ChatCompletionResponse:
+def _completion_body(payload: ChatCompletionCore, turn: ChatTurn) -> ChatCompletionResponse:
     """#14 响应正文（#15 ``completion`` 分支在此基础上按台账补回 ``answer``）。"""
     return ChatCompletionResponse.model_validate(
         {
@@ -580,6 +761,60 @@ def _completion_body(payload: ChatCompletionRequest, turn: ChatTurn) -> ChatComp
             "finish_reason": turn.finish_reason,
         }
     )
+
+
+def _stream_done_payload(payload: ChatCompletionStreamRequest, turn: ChatTurn) -> dict[str, Any]:
+    """#16 ``done`` 帧正文 = #14 响应字段（``used_citation_indexes`` / ``protocol_version``
+    由 ``sse.done_event`` 统一追加，不在这里各写一份）。
+
+    Args:
+        payload: #16 请求体（提供 ``request_id`` 与 ``authorization.scope_id``）。
+        turn: 本轮生成结果。
+    """
+    return _completion_body(payload, turn).model_dump(mode="json")
+
+
+def _stream_receipt(data: Mapping[str, Any]) -> ChatCompletionResponse:
+    """``done`` 帧正文 → #14 响应模型（剥离协议字段，形状与 #14 回执逐字段一致）。
+
+    Args:
+        data: ``done`` 帧的 ``data``（#14 字段 + ``used_citation_indexes`` + ``protocol_version``）。
+    """
+    body = {
+        key: value
+        for key, value in data.items()
+        if key not in {"used_citation_indexes", "protocol_version"}
+    }
+    return ChatCompletionResponse.model_validate(body)
+
+
+def _contract_error_frame(code: str, *, session_id: str | None) -> dict[str, Any]:
+    """按契约错误码构造 ``error`` 帧：码、话术与 retryable 与 #14 错误体同源。
+
+    Args:
+        code: 契约错误码；不在册按 ``INTERNAL_ERROR``。
+        session_id: 能确定会话时回带，便于页面定位。
+    """
+    resolved = code if code in DEFAULT_MESSAGES else INTERNAL_ERROR
+    return chat_sse.error_event(
+        code=resolved,
+        message=DEFAULT_MESSAGES[resolved],
+        retryable=resolved in RETRYABLE_CODES,
+        session_id=session_id,
+    )
+
+
+async def _release_quietly(*, biz_id: str, body_hash: str) -> None:
+    """释放幂等预约；失败只记日志（该 ID 会在 TTL 后自愈，不能反向影响已发出的流）。
+
+    Args:
+        biz_id: 幂等键（即 ``request_id``）。
+        body_hash: 本次请求正文摘要。
+    """
+    try:
+        await release(scope=SCOPE_REQUEST, biz_id=biz_id, body_hash=body_hash)
+    except Exception:
+        logger.error("幂等预约释放失败（该 ID 将在 TTL 后自愈）：request_id={}", biz_id)
 
 
 def _completion_ref(body: ChatCompletionResponse) -> dict[str, Any]:

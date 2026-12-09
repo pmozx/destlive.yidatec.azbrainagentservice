@@ -81,15 +81,41 @@ def _tokenize(query: str) -> tuple[str, ...]:
     return tuple(tokens[:_MAX_KEYWORDS])
 
 
-def _score(content: str, heading: str | None, keywords: tuple[str, ...]) -> float:
-    """关键词相对分 = 覆盖率 0.7 + 密度 0.2 + 标题命中 0.1，钳在 0–1。"""
+def _score(
+    content: str,
+    heading: str | None,
+    keywords: tuple[str, ...],
+    *,
+    title: str = "",
+    summary: str = "",
+) -> float:
+    """关键词相对分 = 覆盖率 0.6 + 密度 0.2 + 切片标题 0.1 + 文档标题 0.07 + 摘要 0.03。
+
+    发布单元标题与摘要描述的是整篇文档，不能证明当前切片就是答案所在，所以权重明显低于
+    切片自身命中；它们只把「标题就命中」的文档整体往前推一点，避免正文措辞不同而被漏召回。
+    """
     content_lower = content.lower()
     heading_lower = (heading or "").lower()
-    coverage = sum(1 for keyword in keywords if keyword.lower() in content_lower) / len(keywords)
+    title_lower = title.lower()
+    summary_lower = summary.lower()
+
+    def hit_ratio(text: str) -> float:
+        return sum(1 for keyword in keywords if keyword.lower() in text) / len(keywords)
+
+    coverage = hit_ratio(content_lower)
     occurrences = sum(min(content_lower.count(keyword.lower()), 3) for keyword in keywords)
     density = min(1.0, occurrences / (3 * len(keywords)))
-    heading_hits = sum(1 for keyword in keywords if keyword.lower() in heading_lower) / len(keywords)
-    return round(min(1.0, 0.7 * coverage + 0.2 * density + 0.1 * heading_hits), 4)
+    return round(
+        min(
+            1.0,
+            0.6 * coverage
+            + 0.2 * density
+            + 0.1 * hit_ratio(heading_lower)
+            + 0.07 * hit_ratio(title_lower)
+            + 0.03 * hit_ratio(summary_lower),
+        ),
+        4,
+    )
 
 
 def _to_hits(
@@ -115,6 +141,7 @@ def _to_hits(
             title=candidate.title,
             snippet=candidate.content,
             score=score,
+            summary=candidate.summary,
             page_from=candidate.page_from,
             page_to=candidate.page_to,
         )
@@ -124,9 +151,45 @@ def _to_hits(
 
 def _keyword_scored(candidates: list[ChunkCandidate], keywords: tuple[str, ...]) -> list[tuple[float, ChunkCandidate]]:
     """关键词打分 → 稳定排序（同分按发布单元 / 切片序号）。"""
-    scored = [(_score(candidate.content, candidate.heading, keywords), candidate) for candidate in candidates]
+    scored = [
+        (
+            _score(
+                candidate.content,
+                candidate.heading,
+                keywords,
+                title=candidate.title,
+                summary=candidate.summary,
+            ),
+            candidate,
+        )
+        for candidate in candidates
+    ]
     scored.sort(key=lambda item: (-item[0], item[1].publication_id, item[1].seq))
     return scored
+
+
+def _cap_per_publication(
+    ranked: list[tuple[float, ChunkCandidate]],
+    *,
+    cap: int,
+) -> list[tuple[float, ChunkCandidate]]:
+    """融合后同一发布单元最多保留 ``cap`` 片（按融合序取前几片，保持原顺序）。
+
+    放在精排之前而不是之后：精排窗口（``SEARCH_RERANK_WINDOW``）同时是返回条数上限，
+    若让一篇文档的十几个切片占满窗口再在精排后截，被截掉的槽位不会由窗口外的候选补上，
+    结果页会明显变短。先限流再进窗口，10 个窗口位就落在更多文档上，证据更多样。
+    """
+    if cap <= 0:
+        return ranked
+    kept: list[tuple[float, ChunkCandidate]] = []
+    seen: dict[str, int] = {}
+    for item in ranked:
+        publication_id = item[1].publication_id
+        if seen.get(publication_id, 0) >= cap:
+            continue
+        seen[publication_id] = seen.get(publication_id, 0) + 1
+        kept.append(item)
+    return kept
 
 
 def _rrf_fuse(*channels: Sequence[ChunkCandidate]) -> list[tuple[float, ChunkCandidate]]:
@@ -346,7 +409,10 @@ class KbRetrievalService:
             _record(timing, "keyword_ms", started)
 
         started = perf_counter()
-        fused = _rrf_fuse(vector_candidates, keyword_candidates)
+        fused = _cap_per_publication(
+            _rrf_fuse(vector_candidates, keyword_candidates),
+            cap=settings.SEARCH_MAX_PER_PUBLICATION,
+        )
         _record(timing, "fuse_ms", started)
         hits = _to_hits(await _rerank(data.query, fused, limit=data.limit, timing=timing), limit=data.limit)
         logger.info(

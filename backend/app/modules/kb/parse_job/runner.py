@@ -34,7 +34,7 @@ from app.core.clients.s3 import get_s3_client
 from app.core.document import PreprocessedDocument
 from app.core.exceptions import CustomException
 from app.core.logger import logger
-from app.core.rag import ChunkedDocument, split_text
+from app.core.rag import ChunkedDocument, chunk_params, split_text
 from app.core.rag.page_render import extract_page_map
 from app.core.rag.parsers import ParsedDocument
 
@@ -574,13 +574,20 @@ async def _step_chunk(state: ParseState) -> None:
     页码读不出来。重切一次是毫秒级成本，换来「首次解析与只重切片走同一条路径」。
     """
     request = state.request
+    params = chunk_params(request.resource_type)
     async with _track_step(request, STEP_CHUNK) as tracker:
         if not state.text:
             raise CustomException(
                 msg="续跑缺少解析快照，请从「解析」步骤重跑。",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
-        pieces = await asyncio.to_thread(split_text, state.text)
+        pieces = await asyncio.to_thread(
+            split_text,
+            state.text,
+            chunk_size=params.size,
+            overlap=params.overlap,
+            min_chars=params.min_chars,
+        )
         chunks = pipeline.build_result_chunks(pieces, enabled=request.chunk_enabled)
         if request.chunk_enabled and not chunks:
             raise CustomException(

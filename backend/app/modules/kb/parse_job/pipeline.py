@@ -183,6 +183,8 @@ def build_result_chunks(
             "source_type": "text",
             "page_from": page_from,
             "page_to": page_from,
+            # 观测字段：契约 #02 的切片模型 extra=ignore，不会漏进契约响应
+            "token_count": chunk.token_count,
         }
         heading = str(chunk.meta.get("section_title") or "").strip()
         if heading:

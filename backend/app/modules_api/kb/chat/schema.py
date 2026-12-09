@@ -139,7 +139,7 @@ class ChatSessionClearRequest(ChatBaseRequest):
 
 
 class ChatCompletionOptions(BaseModel):
-    """#14 输出设置。"""
+    """#14 / #16 输出设置。"""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -152,14 +152,13 @@ class ChatCompletionOptions(BaseModel):
         return ensure_non_blank(value)
 
 
-class ChatCompletionRequest(ChatBaseRequest):
-    """#14 发送问题并生成回答（本期非流式）。"""
+class ChatCompletionCore(ChatBaseRequest):
+    """#14 / #16 公共正文：流式与非流式只差 ``stream`` 字段（#16 没有它）。"""
 
     session_id: str = Field(description="AI 分配的会话 ID；必须先 #08 创建，不能传空串")
     question: str = Field(description="本轮用户问题，非空")
     prompt_text: str = Field(description="GSI 服务端配置的提示词正文，不是 prompt_id")
     model_key: str = Field(description="已废弃：保留字段与必填校验，取值不参与选型（模型由 AI 侧配置表维护）")
-    stream: bool = Field(description="本期必须 false；true 回 UNSUPPORTED_STREAM")
     authorization: ChatAuthorization
     options: ChatCompletionOptions
 
@@ -167,6 +166,16 @@ class ChatCompletionRequest(ChatBaseRequest):
     @classmethod
     def _required_text(cls, value: str) -> str:
         return ensure_non_blank(value)
+
+
+class ChatCompletionRequest(ChatCompletionCore):
+    """#14 发送问题并生成回答（本期非流式）。"""
+
+    stream: bool = Field(description="本期必须 false；true 回 UNSUPPORTED_STREAM")
+
+
+class ChatCompletionStreamRequest(ChatCompletionCore):
+    """#16 流式生成（SSE）：正文与 #14 同口径，只是没有 ``stream`` 字段。"""
 
 
 class ChatRequestResultRequest(ChatBaseRequest):

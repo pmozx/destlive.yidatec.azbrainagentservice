@@ -10,7 +10,7 @@
 from typing import Any, Sequence
 
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_crud import CRUDBase, RelationSpec
@@ -63,6 +63,21 @@ class KbParseResultCRUD(CRUDBase[KbParseResultModel, BaseModel, BaseModel]):
         """读取前确保补列已完成（管理端与契约链路都走这里）。"""
         await ensure_parse_result_schema()
         return await super().get(query=query, with_relations=with_relations, **kwargs)
+
+    async def get_by_publication(self, publication_id: str) -> KbParseResultModel | None:
+        """按发布单元反查最近一份解析产物（预览回退链的强指针）。
+
+        Args:
+            publication_id: 发布单元 ID；同一单元理论上只有一份产物。
+        """
+        await ensure_parse_result_schema()
+        result = await self.db.execute(
+            select(KbParseResultModel)
+            .where(KbParseResultModel.publication_id == publication_id)
+            .order_by(KbParseResultModel.id.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
 
     async def create(self, data: BaseModel | dict[str, Any]) -> KbParseResultModel:
         """写入前确保补列已完成。"""

@@ -33,6 +33,9 @@ class KbChunkModel(ModelMixin):
             "embedding",
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
+            # 检索过滤很重（租户 + 授权集 + 状态）：m 与 ef_construction 升一档，召回优先；
+            # 存量库的新参数由 backend/sql/patch_kb_chunk_hnsw_params.sql 离线重建
+            postgresql_with={"m": 24, "ef_construction": 200},
         ),
         {"comment": "知识切片（含 pgvector 向量，检索主战场）"},
     )
@@ -49,6 +52,11 @@ class KbChunkModel(ModelMixin):
     seq: Mapped[int] = mapped_column(Integer, nullable=False, comment="切片序号")
     heading: Mapped[str | None] = mapped_column(String(500), default=None, nullable=True, comment="所属标题路径")
     content: Mapped[str] = mapped_column(Text, nullable=False, comment="切片正文（引用原文来源）")
+    #: 近似 token 数（观测口径，见 ``app.core.rag.chunker.count_tokens``）：新写入才计算，
+    #: 存量行为 NULL；不参与检索过滤，只用于上下文预算观测与换模型评估
+    token_count: Mapped[int | None] = mapped_column(
+        Integer, default=None, nullable=True, comment="切片近似 token 数（观测用；存量 NULL）"
+    )
     page_from: Mapped[int | None] = mapped_column(Integer, default=None, nullable=True, comment="起始页")
     page_to: Mapped[int | None] = mapped_column(Integer, default=None, nullable=True, comment="结束页")
     source_type: Mapped[str | None] = mapped_column(String(20), default=None, nullable=True, comment="切片来源类型")

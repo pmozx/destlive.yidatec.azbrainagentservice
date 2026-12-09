@@ -9,7 +9,7 @@
 - 页码定位仍在 ``app.utils``（``page_locator``）：它不承担切片策略，只把版面块换成页码。
 """
 
-from .chunker import TextChunk, embedding_text, split_text
+from .chunker import ChunkParams, TextChunk, chunk_params, count_tokens, embedding_text, split_text
 from .pipeline import (
     ChunkedDocument,
     PipelineResult,
@@ -37,6 +37,7 @@ from .parsers import (
 
 __all__ = [
     "ChunkedDocument",
+    "ChunkParams",
     "DocumentParser",
     "HtmlTextParser",
     "ParsedDocument",
@@ -49,6 +50,8 @@ __all__ = [
     "STAGE_WRITE",
     "TextChunk",
     "build_embedding_rows",
+    "chunk_params",
+    "count_tokens",
     "embed_chunks",
     "embedding_text",
     "parse_and_chunk",

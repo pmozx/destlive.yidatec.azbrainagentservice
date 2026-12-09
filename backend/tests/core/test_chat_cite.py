@@ -9,7 +9,7 @@
 2. 没标注任何编号时正文原样返回，不凭空生成引用。
 """
 
-from app.core.chat.cite import sanitize_citations
+from app.core.chat.cite import cited_indexes, sanitize_citations
 
 
 def test_sanitize_citations_drops_out_of_range_marks() -> None:
@@ -35,3 +35,13 @@ def test_sanitize_citations_dedupes_invalid_numbers() -> None:
 
     assert invalid == [5]
     assert "[5]" not in cleaned
+
+
+def test_cited_indexes_returns_only_actual_marks() -> None:
+    """引用条目只留正文实际用到的编号：重复去重、越界与年份不认。"""
+    assert cited_indexes("依据 [2] 与 [1]，再提一次 [2]。", cite_count=3) == [1, 2]
+
+
+def test_cited_indexes_empty_when_no_marks() -> None:
+    """没标注任何编号 → 空列表：调用方据此不返回引用条目。"""
+    assert cited_indexes("直接回答，没有标注来源。[2026] 也不算引用。", cite_count=3) == []
