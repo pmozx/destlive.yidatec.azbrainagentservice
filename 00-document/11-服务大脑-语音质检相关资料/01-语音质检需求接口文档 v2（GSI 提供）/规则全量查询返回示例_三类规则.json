@@ -1,0 +1,166 @@
+{
+  "code": 200,
+  "msg": "操作成功",
+  "data": {
+    "schema_version": "4.0",
+    "scoring_model": "category_rule",
+    "score_owner": "ai",
+    "time_basis": "ticket_close_time",
+    "source": "category_releases",
+    "generated_at": "2026-11-25T15:00:00",
+    "thresholds": {
+      "improve": 60,
+      "pass": 70
+    },
+    "teams": [
+      {
+        "bus_team_id": 5,
+        "team_name": "示例团队",
+        "status": "1",
+        "categories": [
+          {
+            "category_id": "cat-demo",
+            "name": "服务规范",
+            "releases": [
+              {
+                "category_id": "cat-demo",
+                "name": "服务规范",
+                "weight": 100,
+                "pass_score": 70,
+                "max_score": 100,
+                "release_id": "101",
+                "version_no": 1,
+                "rules": [
+                  {
+                    "rule_id": "rule-fixed-demo",
+                    "version_no": "V1.0",
+                    "name": "固定规则示例",
+                    "kind": "fixed",
+                    "category_id": "cat-demo",
+                    "scenarios": [
+                      "Incident"
+                    ],
+                    "max_score": 30,
+                    "config": {
+                      "kind": "fixed",
+                      "team_id": 5,
+                      "category": "cat-demo",
+                      "name": "固定规则示例",
+                      "scenarios": [
+                        "Incident"
+                      ],
+                      "thresholds": {
+                        "improve": 60,
+                        "pass": 70
+                      },
+                      "groups": [
+                        {
+                          "logic": "AND",
+                          "rows": [
+                            {
+                              "standard_id": 1001,
+                              "category": "cat-demo",
+                              "channel": "Phone",
+                              "target": "工单",
+                              "field": "contact_type",
+                              "judge": "eq",
+                              "value": "Phone",
+                              "logic": "AND"
+                            },
+                            {
+                              "standard_id": 1002,
+                              "category": "cat-demo",
+                              "channel": "Phone",
+                              "target": "工单",
+                              "field": "short_description",
+                              "judge": "contains",
+                              "value": "VPN",
+                              "logic": "AND"
+                            },
+                            {
+                              "standard_id": 1003,
+                              "category": "cat-demo",
+                              "channel": "Phone",
+                              "target": "工单",
+                              "field": "short_description",
+                              "judge": "not_contains",
+                              "value": "测试",
+                              "logic": "AND"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "rule_id": "rule-custom-demo",
+                    "version_no": "V1.0",
+                    "name": "自主规则示例",
+                    "kind": "custom",
+                    "category_id": "cat-demo",
+                    "scenarios": [
+                      "Incident"
+                    ],
+                    "max_score": 30,
+                    "config": {
+                      "kind": "custom",
+                      "team_id": 5,
+                      "category": "cat-demo",
+                      "name": "自主规则示例",
+                      "scenarios": [
+                        "Incident"
+                      ],
+                      "thresholds": {
+                        "improve": 60,
+                        "pass": 70
+                      },
+                      "path": {
+                        "channel": "Phone",
+                        "target": "工单",
+                        "field": [
+                          "short_description",
+                          "description"
+                        ]
+                      },
+                      "content": "检查标题是否包含问题对象、描述是否包含故障现象。两项各占标准分50分，满足一项得50分；说明未完成项及对应字段证据。"
+                    }
+                  },
+                  {
+                    "rule_id": "rule-ai-demo",
+                    "version_no": "V1.0",
+                    "name": "AI自定义规则示例",
+                    "kind": "ai",
+                    "category_id": "cat-demo",
+                    "scenarios": [
+                      "Incident"
+                    ],
+                    "max_score": 40,
+                    "config": {
+                      "kind": "ai",
+                      "team_id": 5,
+                      "category": "cat-demo",
+                      "name": "AI自定义规则示例",
+                      "scenarios": [
+                        "Incident"
+                      ],
+                      "thresholds": {
+                        "improve": 60,
+                        "pass": 70
+                      },
+                      "dataScope": [
+                        "工单全部字段",
+                        "通话转录"
+                      ],
+                      "prompt": "检查座席是否核实问题已解决、是否获得用户确认。两项各占标准分50分，按完成部分给分；提供对应工单字段或录音转写证据。无法取得资料时明确说明，不得虚构。"
+                    }
+                  }
+                ],
+                "effective_at": "2026-11-20T09:00:00"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,179 @@
+{
+  "interaction_id": "IMS-DEMO-001",
+  "config": {
+    "kind": "custom",
+    "team_id": 5,
+    "category": "cat-demo",
+    "name": "问题处理记录完整性",
+    "scenarios": [
+      "Incident",
+      "Request"
+    ],
+    "thresholds": {
+      "improve": 60,
+      "pass": 70
+    },
+    "path": {
+      "channel": "Phone",
+      "target": "工单",
+      "field": [
+        "short_description",
+        "work_notes",
+        "solution"
+      ]
+    },
+    "content": "检查主题是否说明故障现象、工作备注是否记录处理步骤、解决方案是否记录处理结果。按完成情况返回0至100标准分并提供原文证据。"
+  },
+  "input": {
+    "interaction_id": "IMS-DEMO-001",
+    "interaction": {
+      "id": 1001,
+      "ticket_id": "IMS-DEMO-001",
+      "creator_id": "creator-demo",
+      "state": "Closed",
+      "contact_type": "Phone",
+      "create_time": "2026-11-23T09:00:00",
+      "creator_name": "示例创建人",
+      "short_description": "VPN连接异常",
+      "requestor_id": "requestor-demo",
+      "location": "上海",
+      "solution": "重建VPN连接后恢复",
+      "owned_by": "support-demo",
+      "assigned_id": "agent-demo",
+      "work_notes": "核实用户网络状态，重置VPN连接并确认恢复。#ID:call-demo",
+      "call_id": "call-demo",
+      "bus_team_id": 5
+    },
+    "tickets": [
+      {
+        "id": 2001,
+        "ticket_id": "INC-DEMO-001",
+        "short_description": "VPN连接异常",
+        "category_1": "网络",
+        "category_2": "远程访问",
+        "category_3": "VPN",
+        "category_4": "连接失败",
+        "location": "上海",
+        "priority": "P2",
+        "contact_type": "Phone",
+        "state": "Closed Complete",
+        "assignment_group": "Service Desk",
+        "reopen_count": 0,
+        "reassign_count": 1,
+        "first_contact_resolution": true,
+        "parent_incident": null,
+        "ticket_type": "Incident",
+        "is_overdue": false,
+        "overdue_by": null,
+        "requestor_id": "requestor-demo",
+        "requestor_name": "示例申请人",
+        "assigned_to": "示例座席",
+        "resolved_duration": 1500,
+        "resolved_by": "agent-demo",
+        "resolved_time": "2026-11-23T09:25:00",
+        "owned_by": "support-demo",
+        "creator_id": "creator-demo",
+        "creator_name": "示例创建人",
+        "create_time": "2026-11-23T09:00:00",
+        "overdue_time": null,
+        "closed_by": "agent-demo",
+        "close_time": "2026-11-23T09:30:00",
+        "updated_time": "2026-11-23T09:30:00",
+        "updated_by": "agent-demo",
+        "assigned_id": "agent-demo",
+        "bus_team_id": 5,
+        "details": [
+          {
+            "tickets_detail_id": 3001,
+            "tickets_id": 2001,
+            "solution_kb_id": "KB-0000046",
+            "work_notes": "确认网络正常，清除旧会话并重建VPN连接。",
+            "description": "用户连接VPN时提示连接超时，无法访问内网。#ID:call-demo",
+            "solution": "重置VPN会话并重新登录，用户确认内网可正常访问。",
+            "conversation": "用户确认问题已解决",
+            "ext_prop": "{\"source\":\"demo\",\"client_version\":\"1.0\"}",
+            "call_id": "call-demo"
+          }
+        ]
+      },
+      {
+        "id": 2002,
+        "ticket_id": "REQ-DEMO-001",
+        "short_description": "VPN访问权限确认",
+        "category_1": "网络",
+        "category_2": "远程访问",
+        "category_3": "VPN",
+        "category_4": "连接失败",
+        "location": "上海",
+        "priority": "P2",
+        "contact_type": "Phone",
+        "state": "Closed Complete",
+        "assignment_group": "Service Desk",
+        "reopen_count": 0,
+        "reassign_count": 1,
+        "first_contact_resolution": true,
+        "parent_incident": null,
+        "ticket_type": "Request",
+        "is_overdue": false,
+        "overdue_by": null,
+        "requestor_id": "requestor-demo",
+        "requestor_name": "示例申请人",
+        "assigned_to": "示例座席",
+        "resolved_duration": 1200,
+        "resolved_by": "agent-demo",
+        "resolved_time": "2026-11-23T09:25:00",
+        "owned_by": "support-demo",
+        "creator_id": "creator-demo",
+        "creator_name": "示例创建人",
+        "create_time": "2026-11-23T09:00:00",
+        "overdue_time": null,
+        "closed_by": "agent-demo",
+        "close_time": "2026-11-23T09:30:00",
+        "updated_time": "2026-11-23T09:30:00",
+        "updated_by": "agent-demo",
+        "assigned_id": "agent-demo",
+        "bus_team_id": 5,
+        "details": [
+          {
+            "tickets_detail_id": 3002,
+            "tickets_id": 2002,
+            "solution_kb_id": "KB-0000046",
+            "work_notes": "核对账号及访问范围，确认权限有效。",
+            "description": "确认用户VPN访问权限及适用范围。",
+            "solution": "权限已核实，用户确认可访问。",
+            "conversation": "用户确认问题已解决",
+            "ext_prop": "{\"source\":\"demo\",\"client_version\":\"1.0\"}",
+            "call_id": "call-demo"
+          }
+        ]
+      }
+    ],
+    "recordings": [
+      {
+        "id": 4001,
+        "call_id": "call-demo",
+        "ticket_id": "INC-DEMO-001",
+        "interaction_id": "IMS-DEMO-001",
+        "udesk_url": "https://recording.example.com/call-demo.mp3",
+        "oss_key": "qc/recordings/call-demo.mp3",
+        "oss_url": "https://storage.example.com/recording.mp3",
+        "storage_type": "obs",
+        "status": "ready",
+        "duration_sec": 60,
+        "size_bytes": 960000,
+        "agent_name": "示例座席",
+        "customer_number": "00000000000",
+        "call_begin_at": "2026-11-23 09:10:00",
+        "call_end_at": "2026-11-23 09:11:00",
+        "detail_json": "{\"call_id\":\"call-demo\",\"direction\":\"inbound\"}",
+        "error_message": null,
+        "retry_count": 0,
+        "next_retry_at": null,
+        "downloaded_at": "2026-11-23T09:12:00",
+        "created_at": "2026-11-23T09:11:30",
+        "updated_at": "2026-11-23T09:12:00",
+        "url": "https://storage.example.com/recording.mp3"
+      }
+    ]
+  }
+}

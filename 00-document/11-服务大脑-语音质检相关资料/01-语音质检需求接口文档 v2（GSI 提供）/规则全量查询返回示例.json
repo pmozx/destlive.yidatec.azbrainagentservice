@@ -1,0 +1,111 @@
+{
+  "code": 200,
+  "msg": "操作成功",
+  "data": {
+    "schema_version": "4.0",
+    "scoring_model": "category_rule",
+    "score_owner": "ai",
+    "time_basis": "ticket_close_time",
+    "source": "category_releases",
+    "generated_at": "2026-11-25T15:00:00",
+    "thresholds": {
+      "improve": 60,
+      "pass": 70
+    },
+    "teams": [
+      {
+        "bus_team_id": 5,
+        "team_name": "示例团队",
+        "status": "1",
+        "categories": [
+          {
+            "category_id": "cat-demo",
+            "name": "服务规范",
+            "releases": [
+              {
+                "category_id": "cat-demo",
+                "name": "服务规范",
+                "weight": 100,
+                "pass_score": 70,
+                "max_score": 100,
+                "release_id": "1",
+                "version_no": 1,
+                "rules": [
+                  {
+                    "rule_id": "rule-confirm",
+                    "version_no": "V1.0",
+                    "name": "确认处理结果",
+                    "kind": "custom",
+                    "category_id": "cat-demo",
+                    "scenarios": [
+                      "Incident",
+                      "Request"
+                    ],
+                    "config": {
+                      "kind": "custom",
+                      "path": {
+                        "channel": "Phone",
+                        "target": "工单",
+                        "field": [
+                          "short_description"
+                        ]
+                      },
+                      "content": "按未完成部分扣分：完整满足得100标准分，部分满足根据完成程度给分；说明事实依据。确认处理结果",
+                      "team_id": 5,
+                      "category": "cat-demo",
+                      "name": "确认处理结果",
+                      "scenarios": [
+                        "Incident",
+                        "Request"
+                      ],
+                      "thresholds": {
+                        "improve": 60,
+                        "pass": 70
+                      }
+                    },
+                    "max_score": 60
+                  },
+                  {
+                    "rule_id": "rule-close",
+                    "version_no": "V1.0",
+                    "name": "结束服务致谢",
+                    "kind": "custom",
+                    "category_id": "cat-demo",
+                    "scenarios": [
+                      "Incident",
+                      "Request"
+                    ],
+                    "config": {
+                      "kind": "custom",
+                      "path": {
+                        "channel": "Phone",
+                        "target": "工单",
+                        "field": [
+                          "short_description"
+                        ]
+                      },
+                      "content": "按未完成部分扣分：完整满足得100标准分，部分满足根据完成程度给分；说明事实依据。结束服务致谢",
+                      "team_id": 5,
+                      "category": "cat-demo",
+                      "name": "结束服务致谢",
+                      "scenarios": [
+                        "Incident",
+                        "Request"
+                      ],
+                      "thresholds": {
+                        "improve": 60,
+                        "pass": 70
+                      }
+                    },
+                    "max_score": 40
+                  }
+                ],
+                "effective_at": "2026-11-20T09:00:00"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

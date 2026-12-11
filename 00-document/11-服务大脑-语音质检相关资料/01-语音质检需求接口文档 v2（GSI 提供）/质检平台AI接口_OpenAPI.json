@@ -1,0 +1,5090 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "GSI质检平台 AI 接口",
+    "version": "2026-11-25",
+    "description": "异步质检、任务查询、结果回调、适用规则查询及单规则试跑。01/02/06由AI提供，03/04由AI签名调用GSI。"
+  },
+  "servers": [
+    {
+      "url": "https://ai.example.com"
+    }
+  ],
+  "paths": {
+    "/v1/qc/jobs/batch": {
+      "post": {
+        "operationId": "qc01",
+        "summary": "01 批量提交质检任务",
+        "tags": [
+          "GSI → AI"
+        ],
+        "parameters": [
+          {
+            "name": "X-AI-Signature-Version",
+            "in": "header",
+            "required": true,
+            "description": "固定v1。",
+            "schema": {
+              "type": "string",
+              "description": "固定v1。"
+            }
+          },
+          {
+            "name": "X-AI-Client-Id",
+            "in": "header",
+            "required": true,
+            "description": "出站gsi-service，回调ai-service。",
+            "schema": {
+              "type": "string",
+              "description": "出站gsi-service，回调ai-service。"
+            }
+          },
+          {
+            "name": "X-AI-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Unix毫秒，允许时差5分钟。",
+            "schema": {
+              "type": "string",
+              "description": "Unix毫秒，允许时差5分钟。"
+            }
+          },
+          {
+            "name": "X-AI-Nonce",
+            "in": "header",
+            "required": true,
+            "description": "每次请求新UUID，不是业务幂等键。",
+            "schema": {
+              "type": "string",
+              "description": "每次请求新UUID，不是业务幂等键。"
+            }
+          },
+          {
+            "name": "X-AI-Signature",
+            "in": "header",
+            "required": true,
+            "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。",
+            "schema": {
+              "type": "string",
+              "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功响应；业务码独立于HTTP状态。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "业务响应码；成功200，兼容0。"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "响应说明。"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BatchReceipt"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "data"
+                  ]
+                },
+                "example": {
+                  "code": 200,
+                  "message": "success",
+                  "data": {
+                    "accepted": 1,
+                    "rejected": []
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误示例。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "非成功业务码。"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "错误说明。"
+                    },
+                    "data": {
+                      "nullable": true
+                    }
+                  }
+                },
+                "example": {
+                  "code": 40001,
+                  "message": "请求参数不完整",
+                  "data": null
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchRequest"
+              },
+              "example": {
+                "batch_id": "batch-demo",
+                "callback_url": "https://gsi.example.com/gsi-api/internal/ai/qc-callback",
+                "jobs": [
+                  {
+                    "job_id": "job-demo",
+                    "result_id": "result-demo",
+                    "interaction_id": "IMS-DEMO-001",
+                    "call_id": "call-demo",
+                    "input": {
+                      "schema_version": "1.0",
+                      "job_id": "job-demo",
+                      "batch_id": "batch-demo",
+                      "result_id": "result-demo",
+                      "interaction_id": "IMS-DEMO-001",
+                      "call_id": "call-demo",
+                      "created_at": "2026-11-23T10:00:00+08:00",
+                      "callback_url": "https://gsi.example.com/gsi-api/internal/ai/qc-callback",
+                      "interaction": {
+                        "ticket_id": "IMS-DEMO-001",
+                        "bus_team_id": 5,
+                        "state": "Closed",
+                        "contact_type": "Phone",
+                        "short_description": "VPN连接异常",
+                        "requestor_id": "requestor-demo",
+                        "assigned_id": "agent-demo",
+                        "creator_id": "creator-demo",
+                        "creator_name": "示例创建人",
+                        "location": "上海",
+                        "solution": "重建VPN连接后恢复",
+                        "owned_by": "support-demo",
+                        "create_time": "2026-11-23T09:00:00",
+                        "close_time": "2026-11-23T09:30:00"
+                      },
+                      "tickets": [
+                        {
+                          "ticket_id": "INC-DEMO-001",
+                          "bus_team_id": 5,
+                          "ticket_type": "Incident",
+                          "short_description": "VPN连接异常",
+                          "category1": "网络",
+                          "category2": "远程访问",
+                          "category3": "VPN",
+                          "category4": "连接失败",
+                          "priority": "P2",
+                          "contact_type": "Phone",
+                          "state": "Closed Complete",
+                          "assignment_group": "Service Desk",
+                          "assigned_to": "示例座席",
+                          "assigned_id": "agent-demo",
+                          "requestor_id": "requestor-demo",
+                          "requestor_name": "示例申请人",
+                          "resolved_by": "agent-demo",
+                          "resolved_time": "2026-11-23T09:25:00",
+                          "create_time": "2026-11-23T09:00:00",
+                          "close_time": "2026-11-23T09:30:00",
+                          "updated_time": "2026-11-23T09:30:00",
+                          "is_primary": true,
+                          "link_source": "interaction_related",
+                          "call_id": "call-demo",
+                          "detail": {
+                            "description": "VPN连接异常",
+                            "work_notes": "检查网络并重置连接",
+                            "solution": "重新建立VPN连接",
+                            "solution_kb_id": "KB-0000046",
+                            "conversation": "用户确认已恢复",
+                            "ext_prop": "{\"source\":\"demo\"}"
+                          }
+                        }
+                      ],
+                      "recording": {
+                        "call_id": "call-demo",
+                        "storage_type": "obs",
+                        "oss_key": "qc/recordings/call-demo.mp3",
+                        "url": "https://storage.example.com/recording.mp3",
+                        "udesk_url": "https://recording.example.com/call-demo.mp3",
+                        "duration_sec": 60,
+                        "size_bytes": 960000,
+                        "agent_name": "示例座席",
+                        "customer_number": "00000000000",
+                        "begin_at": "2026-11-23 09:10:00",
+                        "end_at": "2026-11-23 09:11:00",
+                        "format": "mp3"
+                      },
+                      "assignment_context": [
+                        {
+                          "ticket_id": "INC-DEMO-001",
+                          "bus_team_id": 5,
+                          "assigned_id": "agent-demo",
+                          "team_id": 5,
+                          "team_name": "示例团队",
+                          "closed_at": "2026-11-23T09:30:00",
+                          "release_id": "categories:1",
+                          "matched_by": "assigned_id_to_username"
+                        }
+                      ],
+                      "options": {
+                        "language": "zh-CN",
+                        "asr": "ai",
+                        "rerun": false,
+                        "reason": null,
+                        "trigger": "manual",
+                        "test_only": false
+                      },
+                      "bus_team_id": 5
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/qc/jobs/{jobId}": {
+      "get": {
+        "operationId": "qc02",
+        "summary": "02 查询任务状态",
+        "tags": [
+          "GSI → AI"
+        ],
+        "parameters": [
+          {
+            "name": "X-AI-Signature-Version",
+            "in": "header",
+            "required": true,
+            "description": "固定v1。",
+            "schema": {
+              "type": "string",
+              "description": "固定v1。"
+            }
+          },
+          {
+            "name": "X-AI-Client-Id",
+            "in": "header",
+            "required": true,
+            "description": "出站gsi-service，回调ai-service。",
+            "schema": {
+              "type": "string",
+              "description": "出站gsi-service，回调ai-service。"
+            }
+          },
+          {
+            "name": "X-AI-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Unix毫秒，允许时差5分钟。",
+            "schema": {
+              "type": "string",
+              "description": "Unix毫秒，允许时差5分钟。"
+            }
+          },
+          {
+            "name": "X-AI-Nonce",
+            "in": "header",
+            "required": true,
+            "description": "每次请求新UUID，不是业务幂等键。",
+            "schema": {
+              "type": "string",
+              "description": "每次请求新UUID，不是业务幂等键。"
+            }
+          },
+          {
+            "name": "X-AI-Signature",
+            "in": "header",
+            "required": true,
+            "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。",
+            "schema": {
+              "type": "string",
+              "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "01提交的job_id。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功响应；业务码独立于HTTP状态。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "业务响应码；成功200，兼容0。"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "响应说明。"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/JobStatus"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "data"
+                  ]
+                },
+                "example": {
+                  "code": 200,
+                  "message": "success",
+                  "data": {
+                    "job_id": "job-demo",
+                    "result_id": "result-demo",
+                    "batch_id": "batch-demo",
+                    "interaction_id": "IMS-DEMO-001",
+                    "status": "succeeded",
+                    "progress": 100,
+                    "result": {
+                      "schema_version": "4.0",
+                      "result_id": "result-demo",
+                      "job_id": "job-demo",
+                      "batch_id": "batch-demo",
+                      "interaction_id": "IMS-DEMO-001",
+                      "call_id": "call-demo",
+                      "status": "completed",
+                      "is_mock": false,
+                      "summary": {
+                        "work_order_ticket": "INC-DEMO-001",
+                        "agent_name": "agent-demo",
+                        "team_name": "示例团队",
+                        "channel": "Phone",
+                        "ticket_type": "Incident",
+                        "short_description": "VPN连接异常",
+                        "ai_summary": "问题已解决，座席确认恢复并致谢。",
+                        "interaction_id": "IMS-DEMO-001",
+                        "total_score": 80,
+                        "final_grade": "一般"
+                      },
+                      "transcript_segments": [
+                        {
+                          "id": "seg-1",
+                          "speaker": "座席",
+                          "text": "请确认是否已恢复，谢谢您的来电",
+                          "time_label": "00:45",
+                          "started_at_seconds": 45,
+                          "ended_at_seconds": 55
+                        }
+                      ],
+                      "recording": {
+                        "id": "call-demo",
+                        "call_id": "call-demo",
+                        "url": "https://storage.example.com/recording.mp3",
+                        "duration_seconds": 60
+                      },
+                      "related_tickets": [
+                        {
+                          "number": "INC-DEMO-001",
+                          "short_description": "VPN连接异常",
+                          "ai_summary": "用户VPN连接异常，重建连接后恢复。",
+                          "detail": {
+                            "ticket_id": "INC-DEMO-001",
+                            "bus_team_id": 5,
+                            "ticket_type": "Incident",
+                            "short_description": "VPN连接异常",
+                            "category1": "网络",
+                            "category2": "远程访问",
+                            "category3": "VPN",
+                            "category4": "连接失败",
+                            "priority": "P2",
+                            "contact_type": "Phone",
+                            "state": "Closed Complete",
+                            "assignment_group": "Service Desk",
+                            "assigned_to": "示例座席",
+                            "assigned_id": "agent-demo",
+                            "requestor_id": "requestor-demo",
+                            "requestor_name": "示例申请人",
+                            "resolved_by": "agent-demo",
+                            "resolved_time": "2026-11-23T09:25:00",
+                            "create_time": "2026-11-23T09:00:00",
+                            "close_time": "2026-11-23T09:30:00",
+                            "updated_time": "2026-11-23T09:30:00",
+                            "is_primary": true,
+                            "link_source": "interaction_related",
+                            "call_id": "call-demo",
+                            "detail": {
+                              "description": "VPN连接异常",
+                              "work_notes": "检查网络并重置连接",
+                              "solution": "重新建立VPN连接",
+                              "solution_kb_id": "KB-0000046",
+                              "conversation": "用户确认已恢复",
+                              "ext_prop": "{\"source\":\"demo\"}"
+                            }
+                          }
+                        }
+                      ],
+                      "work_order": {
+                        "ticket_id": "INC-DEMO-001",
+                        "bus_team_id": 5,
+                        "ticket_type": "Incident",
+                        "short_description": "VPN连接异常",
+                        "category1": "网络",
+                        "category2": "远程访问",
+                        "category3": "VPN",
+                        "category4": "连接失败",
+                        "priority": "P2",
+                        "contact_type": "Phone",
+                        "state": "Closed Complete",
+                        "assignment_group": "Service Desk",
+                        "assigned_to": "示例座席",
+                        "assigned_id": "agent-demo",
+                        "requestor_id": "requestor-demo",
+                        "requestor_name": "示例申请人",
+                        "resolved_by": "agent-demo",
+                        "resolved_time": "2026-11-23T09:25:00",
+                        "create_time": "2026-11-23T09:00:00",
+                        "close_time": "2026-11-23T09:30:00",
+                        "updated_time": "2026-11-23T09:30:00",
+                        "is_primary": true,
+                        "link_source": "interaction_related",
+                        "call_id": "call-demo",
+                        "detail": {
+                          "description": "VPN连接异常",
+                          "work_notes": "检查网络并重置连接",
+                          "solution": "重新建立VPN连接",
+                          "solution_kb_id": "KB-0000046",
+                          "conversation": "用户确认已恢复",
+                          "ext_prop": "{\"source\":\"demo\"}"
+                        },
+                        "external_ticket_id": "INC-DEMO-001",
+                        "agent_name": "agent-demo",
+                        "channel": "Phone"
+                      },
+                      "work_order_detail": {
+                        "interaction": {
+                          "ticket_id": "IMS-DEMO-001",
+                          "bus_team_id": 5,
+                          "state": "Closed",
+                          "contact_type": "Phone",
+                          "short_description": "VPN连接异常",
+                          "requestor_id": "requestor-demo",
+                          "assigned_id": "agent-demo",
+                          "creator_id": "creator-demo",
+                          "creator_name": "示例创建人",
+                          "location": "上海",
+                          "solution": "重建VPN连接后恢复",
+                          "owned_by": "support-demo",
+                          "create_time": "2026-11-23T09:00:00",
+                          "close_time": "2026-11-23T09:30:00"
+                        },
+                        "primary_ticket": {
+                          "ticket_id": "INC-DEMO-001",
+                          "bus_team_id": 5,
+                          "ticket_type": "Incident",
+                          "short_description": "VPN连接异常",
+                          "category1": "网络",
+                          "category2": "远程访问",
+                          "category3": "VPN",
+                          "category4": "连接失败",
+                          "priority": "P2",
+                          "contact_type": "Phone",
+                          "state": "Closed Complete",
+                          "assignment_group": "Service Desk",
+                          "assigned_to": "示例座席",
+                          "assigned_id": "agent-demo",
+                          "requestor_id": "requestor-demo",
+                          "requestor_name": "示例申请人",
+                          "resolved_by": "agent-demo",
+                          "resolved_time": "2026-11-23T09:25:00",
+                          "create_time": "2026-11-23T09:00:00",
+                          "close_time": "2026-11-23T09:30:00",
+                          "updated_time": "2026-11-23T09:30:00",
+                          "is_primary": true,
+                          "link_source": "interaction_related",
+                          "call_id": "call-demo",
+                          "detail": {
+                            "description": "VPN连接异常",
+                            "work_notes": "检查网络并重置连接",
+                            "solution": "重新建立VPN连接",
+                            "solution_kb_id": "KB-0000046",
+                            "conversation": "用户确认已恢复",
+                            "ext_prop": "{\"source\":\"demo\"}"
+                          }
+                        }
+                      },
+                      "call_record": {
+                        "external_call_id": "call-demo",
+                        "agent_name": "agent-demo",
+                        "channel": "Phone",
+                        "duration_seconds": 60
+                      },
+                      "improvement_advice": "结束前确认用户可正常连接，并记录恢复时间。",
+                      "scoring": {
+                        "knowledge_consistency": {
+                          "status": "insufficient",
+                          "summary": "本样例未提供授权知识检索结果"
+                        },
+                        "ticket_consistency": {
+                          "status": "consistent",
+                          "summary": "解决方案与工作记录一致"
+                        },
+                        "risks": [],
+                        "total_score": 80,
+                        "ai_score": 80,
+                        "final_grade": "一般",
+                        "dimension_scores": {
+                          "服务规范": 80
+                        }
+                      },
+                      "consistency_checks": [
+                        {
+                          "id": "check-demo",
+                          "name": "解决方案一致性",
+                          "score": 100,
+                          "result": "一致",
+                          "remark": "工单记录与解决方案均为重新连接后恢复",
+                          "scope": "ticket",
+                          "source": "ai"
+                        }
+                      ],
+                      "rule_release_id": "categories:1",
+                      "score_owner": "ai",
+                      "scoring_model": "category_rule",
+                      "rule_results": [
+                        {
+                          "rule_id": "rule-confirm",
+                          "version_no": "V1.0",
+                          "category_id": "cat-demo",
+                          "raw_score": 80,
+                          "awarded_score": 48.0,
+                          "deduction": 12.0,
+                          "passed": true,
+                          "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+                          "evidence": [
+                            {
+                              "source_type": "audio",
+                              "text": "座席确认恢复并致谢",
+                              "time_label": "00:45–00:55",
+                              "started_at_seconds": 45,
+                              "ended_at_seconds": 55,
+                              "audio_url": "https://storage.example.com/recording.mp3",
+                              "transcript_text": "座席：请确认是否已恢复，谢谢您的来电。\n客户：已恢复，谢谢。"
+                            },
+                            {
+                              "source_type": "ticket_field",
+                              "text": "INC-DEMO-001 解决方案：重新建立连接",
+                              "time_label": "",
+                              "started_at_seconds": 0,
+                              "ended_at_seconds": 0,
+                              "field_name": "detail.solution",
+                              "field_value": "重新建立连接"
+                            }
+                          ]
+                        },
+                        {
+                          "rule_id": "rule-close",
+                          "version_no": "V1.0",
+                          "category_id": "cat-demo",
+                          "raw_score": 80,
+                          "awarded_score": 32.0,
+                          "deduction": 8.0,
+                          "passed": true,
+                          "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+                          "evidence": [
+                            {
+                              "source_type": "audio",
+                              "text": "座席确认恢复并致谢",
+                              "time_label": "00:45–00:55",
+                              "started_at_seconds": 45,
+                              "ended_at_seconds": 55,
+                              "audio_url": "https://storage.example.com/recording.mp3",
+                              "transcript_text": "座席：请确认是否已恢复，谢谢您的来电。\n客户：已恢复，谢谢。"
+                            },
+                            {
+                              "source_type": "ticket_field",
+                              "text": "INC-DEMO-001 解决方案：重新建立连接",
+                              "time_label": "",
+                              "started_at_seconds": 0,
+                              "ended_at_seconds": 0,
+                              "field_name": "detail.solution",
+                              "field_value": "重新建立连接"
+                            }
+                          ]
+                        }
+                      ],
+                      "category_results": [
+                        {
+                          "category_id": "cat-demo",
+                          "score": 80,
+                          "passed": true,
+                          "reason": "规则整体执行较好，部分内容待完善"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误示例。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "非成功业务码。"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "错误说明。"
+                    },
+                    "data": {
+                      "nullable": true
+                    }
+                  }
+                },
+                "example": {
+                  "code": 40001,
+                  "message": "请求参数不完整",
+                  "data": null
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/ai/qc-callback": {
+      "post": {
+        "operationId": "qc03",
+        "summary": "03 质检状态与结果回调",
+        "tags": [
+          "AI → GSI"
+        ],
+        "parameters": [
+          {
+            "name": "X-AI-Signature-Version",
+            "in": "header",
+            "required": true,
+            "description": "固定v1。",
+            "schema": {
+              "type": "string",
+              "description": "固定v1。"
+            }
+          },
+          {
+            "name": "X-AI-Client-Id",
+            "in": "header",
+            "required": true,
+            "description": "出站gsi-service，回调ai-service。",
+            "schema": {
+              "type": "string",
+              "description": "出站gsi-service，回调ai-service。"
+            }
+          },
+          {
+            "name": "X-AI-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Unix毫秒，允许时差5分钟。",
+            "schema": {
+              "type": "string",
+              "description": "Unix毫秒，允许时差5分钟。"
+            }
+          },
+          {
+            "name": "X-AI-Nonce",
+            "in": "header",
+            "required": true,
+            "description": "每次请求新UUID，不是业务幂等键。",
+            "schema": {
+              "type": "string",
+              "description": "每次请求新UUID，不是业务幂等键。"
+            }
+          },
+          {
+            "name": "X-AI-Signature",
+            "in": "header",
+            "required": true,
+            "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。",
+            "schema": {
+              "type": "string",
+              "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功响应；业务码独立于HTTP状态。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "业务响应码；成功200，兼容0。"
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "响应说明。"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "description": "受理成功。"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "data"
+                  ]
+                },
+                "example": {
+                  "code": 200,
+                  "msg": "success",
+                  "data": {
+                    "ok": true
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误示例。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "GSI业务码：400参数错误，401认证失败，404任务不存在，409状态冲突，503认证依赖不可用；与HTTP状态分别读取。"
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "错误说明。"
+                    }
+                  }
+                },
+                "example": {
+                  "code": 400,
+                  "data": null,
+                  "msg": "请求参数不完整"
+                }
+              }
+            }
+          }
+        },
+        "servers": [
+          {
+            "url": "https://gsi.example.com/gsi-api"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Callback"
+              },
+              "example": {
+                "job_id": "job-demo",
+                "result_id": "result-demo",
+                "batch_id": "batch-demo",
+                "interaction_id": "IMS-DEMO-001",
+                "status": "succeeded",
+                "progress": 100,
+                "result": {
+                  "schema_version": "4.0",
+                  "result_id": "result-demo",
+                  "job_id": "job-demo",
+                  "batch_id": "batch-demo",
+                  "interaction_id": "IMS-DEMO-001",
+                  "call_id": "call-demo",
+                  "status": "completed",
+                  "is_mock": false,
+                  "summary": {
+                    "work_order_ticket": "INC-DEMO-001",
+                    "agent_name": "agent-demo",
+                    "team_name": "示例团队",
+                    "channel": "Phone",
+                    "ticket_type": "Incident",
+                    "short_description": "VPN连接异常",
+                    "ai_summary": "问题已解决，座席确认恢复并致谢。",
+                    "interaction_id": "IMS-DEMO-001",
+                    "total_score": 80,
+                    "final_grade": "一般"
+                  },
+                  "transcript_segments": [
+                    {
+                      "id": "seg-1",
+                      "speaker": "座席",
+                      "text": "请确认是否已恢复，谢谢您的来电",
+                      "time_label": "00:45",
+                      "started_at_seconds": 45,
+                      "ended_at_seconds": 55
+                    }
+                  ],
+                  "recording": {
+                    "id": "call-demo",
+                    "call_id": "call-demo",
+                    "url": "https://storage.example.com/recording.mp3",
+                    "duration_seconds": 60
+                  },
+                  "related_tickets": [
+                    {
+                      "number": "INC-DEMO-001",
+                      "short_description": "VPN连接异常",
+                      "ai_summary": "用户VPN连接异常，重建连接后恢复。",
+                      "detail": {
+                        "ticket_id": "INC-DEMO-001",
+                        "bus_team_id": 5,
+                        "ticket_type": "Incident",
+                        "short_description": "VPN连接异常",
+                        "category1": "网络",
+                        "category2": "远程访问",
+                        "category3": "VPN",
+                        "category4": "连接失败",
+                        "priority": "P2",
+                        "contact_type": "Phone",
+                        "state": "Closed Complete",
+                        "assignment_group": "Service Desk",
+                        "assigned_to": "示例座席",
+                        "assigned_id": "agent-demo",
+                        "requestor_id": "requestor-demo",
+                        "requestor_name": "示例申请人",
+                        "resolved_by": "agent-demo",
+                        "resolved_time": "2026-11-23T09:25:00",
+                        "create_time": "2026-11-23T09:00:00",
+                        "close_time": "2026-11-23T09:30:00",
+                        "updated_time": "2026-11-23T09:30:00",
+                        "is_primary": true,
+                        "link_source": "interaction_related",
+                        "call_id": "call-demo",
+                        "detail": {
+                          "description": "VPN连接异常",
+                          "work_notes": "检查网络并重置连接",
+                          "solution": "重新建立VPN连接",
+                          "solution_kb_id": "KB-0000046",
+                          "conversation": "用户确认已恢复",
+                          "ext_prop": "{\"source\":\"demo\"}"
+                        }
+                      }
+                    }
+                  ],
+                  "work_order": {
+                    "ticket_id": "INC-DEMO-001",
+                    "bus_team_id": 5,
+                    "ticket_type": "Incident",
+                    "short_description": "VPN连接异常",
+                    "category1": "网络",
+                    "category2": "远程访问",
+                    "category3": "VPN",
+                    "category4": "连接失败",
+                    "priority": "P2",
+                    "contact_type": "Phone",
+                    "state": "Closed Complete",
+                    "assignment_group": "Service Desk",
+                    "assigned_to": "示例座席",
+                    "assigned_id": "agent-demo",
+                    "requestor_id": "requestor-demo",
+                    "requestor_name": "示例申请人",
+                    "resolved_by": "agent-demo",
+                    "resolved_time": "2026-11-23T09:25:00",
+                    "create_time": "2026-11-23T09:00:00",
+                    "close_time": "2026-11-23T09:30:00",
+                    "updated_time": "2026-11-23T09:30:00",
+                    "is_primary": true,
+                    "link_source": "interaction_related",
+                    "call_id": "call-demo",
+                    "detail": {
+                      "description": "VPN连接异常",
+                      "work_notes": "检查网络并重置连接",
+                      "solution": "重新建立VPN连接",
+                      "solution_kb_id": "KB-0000046",
+                      "conversation": "用户确认已恢复",
+                      "ext_prop": "{\"source\":\"demo\"}"
+                    },
+                    "external_ticket_id": "INC-DEMO-001",
+                    "agent_name": "agent-demo",
+                    "channel": "Phone"
+                  },
+                  "work_order_detail": {
+                    "interaction": {
+                      "ticket_id": "IMS-DEMO-001",
+                      "bus_team_id": 5,
+                      "state": "Closed",
+                      "contact_type": "Phone",
+                      "short_description": "VPN连接异常",
+                      "requestor_id": "requestor-demo",
+                      "assigned_id": "agent-demo",
+                      "creator_id": "creator-demo",
+                      "creator_name": "示例创建人",
+                      "location": "上海",
+                      "solution": "重建VPN连接后恢复",
+                      "owned_by": "support-demo",
+                      "create_time": "2026-11-23T09:00:00",
+                      "close_time": "2026-11-23T09:30:00"
+                    },
+                    "primary_ticket": {
+                      "ticket_id": "INC-DEMO-001",
+                      "bus_team_id": 5,
+                      "ticket_type": "Incident",
+                      "short_description": "VPN连接异常",
+                      "category1": "网络",
+                      "category2": "远程访问",
+                      "category3": "VPN",
+                      "category4": "连接失败",
+                      "priority": "P2",
+                      "contact_type": "Phone",
+                      "state": "Closed Complete",
+                      "assignment_group": "Service Desk",
+                      "assigned_to": "示例座席",
+                      "assigned_id": "agent-demo",
+                      "requestor_id": "requestor-demo",
+                      "requestor_name": "示例申请人",
+                      "resolved_by": "agent-demo",
+                      "resolved_time": "2026-11-23T09:25:00",
+                      "create_time": "2026-11-23T09:00:00",
+                      "close_time": "2026-11-23T09:30:00",
+                      "updated_time": "2026-11-23T09:30:00",
+                      "is_primary": true,
+                      "link_source": "interaction_related",
+                      "call_id": "call-demo",
+                      "detail": {
+                        "description": "VPN连接异常",
+                        "work_notes": "检查网络并重置连接",
+                        "solution": "重新建立VPN连接",
+                        "solution_kb_id": "KB-0000046",
+                        "conversation": "用户确认已恢复",
+                        "ext_prop": "{\"source\":\"demo\"}"
+                      }
+                    }
+                  },
+                  "call_record": {
+                    "external_call_id": "call-demo",
+                    "agent_name": "agent-demo",
+                    "channel": "Phone",
+                    "duration_seconds": 60
+                  },
+                  "improvement_advice": "结束前确认用户可正常连接，并记录恢复时间。",
+                  "scoring": {
+                    "knowledge_consistency": {
+                      "status": "insufficient",
+                      "summary": "本样例未提供授权知识检索结果"
+                    },
+                    "ticket_consistency": {
+                      "status": "consistent",
+                      "summary": "解决方案与工作记录一致"
+                    },
+                    "risks": [],
+                    "total_score": 80,
+                    "ai_score": 80,
+                    "final_grade": "一般",
+                    "dimension_scores": {
+                      "服务规范": 80
+                    }
+                  },
+                  "consistency_checks": [
+                    {
+                      "id": "check-demo",
+                      "name": "解决方案一致性",
+                      "score": 100,
+                      "result": "一致",
+                      "remark": "工单记录与解决方案均为重新连接后恢复",
+                      "scope": "ticket",
+                      "source": "ai"
+                    }
+                  ],
+                  "rule_release_id": "categories:1",
+                  "score_owner": "ai",
+                  "scoring_model": "category_rule",
+                  "rule_results": [
+                    {
+                      "rule_id": "rule-confirm",
+                      "version_no": "V1.0",
+                      "category_id": "cat-demo",
+                      "raw_score": 80,
+                      "awarded_score": 48.0,
+                      "deduction": 12.0,
+                      "passed": true,
+                      "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+                      "evidence": [
+                        {
+                          "source_type": "audio",
+                          "text": "座席确认恢复并致谢",
+                          "time_label": "00:45–00:55",
+                          "started_at_seconds": 45,
+                          "ended_at_seconds": 55,
+                          "audio_url": "https://storage.example.com/recording.mp3",
+                          "transcript_text": "座席：请确认是否已恢复，谢谢您的来电。\n客户：已恢复，谢谢。"
+                        },
+                        {
+                          "source_type": "ticket_field",
+                          "text": "INC-DEMO-001 解决方案：重新建立连接",
+                          "time_label": "",
+                          "started_at_seconds": 0,
+                          "ended_at_seconds": 0,
+                          "field_name": "detail.solution",
+                          "field_value": "重新建立连接"
+                        }
+                      ]
+                    },
+                    {
+                      "rule_id": "rule-close",
+                      "version_no": "V1.0",
+                      "category_id": "cat-demo",
+                      "raw_score": 80,
+                      "awarded_score": 32.0,
+                      "deduction": 8.0,
+                      "passed": true,
+                      "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+                      "evidence": [
+                        {
+                          "source_type": "audio",
+                          "text": "座席确认恢复并致谢",
+                          "time_label": "00:45–00:55",
+                          "started_at_seconds": 45,
+                          "ended_at_seconds": 55,
+                          "audio_url": "https://storage.example.com/recording.mp3",
+                          "transcript_text": "座席：请确认是否已恢复，谢谢您的来电。\n客户：已恢复，谢谢。"
+                        },
+                        {
+                          "source_type": "ticket_field",
+                          "text": "INC-DEMO-001 解决方案：重新建立连接",
+                          "time_label": "",
+                          "started_at_seconds": 0,
+                          "ended_at_seconds": 0,
+                          "field_name": "detail.solution",
+                          "field_value": "重新建立连接"
+                        }
+                      ]
+                    }
+                  ],
+                  "category_results": [
+                    {
+                      "category_id": "cat-demo",
+                      "score": 80,
+                      "passed": true,
+                      "reason": "规则整体执行较好，部分内容待完善"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/ai/qc-rules": {
+      "get": {
+        "operationId": "qc04",
+        "summary": "04 查询全部团队规则",
+        "tags": [
+          "AI → GSI"
+        ],
+        "parameters": [
+          {
+            "name": "X-AI-Signature-Version",
+            "in": "header",
+            "required": true,
+            "description": "固定v1。",
+            "schema": {
+              "type": "string",
+              "description": "固定v1。"
+            }
+          },
+          {
+            "name": "X-AI-Client-Id",
+            "in": "header",
+            "required": true,
+            "description": "出站gsi-service，回调ai-service。",
+            "schema": {
+              "type": "string",
+              "description": "出站gsi-service，回调ai-service。"
+            }
+          },
+          {
+            "name": "X-AI-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Unix毫秒，允许时差5分钟。",
+            "schema": {
+              "type": "string",
+              "description": "Unix毫秒，允许时差5分钟。"
+            }
+          },
+          {
+            "name": "X-AI-Nonce",
+            "in": "header",
+            "required": true,
+            "description": "每次请求新UUID，不是业务幂等键。",
+            "schema": {
+              "type": "string",
+              "description": "每次请求新UUID，不是业务幂等键。"
+            }
+          },
+          {
+            "name": "X-AI-Signature",
+            "in": "header",
+            "required": true,
+            "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。",
+            "schema": {
+              "type": "string",
+              "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功响应；业务码独立于HTTP状态。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "业务响应码；成功200，兼容0。"
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "响应说明。"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/RuleCatalog"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "data"
+                  ]
+                },
+                "example": {
+                  "code": 200,
+                  "msg": "操作成功",
+                  "data": {
+                    "schema_version": "4.0",
+                    "scoring_model": "category_rule",
+                    "score_owner": "ai",
+                    "time_basis": "ticket_close_time",
+                    "source": "category_releases",
+                    "generated_at": "2026-11-25T15:00:00",
+                    "thresholds": {
+                      "improve": 60,
+                      "pass": 70
+                    },
+                    "teams": [
+                      {
+                        "bus_team_id": 5,
+                        "team_name": "示例团队",
+                        "status": "1",
+                        "categories": [
+                          {
+                            "category_id": "cat-demo",
+                            "name": "服务规范",
+                            "releases": [
+                              {
+                                "category_id": "cat-demo",
+                                "name": "服务规范",
+                                "weight": 100,
+                                "pass_score": 70,
+                                "max_score": 100,
+                                "release_id": "101",
+                                "version_no": 1,
+                                "rules": [
+                                  {
+                                    "rule_id": "rule-fixed-demo",
+                                    "version_no": "V1.0",
+                                    "name": "固定规则示例",
+                                    "kind": "fixed",
+                                    "category_id": "cat-demo",
+                                    "scenarios": [
+                                      "Incident"
+                                    ],
+                                    "max_score": 30,
+                                    "config": {
+                                      "kind": "fixed",
+                                      "team_id": 5,
+                                      "category": "cat-demo",
+                                      "name": "固定规则示例",
+                                      "scenarios": [
+                                        "Incident"
+                                      ],
+                                      "thresholds": {
+                                        "improve": 60,
+                                        "pass": 70
+                                      },
+                                      "groups": [
+                                        {
+                                          "logic": "AND",
+                                          "rows": [
+                                            {
+                                              "standard_id": 1001,
+                                              "category": "cat-demo",
+                                              "channel": "Phone",
+                                              "target": "工单",
+                                              "field": "contact_type",
+                                              "judge": "eq",
+                                              "value": "Phone",
+                                              "logic": "AND"
+                                            },
+                                            {
+                                              "standard_id": 1002,
+                                              "category": "cat-demo",
+                                              "channel": "Phone",
+                                              "target": "工单",
+                                              "field": "short_description",
+                                              "judge": "contains",
+                                              "value": "VPN",
+                                              "logic": "AND"
+                                            },
+                                            {
+                                              "standard_id": 1003,
+                                              "category": "cat-demo",
+                                              "channel": "Phone",
+                                              "target": "工单",
+                                              "field": "short_description",
+                                              "judge": "not_contains",
+                                              "value": "测试",
+                                              "logic": "AND"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "rule_id": "rule-custom-demo",
+                                    "version_no": "V1.0",
+                                    "name": "自主规则示例",
+                                    "kind": "custom",
+                                    "category_id": "cat-demo",
+                                    "scenarios": [
+                                      "Incident"
+                                    ],
+                                    "max_score": 30,
+                                    "config": {
+                                      "kind": "custom",
+                                      "team_id": 5,
+                                      "category": "cat-demo",
+                                      "name": "自主规则示例",
+                                      "scenarios": [
+                                        "Incident"
+                                      ],
+                                      "thresholds": {
+                                        "improve": 60,
+                                        "pass": 70
+                                      },
+                                      "path": {
+                                        "channel": "Phone",
+                                        "target": "工单",
+                                        "field": [
+                                          "short_description",
+                                          "description"
+                                        ]
+                                      },
+                                      "content": "检查标题是否包含问题对象、描述是否包含故障现象。两项各占标准分50分，满足一项得50分；说明未完成项及对应字段证据。"
+                                    }
+                                  },
+                                  {
+                                    "rule_id": "rule-ai-demo",
+                                    "version_no": "V1.0",
+                                    "name": "AI自定义规则示例",
+                                    "kind": "ai",
+                                    "category_id": "cat-demo",
+                                    "scenarios": [
+                                      "Incident"
+                                    ],
+                                    "max_score": 40,
+                                    "config": {
+                                      "kind": "ai",
+                                      "team_id": 5,
+                                      "category": "cat-demo",
+                                      "name": "AI自定义规则示例",
+                                      "scenarios": [
+                                        "Incident"
+                                      ],
+                                      "thresholds": {
+                                        "improve": 60,
+                                        "pass": 70
+                                      },
+                                      "dataScope": [
+                                        "工单全部字段",
+                                        "通话转录"
+                                      ],
+                                      "prompt": "检查座席是否核实问题已解决、是否获得用户确认。两项各占标准分50分，按完成部分给分；提供对应工单字段或录音转写证据。无法取得资料时明确说明，不得虚构。"
+                                    }
+                                  }
+                                ],
+                                "effective_at": "2026-11-20T09:00:00"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误示例。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "GSI业务码：400参数错误，401认证失败，404任务不存在，409状态冲突，503认证依赖不可用；与HTTP状态分别读取。"
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "错误说明。"
+                    }
+                  }
+                },
+                "example": {
+                  "code": 400,
+                  "data": null,
+                  "msg": "请求参数不完整"
+                }
+              }
+            }
+          }
+        },
+        "servers": [
+          {
+            "url": "https://gsi.example.com/gsi-api"
+          }
+        ]
+      }
+    },
+    "/v1/qc/rules/test": {
+      "post": {
+        "operationId": "qc06",
+        "summary": "06 单规则测试",
+        "tags": [
+          "GSI → AI"
+        ],
+        "parameters": [
+          {
+            "name": "X-AI-Signature-Version",
+            "in": "header",
+            "required": true,
+            "description": "固定v1。",
+            "schema": {
+              "type": "string",
+              "description": "固定v1。"
+            }
+          },
+          {
+            "name": "X-AI-Client-Id",
+            "in": "header",
+            "required": true,
+            "description": "出站gsi-service，回调ai-service。",
+            "schema": {
+              "type": "string",
+              "description": "出站gsi-service，回调ai-service。"
+            }
+          },
+          {
+            "name": "X-AI-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Unix毫秒，允许时差5分钟。",
+            "schema": {
+              "type": "string",
+              "description": "Unix毫秒，允许时差5分钟。"
+            }
+          },
+          {
+            "name": "X-AI-Nonce",
+            "in": "header",
+            "required": true,
+            "description": "每次请求新UUID，不是业务幂等键。",
+            "schema": {
+              "type": "string",
+              "description": "每次请求新UUID，不是业务幂等键。"
+            }
+          },
+          {
+            "name": "X-AI-Signature",
+            "in": "header",
+            "required": true,
+            "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。",
+            "schema": {
+              "type": "string",
+              "description": "HMAC-SHA256小写十六进制，按实际路径和正文签名。"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功响应；业务码独立于HTTP状态。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "业务响应码；成功200，兼容0。"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "响应说明。"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/RuleTestResult"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "data"
+                  ]
+                },
+                "example": {
+                  "code": 200,
+                  "message": "success",
+                  "data": {
+                    "status": "scored",
+                    "raw_score": 80,
+                    "reason": "包含问题对象和故障现象",
+                    "evidence": []
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误示例。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "description": "非成功业务码。"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "错误说明。"
+                    },
+                    "data": {
+                      "nullable": true
+                    }
+                  }
+                },
+                "example": {
+                  "code": 40001,
+                  "message": "请求参数不完整",
+                  "data": null
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleTestRequest"
+              },
+              "example": {
+                "interaction_id": "IMS-DEMO-001",
+                "config": {
+                  "kind": "custom",
+                  "team_id": 5,
+                  "category": "cat-demo",
+                  "name": "问题处理记录完整性",
+                  "scenarios": [
+                    "Incident",
+                    "Request"
+                  ],
+                  "thresholds": {
+                    "improve": 60,
+                    "pass": 70
+                  },
+                  "path": {
+                    "channel": "Phone",
+                    "target": "工单",
+                    "field": [
+                      "short_description",
+                      "work_notes",
+                      "solution"
+                    ]
+                  },
+                  "content": "检查主题是否说明故障现象、工作备注是否记录处理步骤、解决方案是否记录处理结果。按完成情况返回0至100标准分并提供原文证据。"
+                },
+                "input": {
+                  "interaction_id": "IMS-DEMO-001",
+                  "interaction": {
+                    "id": 1001,
+                    "ticket_id": "IMS-DEMO-001",
+                    "creator_id": "creator-demo",
+                    "state": "Closed",
+                    "contact_type": "Phone",
+                    "create_time": "2026-11-23T09:00:00",
+                    "creator_name": "示例创建人",
+                    "short_description": "VPN连接异常",
+                    "requestor_id": "requestor-demo",
+                    "location": "上海",
+                    "solution": "重建VPN连接后恢复",
+                    "owned_by": "support-demo",
+                    "assigned_id": "agent-demo",
+                    "work_notes": "核实用户网络状态，重置VPN连接并确认恢复。#ID:call-demo",
+                    "call_id": "call-demo",
+                    "bus_team_id": 5
+                  },
+                  "tickets": [
+                    {
+                      "id": 2001,
+                      "ticket_id": "INC-DEMO-001",
+                      "short_description": "VPN连接异常",
+                      "category_1": "网络",
+                      "category_2": "远程访问",
+                      "category_3": "VPN",
+                      "category_4": "连接失败",
+                      "location": "上海",
+                      "priority": "P2",
+                      "contact_type": "Phone",
+                      "state": "Closed Complete",
+                      "assignment_group": "Service Desk",
+                      "reopen_count": 0,
+                      "reassign_count": 1,
+                      "first_contact_resolution": true,
+                      "parent_incident": null,
+                      "ticket_type": "Incident",
+                      "is_overdue": false,
+                      "overdue_by": null,
+                      "requestor_id": "requestor-demo",
+                      "requestor_name": "示例申请人",
+                      "assigned_to": "示例座席",
+                      "resolved_duration": 1500,
+                      "resolved_by": "agent-demo",
+                      "resolved_time": "2026-11-23T09:25:00",
+                      "owned_by": "support-demo",
+                      "creator_id": "creator-demo",
+                      "creator_name": "示例创建人",
+                      "create_time": "2026-11-23T09:00:00",
+                      "overdue_time": null,
+                      "closed_by": "agent-demo",
+                      "close_time": "2026-11-23T09:30:00",
+                      "updated_time": "2026-11-23T09:30:00",
+                      "updated_by": "agent-demo",
+                      "assigned_id": "agent-demo",
+                      "bus_team_id": 5,
+                      "details": [
+                        {
+                          "tickets_detail_id": 3001,
+                          "tickets_id": 2001,
+                          "solution_kb_id": "KB-0000046",
+                          "work_notes": "确认网络正常，清除旧会话并重建VPN连接。",
+                          "description": "用户连接VPN时提示连接超时，无法访问内网。#ID:call-demo",
+                          "solution": "重置VPN会话并重新登录，用户确认内网可正常访问。",
+                          "conversation": "用户确认问题已解决",
+                          "ext_prop": "{\"source\":\"demo\",\"client_version\":\"1.0\"}",
+                          "call_id": "call-demo"
+                        }
+                      ]
+                    },
+                    {
+                      "id": 2002,
+                      "ticket_id": "REQ-DEMO-001",
+                      "short_description": "VPN访问权限确认",
+                      "category_1": "网络",
+                      "category_2": "远程访问",
+                      "category_3": "VPN",
+                      "category_4": "连接失败",
+                      "location": "上海",
+                      "priority": "P2",
+                      "contact_type": "Phone",
+                      "state": "Closed Complete",
+                      "assignment_group": "Service Desk",
+                      "reopen_count": 0,
+                      "reassign_count": 1,
+                      "first_contact_resolution": true,
+                      "parent_incident": null,
+                      "ticket_type": "Request",
+                      "is_overdue": false,
+                      "overdue_by": null,
+                      "requestor_id": "requestor-demo",
+                      "requestor_name": "示例申请人",
+                      "assigned_to": "示例座席",
+                      "resolved_duration": 1200,
+                      "resolved_by": "agent-demo",
+                      "resolved_time": "2026-11-23T09:25:00",
+                      "owned_by": "support-demo",
+                      "creator_id": "creator-demo",
+                      "creator_name": "示例创建人",
+                      "create_time": "2026-11-23T09:00:00",
+                      "overdue_time": null,
+                      "closed_by": "agent-demo",
+                      "close_time": "2026-11-23T09:30:00",
+                      "updated_time": "2026-11-23T09:30:00",
+                      "updated_by": "agent-demo",
+                      "assigned_id": "agent-demo",
+                      "bus_team_id": 5,
+                      "details": [
+                        {
+                          "tickets_detail_id": 3002,
+                          "tickets_id": 2002,
+                          "solution_kb_id": "KB-0000046",
+                          "work_notes": "核对账号及访问范围，确认权限有效。",
+                          "description": "确认用户VPN访问权限及适用范围。",
+                          "solution": "权限已核实，用户确认可访问。",
+                          "conversation": "用户确认问题已解决",
+                          "ext_prop": "{\"source\":\"demo\",\"client_version\":\"1.0\"}",
+                          "call_id": "call-demo"
+                        }
+                      ]
+                    }
+                  ],
+                  "recordings": [
+                    {
+                      "id": 4001,
+                      "call_id": "call-demo",
+                      "ticket_id": "INC-DEMO-001",
+                      "interaction_id": "IMS-DEMO-001",
+                      "udesk_url": "https://recording.example.com/call-demo.mp3",
+                      "oss_key": "qc/recordings/call-demo.mp3",
+                      "oss_url": "https://storage.example.com/recording.mp3",
+                      "storage_type": "obs",
+                      "status": "ready",
+                      "duration_sec": 60,
+                      "size_bytes": 960000,
+                      "agent_name": "示例座席",
+                      "customer_number": "00000000000",
+                      "call_begin_at": "2026-11-23 09:10:00",
+                      "call_end_at": "2026-11-23 09:11:00",
+                      "detail_json": "{\"call_id\":\"call-demo\",\"direction\":\"inbound\"}",
+                      "error_message": null,
+                      "retry_count": 0,
+                      "next_retry_at": null,
+                      "downloaded_at": "2026-11-23T09:12:00",
+                      "created_at": "2026-11-23T09:11:30",
+                      "updated_at": "2026-11-23T09:12:00",
+                      "url": "https://storage.example.com/recording.mp3"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "JobRef": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "GSI生成的本次任务编号；重复提交同一任务保持不变。",
+            "nullable": false
+          },
+          "result_id": {
+            "type": "string",
+            "description": "GSI报告编号，回调须与任务匹配。",
+            "nullable": false
+          },
+          "interaction_id": {
+            "type": "string",
+            "description": "Interaction工单编号，录音与其一对一。",
+            "nullable": false
+          },
+          "call_id": {
+            "type": "string",
+            "description": "关联录音编号；无录音可空。",
+            "nullable": true
+          },
+          "input": {
+            "$ref": "#/components/schemas/TaskInput"
+          }
+        },
+        "required": [
+          "job_id",
+          "result_id",
+          "interaction_id",
+          "input"
+        ]
+      },
+      "BatchRequest": {
+        "type": "object",
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "description": "批次编号。"
+          },
+          "callback_url": {
+            "type": "string",
+            "description": "AI可访问的完整GSI回调URL，含部署前缀。",
+            "format": "uri"
+          },
+          "jobs": {
+            "type": "array",
+            "description": "本批任务，非空。",
+            "items": {
+              "$ref": "#/components/schemas/JobRef"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "batch_id",
+          "callback_url",
+          "jobs"
+        ]
+      },
+      "BatchReceipt": {
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "description": "受理条数，与rejected条数之和等于请求任务数。",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "array",
+            "description": "未拒绝时返回空数组。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "job_id": {
+                  "type": "string",
+                  "description": "被拒绝的请求任务编号。"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "拒绝原因。"
+                }
+              },
+              "required": [
+                "job_id",
+                "reason"
+              ]
+            }
+          }
+        },
+        "required": [
+          "accepted",
+          "rejected"
+        ]
+      },
+      "Callback": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "原任务编号。"
+          },
+          "result_id": {
+            "type": "string",
+            "description": "原报告编号。"
+          },
+          "batch_id": {
+            "type": "string",
+            "description": "提供时必须与原批次匹配。"
+          },
+          "interaction_id": {
+            "type": "string",
+            "description": "提供时必须与原Interaction匹配。"
+          },
+          "status": {
+            "type": "string",
+            "description": "任务状态；不得用报告status=completed替代。",
+            "enum": [
+              "accepted",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "progress": {
+            "type": "integer",
+            "description": "任务进度百分比，取值0—100。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "result": {
+            "$ref": "#/components/schemas/Report",
+            "description": "status=succeeded时必填，完整报告。其他状态无需提供。"
+          },
+          "error_code": {
+            "type": "string",
+            "description": "失败原因的业务标识。 status=failed时必填。 status=failed时必填。",
+            "minLength": 1
+          },
+          "error_message": {
+            "type": "string",
+            "description": "供用户定位的失败说明。 status=failed时必填。 status=failed时必填。",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "job_id",
+          "result_id",
+          "status"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "succeeded"
+                ]
+              }
+            },
+            "required": [
+              "result"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "error_code",
+              "error_message"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "queued",
+                  "accepted",
+                  "running",
+                  "cancelled"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "JobStatus": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "原任务编号。"
+          },
+          "result_id": {
+            "type": "string",
+            "description": "原报告编号。"
+          },
+          "batch_id": {
+            "type": "string",
+            "description": "提供时必须与原批次匹配。"
+          },
+          "interaction_id": {
+            "type": "string",
+            "description": "提供时必须与原Interaction匹配。"
+          },
+          "status": {
+            "type": "string",
+            "description": "查询状态。",
+            "enum": [
+              "queued",
+              "accepted",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "progress": {
+            "type": "integer",
+            "description": "任务进度百分比，取值0—100。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "result": {
+            "$ref": "#/components/schemas/Report",
+            "description": "status=succeeded时必填，完整报告。其他状态无需提供。"
+          },
+          "error_code": {
+            "type": "string",
+            "description": "失败原因的业务标识。 status=failed时必填。 status=failed时必填。",
+            "minLength": 1
+          },
+          "error_message": {
+            "type": "string",
+            "description": "供用户定位的失败说明。 status=failed时必填。 status=failed时必填。",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "succeeded"
+                ]
+              }
+            },
+            "required": [
+              "result"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "error_code",
+              "error_message"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "queued",
+                  "accepted",
+                  "running",
+                  "cancelled"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "Evidence": {
+        "type": "object",
+        "properties": {
+          "source_type": {
+            "type": "string",
+            "description": "证据来源。",
+            "enum": [
+              "audio",
+              "knowledge",
+              "ticket_field"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "引用原文事实。"
+          },
+          "time_label": {
+            "type": "string",
+            "description": "音频时间标签；非音频为空。"
+          },
+          "started_at_seconds": {
+            "type": "number",
+            "description": "开始秒数；非音频为0。",
+            "minimum": 0
+          },
+          "ended_at_seconds": {
+            "type": "number",
+            "description": "结束秒数，不小于开始秒数。",
+            "minimum": 0
+          },
+          "audio_url": {
+            "type": "string",
+            "description": "audio时为可读取的录音URL。"
+          },
+          "transcript_text": {
+            "type": "string",
+            "description": "audio时的转写原文。"
+          },
+          "field_name": {
+            "type": "string",
+            "description": "ticket_field时必填，真实输入字段路径。"
+          },
+          "field_value": {
+            "type": "string",
+            "description": "ticket_field时必填，实际工单值。"
+          },
+          "knowledge_id": {
+            "type": "string",
+            "description": "knowledge时必填，知识业务编号。"
+          },
+          "knowledge_resource_id": {
+            "type": "string",
+            "description": "knowledge时必填，资源主键。"
+          },
+          "knowledge_resource_type": {
+            "type": "string",
+            "description": "knowledge时必填，资源类型。",
+            "enum": [
+              "KNOWLEDGE",
+              "FAQ"
+            ]
+          },
+          "knowledge_title": {
+            "type": "string",
+            "description": "知识标题。"
+          },
+          "knowledge_summary": {
+            "type": "string",
+            "description": "授权知识引用原文。"
+          }
+        },
+        "required": [
+          "source_type",
+          "text"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "source_type": {
+                "enum": [
+                  "audio"
+                ]
+              }
+            },
+            "required": [
+              "time_label",
+              "started_at_seconds",
+              "ended_at_seconds",
+              "audio_url",
+              "transcript_text"
+            ]
+          },
+          {
+            "properties": {
+              "source_type": {
+                "enum": [
+                  "ticket_field"
+                ]
+              }
+            },
+            "required": [
+              "field_name",
+              "field_value"
+            ]
+          },
+          {
+            "properties": {
+              "source_type": {
+                "enum": [
+                  "knowledge"
+                ]
+              }
+            },
+            "required": [
+              "knowledge_id",
+              "knowledge_resource_id",
+              "knowledge_resource_type"
+            ]
+          }
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "description": "成功报告协议版本。",
+            "enum": [
+              "4.0"
+            ]
+          },
+          "result_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "job_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "batch_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "interaction_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "call_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "报告处理状态。",
+            "enum": [
+              "completed"
+            ]
+          },
+          "is_mock": {
+            "type": "boolean",
+            "description": "字段类型和取值见参数及JSON示例。"
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "work_order_ticket": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "agent_name": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "team_name": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "channel": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "ticket_type": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "short_description": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "ai_summary": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "interaction_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "total_score": {
+                "type": "number",
+                "description": "字段类型和取值见参数及JSON示例。"
+              },
+              "final_grade": {
+                "type": "string",
+                "description": "AI评级：优秀≥90，一般≥70且<90，较差<70。",
+                "enum": [
+                  "优秀",
+                  "一般",
+                  "较差"
+                ]
+              }
+            },
+            "description": "字段类型和取值见参数及JSON示例。",
+            "required": [
+              "interaction_id",
+              "ai_summary",
+              "total_score",
+              "final_grade"
+            ]
+          },
+          "transcript_segments": {
+            "type": "array",
+            "description": "真实录音转写片段，起止时间单位秒；无录音返回[]。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "speaker": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "text": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "time_label": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "started_at_seconds": {
+                  "type": "number",
+                  "description": "字段类型和取值见参数及JSON示例。"
+                },
+                "ended_at_seconds": {
+                  "type": "number",
+                  "description": "字段类型和取值见参数及JSON示例。"
+                }
+              },
+              "description": "字段类型和取值见参数及JSON示例。"
+            }
+          },
+          "recording": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "call_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "url": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "duration_seconds": {
+                "type": "number",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              }
+            },
+            "description": "主录音的源字段，duration_seconds为秒；没有录音返回空对象。"
+          },
+          "related_tickets": {
+            "type": "array",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "number": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": true
+                },
+                "short_description": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": true
+                },
+                "ai_summary": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": true
+                },
+                "detail": {
+                  "type": "object",
+                  "properties": {
+                    "ticket_id": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": false
+                    },
+                    "bus_team_id": {
+                      "type": "integer",
+                      "description": "源工单业务团队ID，原样回传，不自行推测或更改。",
+                      "nullable": true,
+                      "format": "int64",
+                      "minimum": 1
+                    },
+                    "ticket_type": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "short_description": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "category1": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "category2": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "category3": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "category4": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "priority": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "contact_type": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "state": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "assignment_group": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "assigned_to": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "assigned_id": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "requestor_id": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "requestor_name": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "resolved_by": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "resolved_time": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "create_time": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "close_time": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "updated_time": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "is_primary": {
+                      "type": "boolean",
+                      "description": "字段类型和取值见参数及JSON示例。"
+                    },
+                    "link_source": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "call_id": {
+                      "type": "string",
+                      "description": "字段类型和取值见参数及JSON示例。",
+                      "nullable": true
+                    },
+                    "detail": {
+                      "type": "object",
+                      "properties": {
+                        "description": {
+                          "type": "string",
+                          "description": "字段类型和取值见参数及JSON示例。",
+                          "nullable": true
+                        },
+                        "work_notes": {
+                          "type": "string",
+                          "description": "字段类型和取值见参数及JSON示例。",
+                          "nullable": true
+                        },
+                        "solution": {
+                          "type": "string",
+                          "description": "字段类型和取值见参数及JSON示例。",
+                          "nullable": true
+                        },
+                        "solution_kb_id": {
+                          "type": "string",
+                          "description": "字段类型和取值见参数及JSON示例。",
+                          "nullable": true
+                        },
+                        "conversation": {
+                          "type": "string",
+                          "description": "字段类型和取值见参数及JSON示例。",
+                          "nullable": true
+                        },
+                        "ext_prop": {
+                          "type": "string",
+                          "description": "字段类型和取值见参数及JSON示例。",
+                          "nullable": true
+                        }
+                      },
+                      "description": "字段类型和取值见参数及JSON示例。"
+                    }
+                  },
+                  "description": "字段类型和取值见参数及JSON示例。"
+                }
+              },
+              "description": "字段类型和取值见参数及JSON示例。"
+            }
+          },
+          "work_order": {
+            "type": "object",
+            "properties": {
+              "ticket_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": false
+              },
+              "bus_team_id": {
+                "type": "integer",
+                "description": "源工单业务团队ID，原样回传，不自行推测或更改。",
+                "nullable": true,
+                "format": "int64",
+                "minimum": 1
+              },
+              "ticket_type": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "short_description": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "category1": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "category2": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "category3": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "category4": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "priority": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "contact_type": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "state": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "assignment_group": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "assigned_to": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "assigned_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "requestor_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "requestor_name": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "resolved_by": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "resolved_time": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "create_time": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "close_time": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "updated_time": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "is_primary": {
+                "type": "boolean",
+                "description": "字段类型和取值见参数及JSON示例。"
+              },
+              "link_source": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "call_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "description": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "work_notes": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "solution": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "solution_kb_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "conversation": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "ext_prop": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  }
+                },
+                "description": "字段类型和取值见参数及JSON示例。"
+              },
+              "external_ticket_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "agent_name": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "channel": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              }
+            },
+            "description": "字段类型和取值见参数及JSON示例。"
+          },
+          "work_order_detail": {
+            "type": "object",
+            "properties": {
+              "interaction": {
+                "type": "object",
+                "properties": {
+                  "ticket_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": false
+                  },
+                  "bus_team_id": {
+                    "type": "integer",
+                    "description": "源工单业务团队ID，原样回传，不自行推测或更改。",
+                    "nullable": true,
+                    "format": "int64",
+                    "minimum": 1
+                  },
+                  "state": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "contact_type": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "short_description": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "requestor_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "assigned_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "creator_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "creator_name": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "location": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "solution": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "owned_by": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "create_time": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "close_time": {
+                    "type": "string",
+                    "description": "Interaction关单时间，北京时间本地字符串；无子单时用于选版回溯。",
+                    "nullable": true
+                  }
+                },
+                "description": "字段类型和取值见参数及JSON示例。"
+              },
+              "primary_ticket": {
+                "type": "object",
+                "properties": {
+                  "ticket_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": false
+                  },
+                  "bus_team_id": {
+                    "type": "integer",
+                    "description": "源工单业务团队ID，原样回传，不自行推测或更改。",
+                    "nullable": true,
+                    "format": "int64",
+                    "minimum": 1
+                  },
+                  "ticket_type": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "short_description": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "category1": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "category2": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "category3": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "category4": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "priority": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "contact_type": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "state": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "assignment_group": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "assigned_to": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "assigned_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "requestor_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "requestor_name": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "resolved_by": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "resolved_time": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "create_time": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "close_time": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "updated_time": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "is_primary": {
+                    "type": "boolean",
+                    "description": "字段类型和取值见参数及JSON示例。"
+                  },
+                  "link_source": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "call_id": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": true
+                  },
+                  "detail": {
+                    "type": "object",
+                    "properties": {
+                      "description": {
+                        "type": "string",
+                        "description": "字段类型和取值见参数及JSON示例。",
+                        "nullable": true
+                      },
+                      "work_notes": {
+                        "type": "string",
+                        "description": "字段类型和取值见参数及JSON示例。",
+                        "nullable": true
+                      },
+                      "solution": {
+                        "type": "string",
+                        "description": "字段类型和取值见参数及JSON示例。",
+                        "nullable": true
+                      },
+                      "solution_kb_id": {
+                        "type": "string",
+                        "description": "字段类型和取值见参数及JSON示例。",
+                        "nullable": true
+                      },
+                      "conversation": {
+                        "type": "string",
+                        "description": "字段类型和取值见参数及JSON示例。",
+                        "nullable": true
+                      },
+                      "ext_prop": {
+                        "type": "string",
+                        "description": "字段类型和取值见参数及JSON示例。",
+                        "nullable": true
+                      }
+                    },
+                    "description": "字段类型和取值见参数及JSON示例。"
+                  }
+                },
+                "description": "字段类型和取值见参数及JSON示例。"
+              }
+            },
+            "description": "原始Interaction与主子单资料，不由AI推测或改变。"
+          },
+          "call_record": {
+            "type": "object",
+            "properties": {
+              "external_call_id": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "agent_name": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "channel": {
+                "type": "string",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              },
+              "duration_seconds": {
+                "type": "number",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "nullable": true
+              }
+            },
+            "description": "字段类型和取值见参数及JSON示例。"
+          },
+          "improvement_advice": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "scoring": {
+            "type": "object",
+            "properties": {
+              "knowledge_consistency": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": false
+                  },
+                  "summary": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": false
+                  }
+                },
+                "description": "字段类型和取值见参数及JSON示例。"
+              },
+              "ticket_consistency": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": false
+                  },
+                  "summary": {
+                    "type": "string",
+                    "description": "字段类型和取值见参数及JSON示例。",
+                    "nullable": false
+                  }
+                },
+                "description": "字段类型和取值见参数及JSON示例。"
+              },
+              "risks": {
+                "type": "array",
+                "description": "字段类型和取值见参数及JSON示例。",
+                "items": {}
+              },
+              "total_score": {
+                "type": "number",
+                "description": "AI计算并返回，取值0—100，最多两位小数。",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "ai_score": {
+                "type": "number",
+                "description": "AI计算并返回，取值0—100，最多两位小数。",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "final_grade": {
+                "type": "string",
+                "description": "AI评级：优秀≥90，一般≥70且<90，较差<70。",
+                "enum": [
+                  "优秀",
+                  "一般",
+                  "较差"
+                ]
+              },
+              "dimension_scores": {
+                "type": "object",
+                "properties": {
+                  "服务规范": {
+                    "type": "number",
+                    "description": "字段类型和取值见参数及JSON示例。"
+                  }
+                },
+                "description": "字段类型和取值见参数及JSON示例。"
+              }
+            },
+            "description": "字段类型和取值见参数及JSON示例。",
+            "required": [
+              "total_score",
+              "ai_score",
+              "final_grade"
+            ]
+          },
+          "consistency_checks": {
+            "type": "array",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "name": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "score": {
+                  "type": "number",
+                  "description": "字段类型和取值见参数及JSON示例。"
+                },
+                "result": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "remark": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "scope": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                },
+                "source": {
+                  "type": "string",
+                  "description": "字段类型和取值见参数及JSON示例。",
+                  "nullable": false
+                }
+              },
+              "description": "字段类型和取值见参数及JSON示例。"
+            }
+          },
+          "rule_release_id": {
+            "type": "string",
+            "description": "原样回传按04目录选版后组成的categories发布标识。"
+          },
+          "score_owner": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "scoring_model": {
+            "type": "string",
+            "description": "分类规则计分模型。",
+            "enum": [
+              "category_rule"
+            ]
+          },
+          "rule_results": {
+            "type": "array",
+            "description": "",
+            "items": {
+              "$ref": "#/components/schemas/RuleResult"
+            }
+          },
+          "category_results": {
+            "type": "array",
+            "description": "每个冻结分类一条，不得遗漏或重复。",
+            "items": {
+              "$ref": "#/components/schemas/CategoryResult"
+            }
+          }
+        },
+        "description": "字段类型和取值见参数及JSON示例。",
+        "required": [
+          "schema_version",
+          "scoring_model",
+          "job_id",
+          "result_id",
+          "batch_id",
+          "interaction_id",
+          "status",
+          "rule_release_id",
+          "summary",
+          "scoring",
+          "rule_results",
+          "category_results",
+          "work_order",
+          "work_order_detail",
+          "related_tickets",
+          "recording",
+          "call_record",
+          "transcript_segments",
+          "consistency_checks",
+          "improvement_advice"
+        ]
+      },
+      "TaskInput": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "description": "任务输入协议版本，与04规则响应协议版本独立。",
+            "enum": [
+              "1.0"
+            ]
+          },
+          "job_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "batch_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "result_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "interaction_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "call_id": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "callback_url": {
+            "type": "string",
+            "description": "字段类型和取值见参数及JSON示例。",
+            "nullable": false
+          },
+          "interaction": {
+            "type": "object",
+            "properties": {
+              "ticket_id": {
+                "type": "string",
+                "description": "Interaction工单编号",
+                "nullable": false
+              },
+              "bus_team_id": {
+                "type": "integer",
+                "description": "源工单业务团队ID，原样回传，不自行推测或更改。",
+                "minimum": 1,
+                "format": "int64",
+                "nullable": true
+              },
+              "state": {
+                "type": "string",
+                "description": "源工单状态",
+                "nullable": true
+              },
+              "contact_type": {
+                "type": "string",
+                "description": "接触渠道，沿用源值",
+                "nullable": true
+              },
+              "short_description": {
+                "type": "string",
+                "description": "工单主题",
+                "nullable": true
+              },
+              "requestor_id": {
+                "type": "string",
+                "description": "申请人账号",
+                "nullable": true
+              },
+              "assigned_id": {
+                "type": "string",
+                "description": "座席账号",
+                "nullable": true
+              },
+              "creator_id": {
+                "type": "string",
+                "description": "创建人账号",
+                "nullable": true
+              },
+              "creator_name": {
+                "type": "string",
+                "description": "创建人名称",
+                "nullable": true
+              },
+              "location": {
+                "type": "string",
+                "description": "源工单地点",
+                "nullable": true
+              },
+              "solution": {
+                "type": "string",
+                "description": "主工单解决方案",
+                "nullable": true
+              },
+              "owned_by": {
+                "type": "string",
+                "description": "源工单归属字段，原样传递",
+                "nullable": true
+              },
+              "create_time": {
+                "type": "string",
+                "description": "创建时间，北京时间本地字符串，不含时区",
+                "nullable": true
+              },
+              "close_time": {
+                "type": "string",
+                "description": "Interaction关单时间，北京时间本地字符串，不含时区；无子单时作为选版基准，允许null表示源数据缺失。",
+                "nullable": true
+              }
+            },
+            "required": [
+              "ticket_id",
+              "bus_team_id",
+              "state",
+              "contact_type",
+              "short_description",
+              "requestor_id",
+              "assigned_id",
+              "creator_id",
+              "creator_name",
+              "location",
+              "solution",
+              "owned_by",
+              "create_time",
+              "close_time"
+            ],
+            "description": "所有键均由GSI输出，值可能为null。"
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ticket_id": {
+                  "type": "string",
+                  "description": "关联子单编号",
+                  "nullable": false
+                },
+                "bus_team_id": {
+                  "type": "integer",
+                  "description": "工单业务团队ID，按assigned_id账号归属确定。",
+                  "minimum": 1,
+                  "format": "int64"
+                },
+                "ticket_type": {
+                  "type": "string",
+                  "description": "子单类型，沿用源值",
+                  "nullable": false
+                },
+                "short_description": {
+                  "type": "string",
+                  "description": "子单主题",
+                  "nullable": true
+                },
+                "category1": {
+                  "type": "string",
+                  "description": "一级分类",
+                  "nullable": true
+                },
+                "category2": {
+                  "type": "string",
+                  "description": "二级分类",
+                  "nullable": true
+                },
+                "category3": {
+                  "type": "string",
+                  "description": "三级分类",
+                  "nullable": true
+                },
+                "category4": {
+                  "type": "string",
+                  "description": "四级分类",
+                  "nullable": true
+                },
+                "priority": {
+                  "type": "string",
+                  "description": "优先级，沿用源值",
+                  "nullable": true
+                },
+                "contact_type": {
+                  "type": "string",
+                  "description": "接触渠道",
+                  "nullable": true
+                },
+                "state": {
+                  "type": "string",
+                  "description": "子单状态，沿用源值",
+                  "nullable": true
+                },
+                "assignment_group": {
+                  "type": "string",
+                  "description": "分配组，原样传递",
+                  "nullable": true
+                },
+                "assigned_to": {
+                  "type": "string",
+                  "description": "处理人显示值",
+                  "nullable": true
+                },
+                "assigned_id": {
+                  "type": "string",
+                  "description": "处理人账号，用于匹配团队",
+                  "nullable": false
+                },
+                "requestor_id": {
+                  "type": "string",
+                  "description": "申请人账号",
+                  "nullable": true
+                },
+                "requestor_name": {
+                  "type": "string",
+                  "description": "申请人名称",
+                  "nullable": true
+                },
+                "resolved_by": {
+                  "type": "string",
+                  "description": "解决人，原样传递",
+                  "nullable": true
+                },
+                "resolved_time": {
+                  "type": "string",
+                  "description": "解决时间，北京时间本地字符串",
+                  "nullable": true
+                },
+                "create_time": {
+                  "type": "string",
+                  "description": "创建时间，北京时间本地字符串",
+                  "nullable": true
+                },
+                "close_time": {
+                  "type": "string",
+                  "description": "关单时间，北京时间本地字符串；用于匹配生效规则",
+                  "nullable": false
+                },
+                "updated_time": {
+                  "type": "string",
+                  "description": "更新时间，北京时间本地字符串",
+                  "nullable": true
+                },
+                "is_primary": {
+                  "type": "boolean",
+                  "description": "是否主子单；当前按关联顺序仅首条为true",
+                  "nullable": false
+                },
+                "link_source": {
+                  "type": "string",
+                  "description": "关联来源，固定interaction_related",
+                  "nullable": false
+                },
+                "call_id": {
+                  "type": "string",
+                  "description": "子单详情中的录音编号；已清理callId=等前缀",
+                  "nullable": true
+                },
+                "detail": {
+                  "type": "object",
+                  "properties": {
+                    "description": {
+                      "type": "string",
+                      "description": "子单描述",
+                      "nullable": true
+                    },
+                    "work_notes": {
+                      "type": "string",
+                      "description": "处理工作备注",
+                      "nullable": true
+                    },
+                    "solution": {
+                      "type": "string",
+                      "description": "子单解决方案",
+                      "nullable": true
+                    },
+                    "solution_kb_id": {
+                      "type": "string",
+                      "description": "解决方案引用知识编号，沿用源值",
+                      "nullable": true
+                    },
+                    "conversation": {
+                      "type": "string",
+                      "description": "源工单对话记录；不等同于录音转写",
+                      "nullable": true
+                    },
+                    "ext_prop": {
+                      "type": "string",
+                      "description": "扩展属性原始字符串，可能包含JSON；不能解析时保留原文",
+                      "nullable": true
+                    }
+                  },
+                  "description": "无详情记录时为{}；有记录时输出各字段，源值允许null。"
+                }
+              },
+              "required": [
+                "ticket_id",
+                "bus_team_id",
+                "ticket_type",
+                "short_description",
+                "category1",
+                "category2",
+                "category3",
+                "category4",
+                "priority",
+                "contact_type",
+                "state",
+                "assignment_group",
+                "assigned_to",
+                "assigned_id",
+                "requestor_id",
+                "requestor_name",
+                "resolved_by",
+                "resolved_time",
+                "create_time",
+                "close_time",
+                "updated_time",
+                "is_primary",
+                "link_source",
+                "call_id",
+                "detail"
+              ],
+              "description": "所有键均由GSI输出，值可能为null。无关联子单时允许空数组，此时按interaction.close_time选版。"
+            },
+            "minItems": 0
+          },
+          "recording": {
+            "type": "object",
+            "properties": {
+              "call_id": {
+                "type": "string",
+                "description": "录音记录编号",
+                "nullable": true
+              },
+              "storage_type": {
+                "type": "string",
+                "description": "存储类型，沿用源值",
+                "nullable": true
+              },
+              "oss_key": {
+                "type": "string",
+                "description": "录音对象存储路径",
+                "nullable": true
+              },
+              "url": {
+                "type": "string",
+                "description": "优先使用已存储录音URL，否则使用udesk_url",
+                "nullable": true
+              },
+              "udesk_url": {
+                "type": "string",
+                "description": "源录音地址；无值为null",
+                "nullable": true
+              },
+              "duration_sec": {
+                "type": "integer",
+                "description": "录音时长，整数，单位秒",
+                "nullable": true
+              },
+              "size_bytes": {
+                "type": "integer",
+                "description": "录音文件大小，整数，单位字节",
+                "nullable": true
+              },
+              "agent_name": {
+                "type": "string",
+                "description": "源录音座席名称",
+                "nullable": true
+              },
+              "customer_number": {
+                "type": "string",
+                "description": "客户号码，仅用于授权质检；示例为虚构号码",
+                "nullable": true
+              },
+              "begin_at": {
+                "type": "string",
+                "description": "源录音开始时间字符串，原样传递，不保证时区格式",
+                "nullable": true
+              },
+              "end_at": {
+                "type": "string",
+                "description": "源录音结束时间字符串，原样传递，不保证时区格式",
+                "nullable": true
+              },
+              "format": {
+                "type": "string",
+                "description": "取oss_key后缀；无后缀时默认mp3",
+                "nullable": false
+              }
+            },
+            "required": [
+              "call_id",
+              "storage_type",
+              "oss_key",
+              "url",
+              "udesk_url",
+              "duration_sec",
+              "size_bytes",
+              "agent_name",
+              "customer_number",
+              "begin_at",
+              "end_at",
+              "format"
+            ],
+            "description": "唯一就绪录音对象；未找到ready录音时为null。",
+            "nullable": true
+          },
+          "assignment_context": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ticket_id": {
+                  "type": "string",
+                  "description": "该上下文对应的子单编号",
+                  "nullable": false
+                },
+                "bus_team_id": {
+                  "type": "integer",
+                  "description": "工单业务团队ID，按assigned_id账号归属确定。",
+                  "minimum": 1,
+                  "format": "int64"
+                },
+                "assigned_id": {
+                  "type": "string",
+                  "description": "按处理人账号匹配的座席",
+                  "nullable": false
+                },
+                "team_id": {
+                  "type": "integer",
+                  "description": "兼容字段，与本项bus_team_id相同；AI使用bus_team_id映射规则团队。",
+                  "nullable": false,
+                  "minimum": 1,
+                  "format": "int64"
+                },
+                "team_name": {
+                  "type": "string",
+                  "description": "团队名称",
+                  "nullable": true
+                },
+                "closed_at": {
+                  "type": "string",
+                  "description": "子单关单时间，北京时间本地字符串",
+                  "nullable": false,
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$"
+                },
+                "release_id": {
+                  "type": "string",
+                  "description": "与按04目录选版后组成的categories发布标识匹配的规则发布标识",
+                  "nullable": false
+                },
+                "matched_by": {
+                  "type": "string",
+                  "description": "匹配方式，固定assigned_id_to_username",
+                  "nullable": false
+                }
+              },
+              "required": [
+                "ticket_id",
+                "bus_team_id",
+                "assigned_id",
+                "team_id",
+                "team_name",
+                "closed_at",
+                "release_id",
+                "matched_by"
+              ],
+              "description": "所有键均由GSI输出，值可能为null。"
+            },
+            "minItems": 1
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "language": {
+                "type": "string",
+                "description": "处理语言，当前zh-CN",
+                "nullable": false
+              },
+              "asr": {
+                "type": "string",
+                "description": "录音转写执行方，当前ai",
+                "nullable": false
+              },
+              "rerun": {
+                "type": "boolean",
+                "description": "是否重新质检",
+                "nullable": false
+              },
+              "reason": {
+                "type": "string",
+                "description": "重跑或测试原因；没有原因时为null",
+                "nullable": true
+              },
+              "trigger": {
+                "type": "string",
+                "description": "任务触发来源",
+                "nullable": true
+              },
+              "test_only": {
+                "type": "boolean",
+                "description": "测试标识；本接口正式质检任务为false",
+                "nullable": false
+              }
+            },
+            "required": [
+              "language",
+              "asr",
+              "rerun",
+              "reason",
+              "trigger",
+              "test_only"
+            ],
+            "description": "所有键均由GSI输出，值可能为null。"
+          },
+          "bus_team_id": {
+            "type": "integer",
+            "description": "工单业务团队ID，按assigned_id账号归属确定。",
+            "minimum": 1,
+            "format": "int64"
+          }
+        },
+        "description": "工单及录音输入，不携带rules。AI获取04全部团队规则选版并核对assignment_context[].release_id。有子单时按tickets[].bus_team_id及close_time选版；无子单（tickets为空数组）时按interaction.bus_team_id及interaction.close_time选版，assignment_context仍为1条且ticket_id等于interaction_id。",
+        "required": [
+          "schema_version",
+          "job_id",
+          "batch_id",
+          "result_id",
+          "interaction_id",
+          "created_at",
+          "callback_url",
+          "interaction",
+          "tickets",
+          "assignment_context",
+          "options",
+          "bus_team_id"
+        ],
+        "not": {
+          "required": [
+            "rules"
+          ]
+        }
+      },
+      "RuleTestRequest": {
+        "type": "object",
+        "properties": {
+          "interaction_id": {
+            "type": "string",
+            "description": "当前选择的Interaction Id。",
+            "minLength": 1
+          },
+          "config": {
+            "$ref": "#/components/schemas/RuleConfig"
+          },
+          "input": {
+            "$ref": "#/components/schemas/RuleTestInput"
+          }
+        },
+        "required": [
+          "interaction_id",
+          "config",
+          "input"
+        ]
+      },
+      "RuleConfig": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "规则类型。",
+            "enum": [
+              "fixed",
+              "custom",
+              "ai"
+            ]
+          },
+          "team_id": {
+            "type": "integer",
+            "description": "规则团队ID。"
+          },
+          "category": {
+            "type": "string",
+            "description": "规则分类ID。"
+          },
+          "name": {
+            "type": "string",
+            "description": "规则名称。"
+          },
+          "scenarios": {
+            "type": "array",
+            "description": "",
+            "items": {
+              "type": "string",
+              "description": "适用工单场景。"
+            }
+          },
+          "path": {
+            "type": "object",
+            "properties": {
+              "channel": {
+                "type": "string",
+                "description": "配置渠道。"
+              },
+              "target": {
+                "type": "string",
+                "description": "配置数据源名称。"
+              },
+              "field": {
+                "type": "array",
+                "description": "",
+                "items": {
+                  "type": "string",
+                  "description": "配置字段名。"
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "channel",
+              "target",
+              "field"
+            ]
+          },
+          "groups": {
+            "type": "array",
+            "description": "fixed类型必填。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "logic": {
+                  "type": "string",
+                  "description": "本组与下一组逻辑。",
+                  "enum": [
+                    "AND",
+                    "OR"
+                  ]
+                },
+                "rows": {
+                  "type": "array",
+                  "description": "",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "standard_id": {
+                        "type": "integer",
+                        "description": "字段对照版本ID。"
+                      },
+                      "category": {
+                        "type": "string",
+                        "description": "规则分类。"
+                      },
+                      "channel": {
+                        "type": "string",
+                        "description": "渠道。"
+                      },
+                      "target": {
+                        "type": "string",
+                        "description": "数据源。"
+                      },
+                      "field": {
+                        "type": "string",
+                        "description": "准确字段名，缺失不推测。"
+                      },
+                      "judge": {
+                        "type": "string",
+                        "description": "判断方式。",
+                        "enum": [
+                          "eq",
+                          "contains",
+                          "not_contains"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "比较值，区分大小写。"
+                      },
+                      "logic": {
+                        "type": "string",
+                        "description": "本行与下一行逻辑。",
+                        "enum": [
+                          "AND",
+                          "OR"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "standard_id",
+                      "category",
+                      "channel",
+                      "target",
+                      "field",
+                      "judge",
+                      "value",
+                      "logic"
+                    ]
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "logic",
+                "rows"
+              ]
+            },
+            "minItems": 1
+          },
+          "content": {
+            "type": "string",
+            "description": "custom时必填，自主规则正文。",
+            "minLength": 1
+          },
+          "prompt": {
+            "type": "string",
+            "description": "ai时必填，判断提示词。",
+            "minLength": 1
+          },
+          "dataScope": {
+            "type": "array",
+            "description": "",
+            "items": {
+              "type": "string",
+              "description": "当前配置的数据范围。"
+            },
+            "minItems": 1
+          },
+          "thresholds": {
+            "type": "object",
+            "properties": {
+              "improve": {
+                "type": "number",
+                "description": "试跑等级需改进起点，默认60。"
+              },
+              "pass": {
+                "type": "number",
+                "description": "试跑等级合格起点，默认70。"
+              }
+            },
+            "required": [
+              "improve",
+              "pass"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "team_id",
+          "category",
+          "scenarios"
+        ],
+        "additionalProperties": true,
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "fixed"
+                ]
+              }
+            },
+            "required": [
+              "groups"
+            ]
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "custom"
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ]
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "ai"
+                ]
+              }
+            },
+            "required": [
+              "dataScope",
+              "prompt"
+            ]
+          }
+        ]
+      },
+      "RuleTestResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "评分状态。",
+            "enum": [
+              "scored",
+              "missing",
+              "failed",
+              "not_applicable"
+            ]
+          },
+          "raw_score": {
+            "type": "number",
+            "description": "scored时必填，返回0—100标准分。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "判断依据。"
+          },
+          "evidence": {
+            "type": "array",
+            "description": "证据数组。",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "is_mock": {
+            "type": "boolean",
+            "description": "真实AI不传或false。"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "evidence"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "scored"
+                ]
+              }
+            },
+            "required": [
+              "raw_score"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "missing",
+                  "failed",
+                  "not_applicable"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "RuleSnapshot": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "description": "规则快照协议版本。",
+            "enum": [
+              "4.0"
+            ]
+          },
+          "scoring_model": {
+            "type": "string",
+            "description": "按分类内规则评分。",
+            "enum": [
+              "category_rule"
+            ]
+          },
+          "score_owner": {
+            "type": "string",
+            "description": "AI执行自动计分。",
+            "enum": [
+              "ai"
+            ]
+          },
+          "team_id": {
+            "type": "integer",
+            "description": "GSI业务团队ID。",
+            "format": "int64"
+          },
+          "team_name": {
+            "type": "string",
+            "description": "业务团队名称，可能省略。"
+          },
+          "release_id": {
+            "type": "string",
+            "description": "整套分类发布标识，原样返回为Report.rule_release_id。"
+          },
+          "source": {
+            "type": "string",
+            "description": "快照来源。",
+            "enum": [
+              "category_releases"
+            ]
+          },
+          "time_basis": {
+            "type": "string",
+            "description": "按工单关单时间选版。",
+            "enum": [
+              "ticket_close_time"
+            ]
+          },
+          "categories": {
+            "type": "array",
+            "description": "",
+            "items": {
+              "$ref": "#/components/schemas/FrozenCategory"
+            },
+            "minItems": 1
+          },
+          "rules": {
+            "type": "array",
+            "description": "分类内规则的平铺副本，不重复执行。",
+            "items": {
+              "$ref": "#/components/schemas/FrozenRule"
+            },
+            "minItems": 1
+          },
+          "rule_version_map": {
+            "type": "object",
+            "description": "规则ID到冻结内容版本的映射。",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "thresholds": {
+            "type": "object",
+            "properties": {
+              "improve": {
+                "type": "number",
+                "description": "试跑等级需改进起点，默认60。"
+              },
+              "pass": {
+                "type": "number",
+                "description": "试跑等级合格起点，默认70。"
+              }
+            },
+            "required": [
+              "improve",
+              "pass"
+            ]
+          }
+        },
+        "required": [
+          "schema_version",
+          "scoring_model",
+          "score_owner",
+          "team_id",
+          "release_id",
+          "source",
+          "time_basis",
+          "categories",
+          "rules",
+          "rule_version_map",
+          "thresholds"
+        ]
+      },
+      "RuleResult": {
+        "type": "object",
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "description": "冻结规则编号"
+          },
+          "version_no": {
+            "type": "string",
+            "description": "冻结规则版本"
+          },
+          "category_id": {
+            "type": "string",
+            "description": "冻结分类编号"
+          },
+          "raw_score": {
+            "type": "number",
+            "description": "AI返回0—100标准分，实际得分为raw_score×max_score÷100。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "awarded_score": {
+            "type": "number",
+            "description": "实际得分，不超过规则满分",
+            "minimum": 0
+          },
+          "deduction": {
+            "type": "number",
+            "description": "实际扣分；与得分之和等于规则满分",
+            "minimum": 0
+          },
+          "passed": {
+            "type": "boolean",
+            "description": "AI根据该规则配置判断是否通过；与分类passed分开。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "依据"
+          },
+          "evidence": {
+            "type": "array",
+            "description": "",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          }
+        },
+        "required": [
+          "rule_id",
+          "version_no",
+          "category_id",
+          "raw_score",
+          "awarded_score",
+          "deduction",
+          "passed",
+          "reason",
+          "evidence"
+        ]
+      },
+      "FrozenRule": {
+        "type": "object",
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "description": "规则编号，任务内唯一。"
+          },
+          "version_no": {
+            "type": "string",
+            "description": "冻结规则内容版本，如V2.0。"
+          },
+          "name": {
+            "type": "string",
+            "description": "规则名称。"
+          },
+          "kind": {
+            "type": "string",
+            "description": "规则类型。",
+            "enum": [
+              "fixed",
+              "custom",
+              "ai"
+            ]
+          },
+          "category_id": {
+            "type": "string",
+            "description": "所属一级分类编号。"
+          },
+          "max_score": {
+            "type": "number",
+            "description": "分类内本规则满分；同分类所有规则满分合计100。",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 100
+          },
+          "scenarios": {
+            "type": "array",
+            "description": "",
+            "items": {
+              "type": "string",
+              "description": "GSI配置的适用工单场景字典值。"
+            }
+          },
+          "config": {
+            "$ref": "#/components/schemas/RuleConfig"
+          }
+        },
+        "required": [
+          "rule_id",
+          "version_no",
+          "name",
+          "kind",
+          "category_id",
+          "max_score",
+          "scenarios",
+          "config"
+        ]
+      },
+      "FrozenCategory": {
+        "type": "object",
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "description": "一级分类ID。"
+          },
+          "name": {
+            "type": "string",
+            "description": "分类名称。"
+          },
+          "weight": {
+            "type": "integer",
+            "description": "分类对整单的权重百分比，所有分类合计100。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "pass_score": {
+            "type": "number",
+            "description": "分类合格线。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "max_score": {
+            "type": "number",
+            "description": "分类满分固定100。",
+            "enum": [
+              100
+            ]
+          },
+          "release_id": {
+            "type": "string",
+            "description": "该分类发布记录ID，如12。"
+          },
+          "version_no": {
+            "type": "integer",
+            "description": "分类发布版本，不是规则内容版本。",
+            "minimum": 1
+          },
+          "rules": {
+            "type": "array",
+            "description": "分类内需要执行的全部规则。",
+            "items": {
+              "$ref": "#/components/schemas/FrozenRule"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "category_id",
+          "name",
+          "weight",
+          "pass_score",
+          "max_score",
+          "release_id",
+          "version_no",
+          "rules"
+        ]
+      },
+      "CategoryResult": {
+        "type": "object",
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "description": "冻结分类编号。"
+          },
+          "score": {
+            "type": "number",
+            "description": "AI计算的分类实际得分，分类内规则awarded_score之和。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "passed": {
+            "type": "boolean",
+            "description": "是否达到冻结pass_score。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "分类整体判断依据与概括。"
+          }
+        },
+        "required": [
+          "category_id",
+          "score",
+          "passed",
+          "reason"
+        ]
+      },
+      "CatalogRelease": {
+        "type": "object",
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "description": "分类发布记录ID，十进制正整数字符串。",
+            "pattern": "^[1-9]\\d*$"
+          },
+          "version_no": {
+            "type": "integer",
+            "description": "分类发布版本号。",
+            "minimum": 1
+          },
+          "effective_at": {
+            "type": "string",
+            "description": "北京时间本地时间，允许小数秒。",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "category_id": {
+            "type": "string",
+            "description": "分类ID。"
+          },
+          "name": {
+            "type": "string",
+            "description": "发布时分类名称。"
+          },
+          "weight": {
+            "type": "number",
+            "description": "分类权重；本任务选定的分类权重总和100。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "pass_score": {
+            "type": "number",
+            "description": "分类合格线。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "max_score": {
+            "type": "number",
+            "description": "分类满分。",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "rules": {
+            "type": "array",
+            "description": "该发布内全部规则，每个规则只执行一次。",
+            "items": {
+              "$ref": "#/components/schemas/FrozenRule"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "release_id",
+          "version_no",
+          "effective_at",
+          "category_id",
+          "name",
+          "weight",
+          "pass_score",
+          "max_score",
+          "rules"
+        ]
+      },
+      "CatalogCategory": {
+        "type": "object",
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "description": "当前启用分类ID。"
+          },
+          "name": {
+            "type": "string",
+            "description": "当前分类名称；评分用所选发布的名称。"
+          },
+          "releases": {
+            "type": "array",
+            "description": "全部已生效发布，可能为空；按effective_at及数值release_id选择。",
+            "items": {
+              "$ref": "#/components/schemas/CatalogRelease"
+            }
+          }
+        },
+        "required": [
+          "category_id",
+          "name",
+          "releases"
+        ]
+      },
+      "CatalogTeam": {
+        "type": "object",
+        "properties": {
+          "bus_team_id": {
+            "type": "integer",
+            "description": "工单业务团队ID，按assigned_id账号归属确定。",
+            "minimum": 1,
+            "format": "int64"
+          },
+          "team_name": {
+            "type": "string",
+            "description": "业务团队名称。"
+          },
+          "status": {
+            "type": "string",
+            "description": "1为启用，其余值不可用于执行。"
+          },
+          "categories": {
+            "type": "array",
+            "description": "当前启用未删除分类，保持返回顺序拼接发布组合。",
+            "items": {
+              "$ref": "#/components/schemas/CatalogCategory"
+            }
+          }
+        },
+        "required": [
+          "bus_team_id",
+          "team_name",
+          "status",
+          "categories"
+        ]
+      },
+      "RuleCatalog": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "description": "规则协议版本。",
+            "enum": [
+              "4.0"
+            ]
+          },
+          "scoring_model": {
+            "type": "string",
+            "description": "评分模型。",
+            "enum": [
+              "category_rule"
+            ]
+          },
+          "score_owner": {
+            "type": "string",
+            "description": "分数计算方。",
+            "enum": [
+              "ai"
+            ]
+          },
+          "time_basis": {
+            "type": "string",
+            "description": "按子单关单时间选版。",
+            "enum": [
+              "ticket_close_time"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "分类已生效发布。",
+            "enum": [
+              "category_releases"
+            ]
+          },
+          "generated_at": {
+            "type": "string",
+            "description": "北京时间本地时间，允许小数秒。",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "thresholds": {
+            "type": "object",
+            "properties": {
+              "improve": {
+                "type": "number",
+                "description": "待改善阈值。"
+              },
+              "pass": {
+                "type": "number",
+                "description": "合格阈值。"
+              }
+            },
+            "required": [
+              "improve",
+              "pass"
+            ]
+          },
+          "teams": {
+            "type": "array",
+            "description": "全部未删除业务团队及其已生效规则；允许空数组。",
+            "items": {
+              "$ref": "#/components/schemas/CatalogTeam"
+            }
+          }
+        },
+        "required": [
+          "schema_version",
+          "scoring_model",
+          "score_owner",
+          "time_basis",
+          "source",
+          "generated_at",
+          "thresholds",
+          "teams"
+        ]
+      },
+      "RuleTestInteraction": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "主工单记录ID",
+            "nullable": false
+          },
+          "ticket_id": {
+            "type": "string",
+            "description": "Interaction工单编号，与外层interaction_id一致",
+            "nullable": false
+          },
+          "creator_id": {
+            "type": "string",
+            "description": "创建人账号",
+            "nullable": true
+          },
+          "state": {
+            "type": "string",
+            "description": "工单状态，沿用源值",
+            "nullable": true
+          },
+          "contact_type": {
+            "type": "string",
+            "description": "接触渠道，沿用源值",
+            "nullable": true
+          },
+          "create_time": {
+            "type": "string",
+            "description": "创建时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "creator_name": {
+            "type": "string",
+            "description": "创建人名称",
+            "nullable": true
+          },
+          "short_description": {
+            "type": "string",
+            "description": "工单主题",
+            "nullable": true
+          },
+          "requestor_id": {
+            "type": "string",
+            "description": "申请人账号",
+            "nullable": true
+          },
+          "location": {
+            "type": "string",
+            "description": "地点",
+            "nullable": true
+          },
+          "solution": {
+            "type": "string",
+            "description": "解决方案",
+            "nullable": true
+          },
+          "owned_by": {
+            "type": "string",
+            "description": "源工单归属",
+            "nullable": true
+          },
+          "assigned_id": {
+            "type": "string",
+            "description": "处理人账号",
+            "nullable": true
+          },
+          "work_notes": {
+            "type": "string",
+            "description": "主工单完整工作备注",
+            "nullable": true
+          },
+          "call_id": {
+            "type": "string",
+            "description": "主工单关联录音编号",
+            "nullable": true
+          },
+          "bus_team_id": {
+            "type": "integer",
+            "description": "源工单业务团队ID；可能为空",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "ticket_id",
+          "creator_id",
+          "state",
+          "contact_type",
+          "create_time",
+          "creator_name",
+          "short_description",
+          "requestor_id",
+          "location",
+          "solution",
+          "owned_by",
+          "assigned_id",
+          "work_notes",
+          "call_id",
+          "bus_team_id"
+        ],
+        "additionalProperties": true,
+        "description": "完整源记录；所列键均提供，源数据缺失时为null。"
+      },
+      "RuleTestTicket": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "关联子单记录ID",
+            "nullable": false
+          },
+          "ticket_id": {
+            "type": "string",
+            "description": "Incident或Request业务编号",
+            "nullable": false
+          },
+          "short_description": {
+            "type": "string",
+            "description": "子单主题",
+            "nullable": true
+          },
+          "category_1": {
+            "type": "string",
+            "description": "一级分类",
+            "nullable": true
+          },
+          "category_2": {
+            "type": "string",
+            "description": "二级分类",
+            "nullable": true
+          },
+          "category_3": {
+            "type": "string",
+            "description": "三级分类",
+            "nullable": true
+          },
+          "category_4": {
+            "type": "string",
+            "description": "四级分类",
+            "nullable": true
+          },
+          "location": {
+            "type": "string",
+            "description": "地点",
+            "nullable": true
+          },
+          "priority": {
+            "type": "string",
+            "description": "优先级，沿用源值",
+            "nullable": true
+          },
+          "contact_type": {
+            "type": "string",
+            "description": "接触渠道",
+            "nullable": true
+          },
+          "state": {
+            "type": "string",
+            "description": "子单状态，沿用源值",
+            "nullable": true
+          },
+          "assignment_group": {
+            "type": "string",
+            "description": "分配组",
+            "nullable": true
+          },
+          "reopen_count": {
+            "type": "integer",
+            "description": "重开次数",
+            "nullable": true
+          },
+          "reassign_count": {
+            "type": "integer",
+            "description": "转派次数",
+            "nullable": true
+          },
+          "first_contact_resolution": {
+            "type": "boolean",
+            "description": "是否首次联系解决",
+            "nullable": true
+          },
+          "parent_incident": {
+            "type": "string",
+            "description": "父事件单编号；无值为null",
+            "nullable": true
+          },
+          "ticket_type": {
+            "type": "string",
+            "description": "子单类型，沿用源值",
+            "nullable": true
+          },
+          "is_overdue": {
+            "type": "boolean",
+            "description": "是否超时",
+            "nullable": true
+          },
+          "overdue_by": {
+            "type": "string",
+            "description": "超时责任人；无值为null",
+            "nullable": true
+          },
+          "requestor_id": {
+            "type": "string",
+            "description": "申请人账号",
+            "nullable": true
+          },
+          "requestor_name": {
+            "type": "string",
+            "description": "申请人名称",
+            "nullable": true
+          },
+          "assigned_to": {
+            "type": "string",
+            "description": "处理人显示名称",
+            "nullable": true
+          },
+          "resolved_duration": {
+            "type": "integer",
+            "description": "解决耗时，沿用源数据数值及单位",
+            "nullable": true
+          },
+          "resolved_by": {
+            "type": "string",
+            "description": "解决人",
+            "nullable": true
+          },
+          "resolved_time": {
+            "type": "string",
+            "description": "解决时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "owned_by": {
+            "type": "string",
+            "description": "源工单归属",
+            "nullable": true
+          },
+          "creator_id": {
+            "type": "string",
+            "description": "创建人账号",
+            "nullable": true
+          },
+          "creator_name": {
+            "type": "string",
+            "description": "创建人名称",
+            "nullable": true
+          },
+          "create_time": {
+            "type": "string",
+            "description": "创建时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "overdue_time": {
+            "type": "string",
+            "description": "超时时间；无值为null；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "closed_by": {
+            "type": "string",
+            "description": "关单人",
+            "nullable": true
+          },
+          "close_time": {
+            "type": "string",
+            "description": "关单时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "updated_time": {
+            "type": "string",
+            "description": "更新时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "updated_by": {
+            "type": "string",
+            "description": "更新人",
+            "nullable": true
+          },
+          "assigned_id": {
+            "type": "string",
+            "description": "处理人账号",
+            "nullable": true
+          },
+          "bus_team_id": {
+            "type": "integer",
+            "description": "已校验的子单业务团队ID，与config.team_id一致",
+            "nullable": false
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleTestTicketDetail"
+            },
+            "description": "所属子单完整详情；无详情记录时为空数组。"
+          }
+        },
+        "required": [
+          "id",
+          "ticket_id",
+          "short_description",
+          "category_1",
+          "category_2",
+          "category_3",
+          "category_4",
+          "location",
+          "priority",
+          "contact_type",
+          "state",
+          "assignment_group",
+          "reopen_count",
+          "reassign_count",
+          "first_contact_resolution",
+          "parent_incident",
+          "ticket_type",
+          "is_overdue",
+          "overdue_by",
+          "requestor_id",
+          "requestor_name",
+          "assigned_to",
+          "resolved_duration",
+          "resolved_by",
+          "resolved_time",
+          "owned_by",
+          "creator_id",
+          "creator_name",
+          "create_time",
+          "overdue_time",
+          "closed_by",
+          "close_time",
+          "updated_time",
+          "updated_by",
+          "assigned_id",
+          "bus_team_id",
+          "details"
+        ],
+        "additionalProperties": true,
+        "description": "完整源记录；所列键均提供，源数据缺失时为null。"
+      },
+      "RuleTestTicketDetail": {
+        "type": "object",
+        "properties": {
+          "tickets_detail_id": {
+            "type": "integer",
+            "description": "子单详情记录ID",
+            "nullable": false
+          },
+          "tickets_id": {
+            "type": "integer",
+            "description": "所属子单记录ID，等于外层tickets[].id",
+            "nullable": false
+          },
+          "solution_kb_id": {
+            "type": "string",
+            "description": "解决方案引用知识编号，沿用源值",
+            "nullable": true
+          },
+          "work_notes": {
+            "type": "string",
+            "description": "完整工作备注",
+            "nullable": true
+          },
+          "description": {
+            "type": "string",
+            "description": "子单完整描述",
+            "nullable": true
+          },
+          "solution": {
+            "type": "string",
+            "description": "完整解决方案",
+            "nullable": true
+          },
+          "conversation": {
+            "type": "string",
+            "description": "源工单会话标识或摘要；不等同于录音转写",
+            "nullable": true
+          },
+          "ext_prop": {
+            "type": "string",
+            "description": "扩展属性原始文本，可包含JSON字符串；不作为独立字段对象",
+            "nullable": true
+          },
+          "call_id": {
+            "type": "string",
+            "description": "子单详情关联录音编号",
+            "nullable": true
+          }
+        },
+        "required": [
+          "tickets_detail_id",
+          "tickets_id",
+          "solution_kb_id",
+          "work_notes",
+          "description",
+          "solution",
+          "conversation",
+          "ext_prop",
+          "call_id"
+        ],
+        "additionalProperties": true,
+        "description": "完整源记录；所列键均提供，源数据缺失时为null。"
+      },
+      "RuleTestRecording": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "录音记录ID",
+            "nullable": false
+          },
+          "call_id": {
+            "type": "string",
+            "description": "录音编号",
+            "nullable": false
+          },
+          "ticket_id": {
+            "type": "string",
+            "description": "录音来源工单编号；可能为空",
+            "nullable": true
+          },
+          "interaction_id": {
+            "type": "string",
+            "description": "录音关联Interaction编号；历史数据可能为空",
+            "nullable": true
+          },
+          "udesk_url": {
+            "type": "string",
+            "description": "源录音URL；无值为null",
+            "nullable": true
+          },
+          "oss_key": {
+            "type": "string",
+            "description": "录音对象存储路径",
+            "nullable": true
+          },
+          "oss_url": {
+            "type": "string",
+            "description": "对象存储录音URL；无值为null",
+            "nullable": true
+          },
+          "storage_type": {
+            "type": "string",
+            "description": "存储类型，沿用源值",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "录音状态：pending/downloading/ready/failed/no_recording",
+            "nullable": false
+          },
+          "duration_sec": {
+            "type": "integer",
+            "description": "时长，单位秒",
+            "nullable": true
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "文件大小，单位字节",
+            "nullable": true
+          },
+          "agent_name": {
+            "type": "string",
+            "description": "录音座席名称",
+            "nullable": true
+          },
+          "customer_number": {
+            "type": "string",
+            "description": "客户号码；示例为虚构值",
+            "nullable": true
+          },
+          "call_begin_at": {
+            "type": "string",
+            "description": "源录音开始时间，保留源字符串格式",
+            "nullable": true
+          },
+          "call_end_at": {
+            "type": "string",
+            "description": "源录音结束时间，保留源字符串格式",
+            "nullable": true
+          },
+          "detail_json": {
+            "type": "string",
+            "description": "完整源通话详情JSON文本；无值为null",
+            "nullable": true
+          },
+          "error_message": {
+            "type": "string",
+            "description": "录音处理错误信息；无错误为null",
+            "nullable": true
+          },
+          "retry_count": {
+            "type": "integer",
+            "description": "录音重试次数",
+            "nullable": false
+          },
+          "next_retry_at": {
+            "type": "string",
+            "description": "下次重试时间；无值为null；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "downloaded_at": {
+            "type": "string",
+            "description": "录音保存完成时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": true,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "created_at": {
+            "type": "string",
+            "description": "录音记录创建时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": false,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "录音记录更新时间；北京时间本地ISO字符串，包含秒，可含小数秒。",
+            "nullable": false,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$"
+          },
+          "url": {
+            "type": "string",
+            "description": "可读取录音URL：优先非空oss_url，其次udesk_url，均无值则null",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "call_id",
+          "ticket_id",
+          "interaction_id",
+          "udesk_url",
+          "oss_key",
+          "oss_url",
+          "storage_type",
+          "status",
+          "duration_sec",
+          "size_bytes",
+          "agent_name",
+          "customer_number",
+          "call_begin_at",
+          "call_end_at",
+          "detail_json",
+          "error_message",
+          "retry_count",
+          "next_retry_at",
+          "downloaded_at",
+          "created_at",
+          "updated_at",
+          "url"
+        ],
+        "additionalProperties": true,
+        "description": "完整源记录；所列键均提供，源数据缺失时为null。"
+      },
+      "RuleTestInput": {
+        "type": "object",
+        "properties": {
+          "interaction_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "与外层interaction_id及interaction.ticket_id完全一致。"
+          },
+          "interaction": {
+            "$ref": "#/components/schemas/RuleTestInteraction"
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleTestTicket"
+            },
+            "description": "本Interaction明确关联的全部Incident/Request；无关联子单时为空数组。"
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleTestRecording"
+            },
+            "maxItems": 1,
+            "description": "本Interaction关联的录音，0或1条。无录音返回[]；URL为空或无法读取时不得编造转写。"
+          }
+        },
+        "required": [
+          "interaction_id",
+          "interaction",
+          "tickets",
+          "recordings"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

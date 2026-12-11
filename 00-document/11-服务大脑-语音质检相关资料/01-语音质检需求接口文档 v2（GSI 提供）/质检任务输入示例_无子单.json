@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "job_id": "job-demo-no-ticket",
+  "batch_id": "batch-demo",
+  "result_id": "result-demo-no-ticket",
+  "interaction_id": "IMS-DEMO-002",
+  "call_id": "call-demo-2",
+  "created_at": "2026-11-23T10:00:00+08:00",
+  "callback_url": "https://gsi.example.com/gsi-api/internal/ai/qc-callback",
+  "interaction": {
+    "ticket_id": "IMS-DEMO-002",
+    "bus_team_id": 5,
+    "state": "Closed",
+    "contact_type": "Phone",
+    "short_description": "邮箱无法登录",
+    "requestor_id": "requestor-demo",
+    "assigned_id": "agent-demo",
+    "creator_id": "creator-demo",
+    "creator_name": "示例创建人",
+    "location": "上海",
+    "solution": "重置邮箱密码后恢复",
+    "owned_by": "support-demo",
+    "create_time": "2026-11-23T09:00:00",
+    "close_time": "2026-11-23T09:40:00"
+  },
+  "tickets": [],
+  "recording": {
+    "call_id": "call-demo-2",
+    "storage_type": "obs",
+    "oss_key": "qc/recordings/call-demo-2.mp3",
+    "url": "https://storage.example.com/recording-2.mp3",
+    "udesk_url": "https://recording.example.com/call-demo-2.mp3",
+    "duration_sec": 45,
+    "size_bytes": 720000,
+    "agent_name": "示例座席",
+    "customer_number": "00000000000",
+    "begin_at": "2026-11-23 09:20:00",
+    "end_at": "2026-11-23 09:20:45",
+    "format": "mp3"
+  },
+  "assignment_context": [
+    {
+      "ticket_id": "IMS-DEMO-002",
+      "bus_team_id": 5,
+      "assigned_id": "agent-demo",
+      "team_id": 5,
+      "team_name": "示例团队",
+      "closed_at": "2026-11-23T09:40:00",
+      "release_id": "categories:1",
+      "matched_by": "interaction_close_time"
+    }
+  ],
+  "options": {
+    "language": "zh-CN",
+    "asr": "ai",
+    "rerun": false,
+    "reason": null,
+    "trigger": "manual",
+    "test_only": false
+  },
+  "bus_team_id": 5
+}

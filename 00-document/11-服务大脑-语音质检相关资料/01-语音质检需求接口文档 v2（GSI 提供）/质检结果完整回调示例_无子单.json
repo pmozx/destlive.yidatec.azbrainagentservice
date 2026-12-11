@@ -1,0 +1,43 @@
+{
+  "job_id": "job-demo-no-ticket",
+  "result_id": "result-demo-no-ticket",
+  "batch_id": "batch-demo",
+  "interaction_id": "IMS-DEMO-002",
+  "status": "succeeded",
+  "result": {
+    "schema_version": "4.0",
+    "interaction_id": "IMS-DEMO-002",
+    "job_id": "job-demo-no-ticket",
+    "result_id": "result-demo-no-ticket",
+    "rule_release_id": "categories:1",
+    "related_tickets": [],
+    "work_order_detail": {
+      "interaction": {
+        "ticket_id": "IMS-DEMO-002",
+        "bus_team_id": 5,
+        "state": "Closed",
+        "contact_type": "Phone",
+        "short_description": "邮箱无法登录",
+        "requestor_id": "requestor-demo",
+        "assigned_id": "agent-demo",
+        "creator_id": "creator-demo",
+        "creator_name": "示例创建人",
+        "location": "上海",
+        "solution": "重置邮箱密码后恢复",
+        "owned_by": "support-demo",
+        "create_time": "2026-11-23T09:00:00",
+        "close_time": "2026-11-23T09:40:00"
+      }
+    },
+    "scoring": {
+      "total_score": 80,
+      "ai_score": 80,
+      "final_grade": "一般",
+      "dimension_scores": {
+        "服务规范": 80
+      }
+    },
+    "rule_results": [],
+    "improvement_advice": "结束前确认用户可正常登录。"
+  }
+}

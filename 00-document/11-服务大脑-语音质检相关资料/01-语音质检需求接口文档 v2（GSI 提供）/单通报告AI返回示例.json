@@ -1,0 +1,276 @@
+{
+  "schema_version": "4.0",
+  "result_id": "result-demo",
+  "job_id": "job-demo",
+  "batch_id": "batch-demo",
+  "interaction_id": "IMS-DEMO-001",
+  "call_id": "call-demo",
+  "status": "completed",
+  "is_mock": false,
+  "summary": {
+    "work_order_ticket": "INC-DEMO-001",
+    "agent_name": "agent-demo",
+    "team_name": "示例团队",
+    "channel": "Phone",
+    "ticket_type": "Incident",
+    "short_description": "VPN连接异常",
+    "ai_summary": "问题已解决，座席确认恢复并致谢。",
+    "interaction_id": "IMS-DEMO-001",
+    "total_score": 80,
+    "final_grade": "一般"
+  },
+  "transcript_segments": [
+    {
+      "id": "seg-1",
+      "speaker": "座席",
+      "text": "请确认是否已恢复，谢谢您的来电",
+      "time_label": "00:45",
+      "started_at_seconds": 45,
+      "ended_at_seconds": 55
+    }
+  ],
+  "recording": {
+    "id": "call-demo",
+    "call_id": "call-demo",
+    "url": "https://storage.example.com/recording.mp3",
+    "duration_seconds": 60
+  },
+  "related_tickets": [
+    {
+      "number": "INC-DEMO-001",
+      "short_description": "VPN连接异常",
+      "ai_summary": "用户VPN连接异常，重建连接后恢复。",
+      "detail": {
+        "ticket_id": "INC-DEMO-001",
+        "bus_team_id": 5,
+        "ticket_type": "Incident",
+        "short_description": "VPN连接异常",
+        "category1": "网络",
+        "category2": "远程访问",
+        "category3": "VPN",
+        "category4": "连接失败",
+        "priority": "P2",
+        "contact_type": "Phone",
+        "state": "Closed Complete",
+        "assignment_group": "Service Desk",
+        "assigned_to": "示例座席",
+        "assigned_id": "agent-demo",
+        "requestor_id": "requestor-demo",
+        "requestor_name": "示例申请人",
+        "resolved_by": "agent-demo",
+        "resolved_time": "2026-11-23T09:25:00",
+        "create_time": "2026-11-23T09:00:00",
+        "close_time": "2026-11-23T09:30:00",
+        "updated_time": "2026-11-23T09:30:00",
+        "is_primary": true,
+        "link_source": "interaction_related",
+        "call_id": "call-demo",
+        "detail": {
+          "description": "VPN连接异常",
+          "work_notes": "检查网络并重置连接",
+          "solution": "重新建立VPN连接",
+          "solution_kb_id": "KB-0000046",
+          "conversation": "用户确认已恢复",
+          "ext_prop": "{\"source\":\"demo\"}"
+        }
+      }
+    }
+  ],
+  "work_order": {
+    "ticket_id": "INC-DEMO-001",
+    "bus_team_id": 5,
+    "ticket_type": "Incident",
+    "short_description": "VPN连接异常",
+    "category1": "网络",
+    "category2": "远程访问",
+    "category3": "VPN",
+    "category4": "连接失败",
+    "priority": "P2",
+    "contact_type": "Phone",
+    "state": "Closed Complete",
+    "assignment_group": "Service Desk",
+    "assigned_to": "示例座席",
+    "assigned_id": "agent-demo",
+    "requestor_id": "requestor-demo",
+    "requestor_name": "示例申请人",
+    "resolved_by": "agent-demo",
+    "resolved_time": "2026-11-23T09:25:00",
+    "create_time": "2026-11-23T09:00:00",
+    "close_time": "2026-11-23T09:30:00",
+    "updated_time": "2026-11-23T09:30:00",
+    "is_primary": true,
+    "link_source": "interaction_related",
+    "call_id": "call-demo",
+    "detail": {
+      "description": "VPN连接异常",
+      "work_notes": "检查网络并重置连接",
+      "solution": "重新建立VPN连接",
+      "solution_kb_id": "KB-0000046",
+      "conversation": "用户确认已恢复",
+      "ext_prop": "{\"source\":\"demo\"}"
+    },
+    "external_ticket_id": "INC-DEMO-001",
+    "agent_name": "agent-demo",
+    "channel": "Phone"
+  },
+  "work_order_detail": {
+    "interaction": {
+      "ticket_id": "IMS-DEMO-001",
+      "bus_team_id": 5,
+      "state": "Closed",
+      "contact_type": "Phone",
+      "short_description": "VPN连接异常",
+      "requestor_id": "requestor-demo",
+      "assigned_id": "agent-demo",
+      "creator_id": "creator-demo",
+      "creator_name": "示例创建人",
+      "location": "上海",
+      "solution": "重建VPN连接后恢复",
+      "owned_by": "support-demo",
+      "create_time": "2026-11-23T09:00:00",
+      "close_time": "2026-11-23T09:30:00"
+    },
+    "primary_ticket": {
+      "ticket_id": "INC-DEMO-001",
+      "bus_team_id": 5,
+      "ticket_type": "Incident",
+      "short_description": "VPN连接异常",
+      "category1": "网络",
+      "category2": "远程访问",
+      "category3": "VPN",
+      "category4": "连接失败",
+      "priority": "P2",
+      "contact_type": "Phone",
+      "state": "Closed Complete",
+      "assignment_group": "Service Desk",
+      "assigned_to": "示例座席",
+      "assigned_id": "agent-demo",
+      "requestor_id": "requestor-demo",
+      "requestor_name": "示例申请人",
+      "resolved_by": "agent-demo",
+      "resolved_time": "2026-11-23T09:25:00",
+      "create_time": "2026-11-23T09:00:00",
+      "close_time": "2026-11-23T09:30:00",
+      "updated_time": "2026-11-23T09:30:00",
+      "is_primary": true,
+      "link_source": "interaction_related",
+      "call_id": "call-demo",
+      "detail": {
+        "description": "VPN连接异常",
+        "work_notes": "检查网络并重置连接",
+        "solution": "重新建立VPN连接",
+        "solution_kb_id": "KB-0000046",
+        "conversation": "用户确认已恢复",
+        "ext_prop": "{\"source\":\"demo\"}"
+      }
+    }
+  },
+  "call_record": {
+    "external_call_id": "call-demo",
+    "agent_name": "agent-demo",
+    "channel": "Phone",
+    "duration_seconds": 60
+  },
+  "improvement_advice": "结束前确认用户可正常连接，并记录恢复时间。",
+  "scoring": {
+    "knowledge_consistency": {
+      "status": "insufficient",
+      "summary": "本样例未提供授权知识检索结果"
+    },
+    "ticket_consistency": {
+      "status": "consistent",
+      "summary": "解决方案与工作记录一致"
+    },
+    "risks": [],
+    "total_score": 80,
+    "ai_score": 80,
+    "final_grade": "一般",
+    "dimension_scores": {
+      "服务规范": 80
+    }
+  },
+  "consistency_checks": [
+    {
+      "id": "check-demo",
+      "name": "解决方案一致性",
+      "score": 100,
+      "result": "一致",
+      "remark": "工单记录与解决方案均为重新连接后恢复",
+      "scope": "ticket",
+      "source": "ai"
+    }
+  ],
+  "rule_release_id": "categories:1",
+  "score_owner": "ai",
+  "scoring_model": "category_rule",
+  "rule_results": [
+    {
+      "rule_id": "rule-confirm",
+      "version_no": "V1.0",
+      "category_id": "cat-demo",
+      "raw_score": 80,
+      "awarded_score": 48.0,
+      "deduction": 12.0,
+      "passed": true,
+      "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+      "evidence": [
+        {
+          "source_type": "audio",
+          "text": "座席确认恢复并致谢",
+          "time_label": "00:45–00:55",
+          "started_at_seconds": 45,
+          "ended_at_seconds": 55,
+          "audio_url": "https://storage.example.com/recording.mp3",
+          "transcript_text": "座席：请确认是否已恢复，谢谢您的来电。\n客户：已恢复，谢谢。"
+        },
+        {
+          "source_type": "ticket_field",
+          "text": "INC-DEMO-001 解决方案：重新建立连接",
+          "time_label": "",
+          "started_at_seconds": 0,
+          "ended_at_seconds": 0,
+          "field_name": "detail.solution",
+          "field_value": "重新建立连接"
+        }
+      ]
+    },
+    {
+      "rule_id": "rule-close",
+      "version_no": "V1.0",
+      "category_id": "cat-demo",
+      "raw_score": 80,
+      "awarded_score": 32.0,
+      "deduction": 8.0,
+      "passed": true,
+      "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+      "evidence": [
+        {
+          "source_type": "audio",
+          "text": "座席确认恢复并致谢",
+          "time_label": "00:45–00:55",
+          "started_at_seconds": 45,
+          "ended_at_seconds": 55,
+          "audio_url": "https://storage.example.com/recording.mp3",
+          "transcript_text": "座席：请确认是否已恢复，谢谢您的来电。\n客户：已恢复，谢谢。"
+        },
+        {
+          "source_type": "ticket_field",
+          "text": "INC-DEMO-001 解决方案：重新建立连接",
+          "time_label": "",
+          "started_at_seconds": 0,
+          "ended_at_seconds": 0,
+          "field_name": "detail.solution",
+          "field_value": "重新建立连接"
+        }
+      ]
+    }
+  ],
+  "category_results": [
+    {
+      "category_id": "cat-demo",
+      "score": 80,
+      "passed": true,
+      "reason": "规则整体执行较好，部分内容待完善"
+    }
+  ]
+}
