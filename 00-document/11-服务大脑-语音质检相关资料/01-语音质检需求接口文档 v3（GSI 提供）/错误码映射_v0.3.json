@@ -1,0 +1,98 @@
+{
+  "AUDIO_URL_EXPIRED": {
+    "group": "录音",
+    "message": "录音地址已失效，需重新下发地址后再质检",
+    "retryable": false,
+    "condition": "录音地址已过期或签名失效，取不到文件"
+  },
+  "AUDIO_DOWNLOAD_FAILED": {
+    "group": "录音",
+    "message": "录音下载失败：来源服务暂时不可用",
+    "retryable": true,
+    "condition": "地址有效但下载失败——限网络 / 瞬时故障；权限性 403 需先恢复授权，不按自动重试处理"
+  },
+  "AUDIO_FORMAT_UNSUPPORTED": {
+    "group": "录音",
+    "message": "音频格式不受支持：仅支持 WAV/MP3 8k–48k",
+    "retryable": false,
+    "condition": "格式 / 编码 / 采样率不在支持范围"
+  },
+  "AUDIO_TOO_LARGE": {
+    "group": "录音",
+    "message": "录音超过允许上限",
+    "retryable": false,
+    "condition": "超过体积或时长上限（上限见 C-06：≤200MB / ≤2 小时）"
+  },
+  "NO_RECORDING": {
+    "group": "录音",
+    "message": "该通话无录音文件，录音类规则无法判定",
+    "retryable": false,
+    "condition": "任务没有可用录音（对齐 06 的 `status=no_recording`）。仅在整单规则全部依赖录音时才终态失败；否则不出现在本字段，改按 Q-34 的缺失口径在报告内表达（二轮意见：无录音不应一律判整单失败）"
+  },
+  "ASR_FAILED": {
+    "group": "转写",
+    "message": "录音转写失败：转写服务不可用",
+    "retryable": true,
+    "condition": "ASR 服务调用失败或超时"
+  },
+  "TRANSCRIPT_EMPTY": {
+    "group": "转写",
+    "message": "转写文本为空，无法执行规则判定",
+    "retryable": false,
+    "condition": "转写成功但文本为空（静音 / 有效语音过短）"
+  },
+  "RULE_CATALOG_UNAVAILABLE": {
+    "group": "规则",
+    "message": "规则目录暂不可用，请稍后重试",
+    "retryable": true,
+    "condition": "04 目录连续取不到，无法定规则版本（Q-05）"
+  },
+  "RULE_RELEASE_NOT_FOUND": {
+    "group": "规则",
+    "message": "预选规则版本不存在：categories:12-21",
+    "retryable": false,
+    "condition": "`assignment_context[].release_id` 在 04 目录中不存在或已下线"
+  },
+  "RULE_SET_EMPTY": {
+    "group": "规则",
+    "message": "所选团队 / 分类当前无启用规则",
+    "retryable": false,
+    "condition": "选版结果里没有任何启用规则（团队停用或分类全禁用）"
+  },
+  "LLM_FAILED": {
+    "group": "执行",
+    "message": "规则执行失败：模型服务不可用",
+    "retryable": true,
+    "condition": "规则执行期间模型调用持续失败（重试耗尽）"
+  },
+  "JOB_TIMEOUT": {
+    "group": "执行",
+    "message": "任务执行超时，请稍后重推",
+    "retryable": true,
+    "condition": "整任务执行超时"
+  },
+  "INTERACTION_CLOSE_TIME_MISSING": {
+    "group": "受理",
+    "message": "无子单且关单时间缺失，无法选版",
+    "retryable": false,
+    "condition": "无子单且 `interaction.close_time` 为 null，选版无基准（Q-28 已裁决拒收）"
+  },
+  "TICKET_DATA_INCONSISTENT": {
+    "group": "受理",
+    "message": "多子单的处理人、业务团队或 release_id 不一致，无法合并质检",
+    "retryable": false,
+    "condition": "多子单的处理人 / 业务团队 / `release_id` 不一致，无法合并质检（Q-30 已裁决：GSI 推送前拦截、AI 侧也拒收）"
+  },
+  "CANCELLED_BY_REQUEST": {
+    "group": "终止",
+    "message": "任务已取消",
+    "retryable": false,
+    "condition": "任务被取消。本轮仅预留：契约无取消入口，我方不主动产出该态（Q-36 已裁决）"
+  },
+  "INTERNAL_ERROR": {
+    "group": "兜底",
+    "message": "服务内部错误，请稍后重试",
+    "retryable": true,
+    "condition": "未归类的内部错误（沿用知识平台同名码）"
+  }
+}

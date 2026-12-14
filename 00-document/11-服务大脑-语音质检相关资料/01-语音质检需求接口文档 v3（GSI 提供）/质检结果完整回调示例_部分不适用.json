@@ -1,0 +1,150 @@
+{
+  "job_id": "job-demo-no-ticket",
+  "result_id": "result-demo-no-ticket",
+  "batch_id": "batch-demo",
+  "interaction_id": "IMS-DEMO-002",
+  "status": "succeeded",
+  "progress": 100,
+  "result": {
+    "schema_version": "4.0",
+    "result_id": "result-demo-no-ticket",
+    "job_id": "job-demo-no-ticket",
+    "batch_id": "batch-demo",
+    "interaction_id": "IMS-DEMO-002",
+    "call_id": "call-demo-2",
+    "status": "completed",
+    "is_mock": false,
+    "summary": {
+      "work_order_ticket": null,
+      "agent_name": "agent-demo",
+      "team_name": "示例团队",
+      "channel": "Phone",
+      "ticket_type": "Interaction",
+      "short_description": "邮箱无法登录",
+      "ai_summary": "问题已解决，座席确认恢复并致谢。",
+      "interaction_id": "IMS-DEMO-002",
+      "total_score": 80,
+      "final_grade": "一般"
+    },
+    "transcript_segments": [],
+    "recording": {
+      "call_id": "call-demo-2",
+      "storage_type": "obs",
+      "oss_key": "qc/recordings/call-demo-2.mp3",
+      "url": "https://storage.example.com/recording-2.mp3",
+      "udesk_url": "https://recording.example.com/call-demo-2.mp3",
+      "duration_sec": 45,
+      "size_bytes": 720000,
+      "agent_name": "示例座席",
+      "customer_number": "00000000000",
+      "begin_at": "2026-11-23 09:20:00",
+      "end_at": "2026-11-23 09:20:45",
+      "format": "mp3"
+    },
+    "related_tickets": [],
+    "work_order": {
+      "ticket_id": "IMS-DEMO-002",
+      "bus_team_id": 5,
+      "state": "Closed",
+      "contact_type": "Phone",
+      "short_description": "邮箱无法登录",
+      "requestor_id": "requestor-demo",
+      "assigned_id": "agent-demo",
+      "creator_id": "creator-demo",
+      "creator_name": "示例创建人",
+      "location": "上海",
+      "solution": "重置邮箱密码后恢复",
+      "owned_by": "support-demo",
+      "create_time": "2026-11-23T09:00:00",
+      "close_time": "2026-11-23T09:40:00",
+      "external_ticket_id": "IMS-DEMO-002",
+      "agent_name": "agent-demo",
+      "channel": "Phone"
+    },
+    "work_order_detail": {
+      "interaction": {
+        "ticket_id": "IMS-DEMO-002",
+        "bus_team_id": 5,
+        "state": "Closed",
+        "contact_type": "Phone",
+        "short_description": "邮箱无法登录",
+        "requestor_id": "requestor-demo",
+        "assigned_id": "agent-demo",
+        "creator_id": "creator-demo",
+        "creator_name": "示例创建人",
+        "location": "上海",
+        "solution": "重置邮箱密码后恢复",
+        "owned_by": "support-demo",
+        "create_time": "2026-11-23T09:00:00",
+        "close_time": "2026-11-23T09:40:00"
+      },
+      "primary_ticket": null
+    },
+    "call_record": {},
+    "improvement_advice": "结束前确认用户可正常连接，并记录恢复时间。",
+    "scoring": {
+      "knowledge_consistency": {
+        "status": "insufficient",
+        "summary": "本样例未提供授权知识检索结果"
+      },
+      "ticket_consistency": {
+        "status": "consistent",
+        "summary": "解决方案与工作记录一致"
+      },
+      "risks": [],
+      "total_score": 80,
+      "ai_score": 80,
+      "final_grade": "一般",
+      "dimension_scores": {
+        "服务规范": 80
+      },
+      "status": "scored"
+    },
+    "consistency_checks": [],
+    "rule_release_id": "categories:1",
+    "score_owner": "ai",
+    "scoring_model": "category_rule",
+    "rule_results": [
+      {
+        "rule_id": "rule-confirm",
+        "version_no": "V1.0",
+        "category_id": "cat-demo",
+        "raw_score": 80,
+        "awarded_score": 48.0,
+        "deduction": 12.0,
+        "passed": true,
+        "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+        "evidence": [
+          {
+            "source_type": "ticket_field",
+            "text": "邮箱无法登录",
+            "field_name": "interaction.short_description",
+            "field_value": "邮箱无法登录"
+          }
+        ],
+        "status": "scored"
+      },
+      {
+        "rule_id": "rule-close",
+        "version_no": "V1.0",
+        "category_id": "cat-demo",
+        "raw_score": null,
+        "awarded_score": null,
+        "deduction": null,
+        "passed": null,
+        "reason": "本次业务场景不涉及此规则",
+        "evidence": [],
+        "status": "not_applicable"
+      }
+    ],
+    "category_results": [
+      {
+        "category_id": "cat-demo",
+        "score": 80,
+        "passed": true,
+        "reason": "规则整体执行较好，部分内容待完善",
+        "status": "scored"
+      }
+    ]
+  }
+}

@@ -126,7 +126,7 @@
 
 **Interaction** —— 一次客户服务的**主单**（服务请求本体），语音质检的任务粒度。一个 Interaction 关联 0 到多条**子单**（`tickets[]`，`ticket_type ∈ {Incident, Request, …}`）与至多一条**通话**（`recording`）。质检报告以 Interaction 为主键回挂，不以子单或通话为主键——「一通电话」不等于「一个质检对象」。
 
-**无子单质检 / 无子单质检构造（ticket-less QC）** —— v2 起 `tickets[]` 允许为空数组（`minItems: 1 → 0`）时的情形：只有关闭的 Interaction 与通话，没有任何工单可依据。它与「有子单」是选版与报告装配的两条分支而非缺省兜底——选版基准从 `tickets[].close_time` 换成 `interaction.close_time`（Q-06），GSI 侧的 `assignment_context[]` 仍有一条、其 `ticket_id` 等于 `interaction_id`、`matched_by=interaction_close_time`。报告侧的工单字段口径**已由 GSI 二轮裁决（Q-27）**：`work_order` 必填、按 `interaction` 构造、`external_ticket_id=interaction_id`；`work_order_detail` **只输出 `interaction`**（省略 `primary_ticket`）；`summary` 省略 `work_order_ticket` 键；无需改 `Report.required`。GSI 声称已补齐的无子单样例文件仍缺多个 `Report.required` 字段，属待下发材料（Q-29）。
+**无子单质检 / 无子单质检构造（ticket-less QC）** —— v2 起 `tickets[]` 允许为空数组（`minItems: 1 → 0`）时的情形：只有关闭的 Interaction 与通话，没有任何工单可依据。它与「有子单」是选版与报告装配的两条分支而非缺省兜底——选版基准从 `tickets[].close_time` 换成 `interaction.close_time`（Q-06），GSI 侧的 `assignment_context[]` 仍有一条、其 `ticket_id` 等于 `interaction_id`、`matched_by=interaction_close_time`。报告侧的工单字段口径**已由 GSI 二轮裁决（Q-27）**：`work_order` 必填、按 `interaction` 构造、`external_ticket_id=interaction_id`；`work_order_detail` **只输出 `interaction`**（省略 `primary_ticket`）；`summary` 省略 `work_order_ticket` 键；无需改 `Report.required`。无子单回调样例**已由 GSI 随 v3 补齐（Q-29 三轮）**：`质检结果完整回调示例_无子单.json` 从 43 行扩到 157 行、`Report` 必填字段齐全；无子单及规则全不适用场景均须**逐条返回冻结规则结果，不得用空数组或省略规则来表达不适用**。
 
 **规则发布标识（rule_release_id）** —— 一次任务实际生效的规则版本组合，报告原样回传、GSI 用来反查规则配置。字面构成已裁决（Q-01）：`"categories:"` 前缀 + 各启用分类的 `release_id`，多分类按选版时启用分类的顺序以 **`-`** 连接，示例 `categories:12-21`。它与 04 目录里的**分类发布 ID**（`CatalogRelease.release_id`，纯数字）不是一个东西：后者是目录侧的单分类主键，前者是任务侧跨分类的组合键。
 
@@ -142,6 +142,32 @@
 
 **回测数据（backtest / `test_only=true`）** —— 01 提交时 `options.test_only=true` 的任务：走完整规则集、照常出 `Report` 并经 03 回调，仅用于本地 / 联调的历史重跑（Q-02）。与 06「试跑」是两条链路。GSI 二轮已裁决（Q-31）：回测结果**不计入对外业务统计与绩效**——对外取数需按 `test_only` 过滤，它仍是完整报告、只是不进统计口径。
 
-**无有效评分（no valid score）** —— 整单所选规则全部为 `not_applicable`（对本通均不适用）时的报告形态：`score = Σ awarded_score ÷ Σ max_score` 的分母为空，此时**不给出分数**、标「无有效评分」且不计绩效（Q-34 二轮裁决）。它与 `missing`（按 0 分计入分母）不同——`not_applicable` 是把规则从分母**剔除**而非按满分或 0 分处理（此处否决了我方原「按满分记」推荐口径）。整分类全不适用时该分类**剔除分类权重**。空分数的具体契约表达（`total_score=null` 一类）尚待 GSI 固化（Q-34 待补）。
+**无有效评分（no valid score）** —— 整单所选规则全部为 `not_applicable`（对本通均不适用）时的报告形态：`score = Σ awarded_score ÷ Σ max_score` 的分母为空，此时**不给出分数**、标「无有效评分」且不计绩效（Q-34）。它与 `missing`（按 0 分计入分母）不同——`not_applicable` 是把规则从分母**剔除**而非按满分或 0 分处理（此处否决了我方原「按满分记」推荐口径）。整分类全不适用时该分类**剔除分类权重**。空分数的契约表达**已由 v3 定形（Q-34 三轮）**：`scoring.status=not_scored`，`total_score` / `ai_score` / `summary.total_score` 三处均为 `null`，`final_grade` 记「无有效评分」，且不发布绩效结果；样例见 v3 `质检结果完整回调示例_全部不适用.json`。
+
+**规则级状态（rule status）与 `scoring_policy`** —— v3 起报告 `rule_results[].status` 正式启用（**推翻二轮「本轮不启用状态字段」的口径**），枚举三值 `scored` / `missing` / `not_applicable`：`scored` 带数值、`missing` 计 0 分入分母、`not_applicable` 剔除分母且其 `raw_score`/`awarded_score`/`deduction`/`passed` 显式 `null`、由 `reason` 说明不适用（技术失败不得包装成成功规则，故报告侧无 `failed`）。06 试跑的 `RuleTestResult.status` 仍是四值（多一个 `failed`），与报告侧不对称（Q-38）。整单启用该剔除口径由 01 入参 `scoring_policy=exclude_not_applicable_v1` 冻结（v3 新增；缺省沿用 v2 旧口径、不得自行补值，Q-39）。`category_results[].status` / `scoring.status` 见上条「无有效评分」。
 
 **时间口径（Beijing wall-clock）** —— 契约里「北京时间本地字符串」字段的解释与序列化规则（C-07 二轮裁决）：严格要求双方服务器时钟同步；不带时区后缀的本地时间串一律按 **UTC+08:00 墙钟**解释；**出站不额外拼接 `+08:00`**（禁止 `astimezone().isoformat()` 一类自动带偏移），以保持与入参字面一致。
+
+## 旅程预测（AI 预测系统）
+
+术语对应契约字段与问题清单指针详见 `00-document/21-服务大脑-AI 预测系统相关资料/`；此处只钉叫法与边界。本子域与知识库、语音质检并列：管员工旅程推进的阶段判定与任务推荐，不管文档证据、不管通话评分。
+
+**旅程（journey）/ 旅程模板（journey template）** —— 一类员工办理路径的定义（如「新员工 IT 准备」），由阶段与任务节点组成，按部门与岗位范围匹配员工。模板是定义，不是员工的办理记录；`template_id` 指向它。
+
+**旅程实例（journey instance）** —— 某员工在某入职周期内被分配的一条旅程的办理记录，按「员工、入职周期、模板」唯一创建或复用；刷新、重试、多标签页都复用同一实例。`journey_instance_id` 指向它。不同旅程可并行；正式返聘开新入职周期，历史周期保留。
+
+**入职周期（cycle）** —— 员工一段在职历程的边界（入职到离职，返聘另起一段），旅程实例与事实快照都绑定到它。`cycle_ref` 指向它。
+
+**阶段（stage）** —— 旅程内按配置顺序排列的办理段落（入职首日、第一周……）。当前阶段按「最早仍有适用必需任务未完成的阶段」选出；跨阶段提前开放的任务保留其真实阶段归属，不提前挪阶段。
+
+**任务卡（card）** —— AI 向员工推荐的一个可办理任务：节点与实例引用、所属阶段、标题、指引、推荐原因、建议操作。卡片按推荐顺序返回 0 至多张；**卡片不授予办理权限**，办理校验始终在 GSI。卡片类型（`cards[].type`，样例仅见 TASK）与请求类型（入参 `type`，1 首页/提问/点卡、2 快捷链接）是两个不同的 type，不混用。
+
+**任务定义与任务引用（node_id / task_ref）** —— `node_id` 指向配置里的任务节点定义（模板侧，全员相同）；`task_ref` 指向员工自己的任务办理记录（实例侧，因人而异）。推荐用 task_ref，关联定义用 node_id，两者不互相替代。
+
+**配置版本（config_version）** —— 一次请求绑定的旅程配置快照标识，AI 经它回查配置并可按版本缓存。它与规则自身的 `version` 不是一个东西：后者是单条规则的版本字段。
+
+**事实快照引用（facts_ref）** —— GSI 为一次请求签发的不可猜测引用，绑定员工入职周期、配置版本与有效期；AI 经它读取同一时点的任务完成事实、设备与员工属性。快照过期后由 GSI 重取并以新请求编号重发，AI 不自行续期。
+
+**Chat 场景（chat scene）** —— 契约入参 `scene`：HOME（打开首页）或 CHAT（提问与卡片追问）。**与「模型与提示词」分区的「场景（scene）」不是同一概念**：后者是本服务内部的提示词装配调用点（kb-answer 等），前者是 DEC 契约的请求场景字段，两者不互换叫法。
+
+**回查（callback query）** —— AI 以 `ai-service` 身份向 GSI 发起的签名 GET 查询（配置回查 / 事实回查），与 GSI 以 `gsi-service` 身份发起的正向调用方向相反；两个方向各用一套密钥，签名身份填调用方自己。
