@@ -126,16 +126,22 @@
 
 **Interaction** —— 一次客户服务的**主单**（服务请求本体），语音质检的任务粒度。一个 Interaction 关联 0 到多条**子单**（`tickets[]`，`ticket_type ∈ {Incident, Request, …}`）与至多一条**通话**（`recording`）。质检报告以 Interaction 为主键回挂，不以子单或通话为主键——「一通电话」不等于「一个质检对象」。
 
-**无子单质检（ticket-less QC）** —— v2 起 `tickets[]` 允许为空数组（`minItems: 1 → 0`）时的情形：只有关闭的 Interaction 与通话，没有任何工单可依据。它与「有子单」是选版与报告装配的两条分支而非缺省兜底——选版基准从 `tickets[].close_time` 换成 `interaction.close_time`（Q-06），GSI 侧的 `assignment_context[]` 仍有一条、其 `ticket_id` 等于 `interaction_id`、`matched_by=interaction_close_time`。无子单时报告侧的工单字段取值口径尚未由 GSI 裁决，见 Q-27（🔴）。
+**无子单质检 / 无子单质检构造（ticket-less QC）** —— v2 起 `tickets[]` 允许为空数组（`minItems: 1 → 0`）时的情形：只有关闭的 Interaction 与通话，没有任何工单可依据。它与「有子单」是选版与报告装配的两条分支而非缺省兜底——选版基准从 `tickets[].close_time` 换成 `interaction.close_time`（Q-06），GSI 侧的 `assignment_context[]` 仍有一条、其 `ticket_id` 等于 `interaction_id`、`matched_by=interaction_close_time`。报告侧的工单字段口径**已由 GSI 二轮裁决（Q-27）**：`work_order` 必填、按 `interaction` 构造、`external_ticket_id=interaction_id`；`work_order_detail` **只输出 `interaction`**（省略 `primary_ticket`）；`summary` 省略 `work_order_ticket` 键；无需改 `Report.required`。GSI 声称已补齐的无子单样例文件仍缺多个 `Report.required` 字段，属待下发材料（Q-29）。
 
 **规则发布标识（rule_release_id）** —— 一次任务实际生效的规则版本组合，报告原样回传、GSI 用来反查规则配置。字面构成已裁决（Q-01）：`"categories:"` 前缀 + 各启用分类的 `release_id`，多分类按选版时启用分类的顺序以 **`-`** 连接，示例 `categories:12-21`。它与 04 目录里的**分类发布 ID**（`CatalogRelease.release_id`，纯数字）不是一个东西：后者是目录侧的单分类主键，前者是任务侧跨分类的组合键。
 
 **冻结（frozen rule snapshot）** —— 任务执行时把 04 目录选版结果**快照**成一份不可变的 `RuleSnapshot`（`schema_version=4.0` / `scoring_model=category_rule` / `time_basis=ticket_close_time` / `categories[]` / `rules[]` / `rule_version_map`），此后 ASR、规则判定、计分、回调全部读这份快照，即使 GSI 侧规则被再次发布也不追改。冻结是**任务级**的：一个 `job_id` 一份，跨任务不共享。契约里 `RuleSnapshot` 有 schema 定义但 5 个接口都不直接返回，属于 AI 侧内部落库口径。
 
-**选版（release selection）** —— 依据 `TaskInput.bus_team_id` 与关单时间，在 04 目录的 `CatalogTeam.categories[].releases[]` 里定位**当时生效**的那条 `CatalogRelease`。判据是「`effective_at ≤ close_time` 且 `release_id` 数值最大」。关单时间的取法已裁决（Q-06）：**有子单时逐子单各按自己的 `tickets[].close_time` 选版**，`is_primary` 只用于主展示、不参与选版；**无子单时（v2 起 `tickets` 允许为空）按 `interaction.bus_team_id` + `interaction.close_time` 选版**。选版与冻结是两步：先选出版本、再冻结成快照。`assignment_context[].release_id` 是 GSI 侧的预选结果，预选与 AI 侧目录重算不一致时**以 GSI 预选为准**（Q-06）。多子单的处理人或 `release_id` 不一致时由 GSI 侧拒绝合并，不会推给 AI；落点与错误码见 Q-30。
+**选版（release selection）** —— 依据 `TaskInput.bus_team_id` 与关单时间，在 04 目录的 `CatalogTeam.categories[].releases[]` 里定位**当时生效**的那条 `CatalogRelease`。判据是「`effective_at ≤ close_time` 且 `release_id` 数值最大」。关单时间的取法已裁决（Q-06）：**有子单时逐子单各按自己的 `tickets[].close_time` 选版**，`is_primary` 只用于主展示、不参与选版；**无子单时（v2 起 `tickets` 允许为空）按 `interaction.bus_team_id` + `interaction.close_time` 选版**。选版与冻结是两步：先选出版本、再冻结成快照。`assignment_context[].release_id` 是 GSI 侧的预选结果，预选与 AI 侧目录重算不一致时**以 GSI 预选为准**（Q-06）。多子单的处理人（`assigned_id`）、业务团队或 `release_id` 不一致时，GSI 侧推送前拦截，**且 AI 侧也需拒收**（Q-30 二轮裁决，否决我方原「只告警不拒收」口径），固定 `reason=TICKET_DATA_INCONSISTENT`；落点与错误码见 Q-30 / `04` 交付稿。
 
 **试跑（06 rule test）** —— GSI 侧配置规则时的**同步**验证通道：单条规则 + 单通样本，同步返回一条 `RuleTestResult`，不走 03 回调、不落正式台账、不占用 `job_id`、不产生 `Report`。与**正式质检**（01 批量异步）是两条完全独立的链路：数据结构不同（`RuleTestResult` vs `Report`）、生命周期不同（同步 vs 回调）、幂等口径不同（无 `job_id`）。`01.options.test_only=true` 已裁决（Q-02）**不属于**试跑：它仍走完整规则集、照常出报告并经 03 回调，只是用于历史回测，与 06 是两条不同链路。
 
 **座席 / 处理人** —— 报告里被评估对象在不同上下文里的三种字段：`tickets[].assigned_id`（**用户 ID**，稳定主键）、`tickets[].assigned_to`（**用户名**，登录名或工号）、`agent_name`（**显示名**，UI 呈现，出现在 `summary` / `work_order` / `call_record` / `recording` 四处）。三者语义分层不重叠：ID 用来关联、用户名用来对齐账号体系、显示名用来看。**不推测、不互相填充**——某处缺失就返回 `null`，不得从另外两处反查补齐；三处优先级与是否允许回填见 Q-26。
 
 **数据使用范围（dataScope）** —— `kind="ai"` 规则里声明本条规则**允许使用哪些数据类别**（如「工单全部字段」「通话转录」）的清单。它是 AI 侧执行 `prompt` 时的**边界约束**，不是提示词的一部分：`dataScope` 之外的数据不得进入 LLM 上下文，也不得作为证据。契约层明确「当前契约不授予全库知识检索权限」，因此 06 试跑的 `evidence[].source_type` 只允许 `audio` / `ticket_field`，`knowledge` 不产出（Q-11，GSI 已原则同意）。
+
+**回测数据（backtest / `test_only=true`）** —— 01 提交时 `options.test_only=true` 的任务：走完整规则集、照常出 `Report` 并经 03 回调，仅用于本地 / 联调的历史重跑（Q-02）。与 06「试跑」是两条链路。GSI 二轮已裁决（Q-31）：回测结果**不计入对外业务统计与绩效**——对外取数需按 `test_only` 过滤，它仍是完整报告、只是不进统计口径。
+
+**无有效评分（no valid score）** —— 整单所选规则全部为 `not_applicable`（对本通均不适用）时的报告形态：`score = Σ awarded_score ÷ Σ max_score` 的分母为空，此时**不给出分数**、标「无有效评分」且不计绩效（Q-34 二轮裁决）。它与 `missing`（按 0 分计入分母）不同——`not_applicable` 是把规则从分母**剔除**而非按满分或 0 分处理（此处否决了我方原「按满分记」推荐口径）。整分类全不适用时该分类**剔除分类权重**。空分数的具体契约表达（`total_score=null` 一类）尚待 GSI 固化（Q-34 待补）。
+
+**时间口径（Beijing wall-clock）** —— 契约里「北京时间本地字符串」字段的解释与序列化规则（C-07 二轮裁决）：严格要求双方服务器时钟同步；不带时区后缀的本地时间串一律按 **UTC+08:00 墙钟**解释；**出站不额外拼接 `+08:00`**（禁止 `astimezone().isoformat()` 一类自动带偏移），以保持与入参字面一致。
