@@ -282,7 +282,10 @@ def idempotency_payload(payload: JsonValue) -> JsonValue:
 
 
 def idempotent_guard(
-    scope: str, *, verify_existing: VerifyExisting | None = None
+    scope: str,
+    *,
+    verify_existing: VerifyExisting | None = None,
+    extract_id: Callable[[Any], str | None] | None = None,
 ) -> Callable[[Request], AsyncGenerator[Reservation, None]]:
     """按幂等域生成依赖：预约 → 交给路由 → 成功登记结果 / 失败释放。
 
@@ -302,6 +305,7 @@ def idempotent_guard(
     Args:
         scope: 幂等域标识，决定从正文哪个字段取幂等键。
         verify_existing: 可选的回放前存活校验；返回 False 时作废台账、按首次请求重新受理。
+        extract_id: 可选的自定义幂等键抽取器（批量接口的幂等键不在顶层）；不传时按 scope 从固定的 job_id / request_id / event_id 字段取。
 
     Returns:
         Callable[[Request], AsyncGenerator[Reservation, None]]: 可直接交给 ``Depends()`` 的依赖。
@@ -309,7 +313,7 @@ def idempotent_guard(
 
     async def dependency(request: Request) -> AsyncGenerator[Reservation, None]:
         payload = await get_json_body(request)
-        biz_id = extract_biz_id(scope, payload)
+        biz_id = extract_id(payload) if extract_id is not None else extract_biz_id(scope, payload)
         if not biz_id:
             raise ContractApiError(
                 INVALID_REQUEST,

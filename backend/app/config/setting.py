@@ -491,6 +491,15 @@ class Settings(BaseSettings):
     CONTRACT_IDEMPOTENCY_TTL_DAYS: int = Field(default=90, description="幂等台账保留天数（墓碑不清理）；契约同步查询窗口 30 分钟")
     CONTRACT_TENANT_ID: str = Field(default="gsi-default", description="契约固定租户（v2.1 口径）")
 
+    # ==================== 语音质检出站（ADR-0013：app/core/clients/gsi_contract.py） ====================
+    GSI_CONTRACT_BASE_URL: str = Field(default="", description="GSI 契约服务地址；留空＝未配置，出站调用直接失败")
+    GSI_CONTRACT_CLIENT_ID: str = Field(default="ai-service", description="我方出站调用标识（X-AI-Client-Id）")
+    GSI_CONTRACT_SHARED_SECRET: str = Field(
+        default="", description="出站签名共享密钥；留空＝未配置，出站调用直接失败（不静默降级）"
+    )
+    GSI_CONTRACT_TIMEOUT: float = Field(default=10.0, description="语音质检出站请求超时（秒）")
+    QC_RULE_JUDGE_TIMEOUT: float = Field(default=60.0, description="语音质检规则判定场景的整体预算（秒）")
+
     @model_validator(mode="after")
     def _require_database_password(self) -> "Settings":
         """必填校验：非 sqlite 时口令不能为空。

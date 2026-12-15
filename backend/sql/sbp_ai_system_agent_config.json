@@ -50,5 +50,18 @@
     "enabled": true,
     "is_default": false,
     "sort": 30
+  },
+  {
+    "agent_key": "qc-rule-judge",
+    "agent_name": "规则判定",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "qc_rule_judge",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "语音质检规则判定：骨架 qc_rule_judge，判定结果以三态形状写回步骤台账；不装配成图，经 AgentRuntime.scene 取用。",
+    "enabled": true,
+    "is_default": false,
+    "sort": 40
   }
 ]

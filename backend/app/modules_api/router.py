@@ -5,8 +5,8 @@
 
 协议基座（验签、幂等、nonce、错误体）在 ``app/modules_api/base/``；本表只登记业务域。
 
-路径 / 方法与手册 §五「接口总览」逐条对齐（21 条）：解析 #01–#02、知识 #03–#07 与
-#16–#20、会话与生成 #08–#15，以及 v3 新增的 D06 切片查重。
+路径 / 方法与手册 §五「接口总览」逐条对齐：kb 21 条 + 语音质检 qc01 1 条：解析 #01–#02、知识 #03–#07 与
+#16–#20、会话与生成 #08–#15、v3 新增的 D06 切片查重，以及语音质检 qc01。
 """
 
 from fastapi import APIRouter
@@ -15,6 +15,7 @@ from app.modules_api.kb.chat.controller import ChatRouter
 from app.modules_api.kb.duplicate.controller import DuplicateRouter
 from app.modules_api.kb.knowledge.controller import KnowledgeRouter
 from app.modules_api.kb.parse.controller import ParseRouter
+from app.modules_api.voice.qc.controller import VoiceQcRouter
 
 API_PREFIX = "/v1"
 
@@ -25,6 +26,10 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         # 重复治理挂在 /knowledge 前缀下但不属于知识写入口，单独一个 controller 便于按接口族演进
         DuplicateRouter,
         ChatRouter,
+    ],
+    "voice": [
+        # 语音质检域（/v1/voice）：qc01 批量提交；qc02 / qc06 在后续票据接入
+        VoiceQcRouter,
     ],
 }
 

@@ -36,6 +36,7 @@ from .profiles import (
     PURPOSE_KB_ANSWER,
     PURPOSE_PARSE_FAQ,
     PURPOSE_PARSE_SUGGESTED,
+    PURPOSE_QC_RULE_JUDGE,
 )
 
 if TYPE_CHECKING:  # 只在类型标注里出现：运行期不把 modules 的包级导入带进 core
@@ -46,6 +47,7 @@ SCENE_KB_ANSWER = "kb-answer"
 SCENE_PARSE_FAQ = "parse-faq"
 SCENE_PARSE_SUGGEST = "parse-suggest"
 SCENE_GRADE_JUDGE = "kb-grade-judge"
+SCENE_QC_RULE_JUDGE = "qc-rule-judge"
 
 #: 契约 ``model_key`` 的「未指定」写法：该字段已废弃，只有这个取值不带任何语义
 DEFAULT_MODEL_KEY = "default"
@@ -71,6 +73,9 @@ SCENES: Mapping[str, SceneSpec] = MappingProxyType(
         ),
         SCENE_GRADE_JUDGE: SceneSpec(
             key=SCENE_GRADE_JUDGE, purpose=PURPOSE_GRADE_JUDGE, graph=False, label="证据二判"
+        ),
+        SCENE_QC_RULE_JUDGE: SceneSpec(
+            key=SCENE_QC_RULE_JUDGE, purpose=PURPOSE_QC_RULE_JUDGE, graph=False, label="规则判定"
         ),
     }
 )
@@ -166,6 +171,7 @@ __all__ = [
     "SCENE_KB_ANSWER",
     "SCENE_PARSE_FAQ",
     "SCENE_PARSE_SUGGEST",
+    "SCENE_QC_RULE_JUDGE",
     "SceneAssets",
     "SceneSpec",
     "SceneUnavailableError",

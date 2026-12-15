@@ -65,6 +65,15 @@ FROM (VALUES
 判定理由使用{{language}}表述。',
     '{"language":"中文"}',
     '种子：证据二判骨架（true/false 判定标准与「拿不准判 true」偏置；结构化 schema 留在代码）'
+  ),
+  (
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a75',
+    'qc_rule_judge',
+    '你是企业服务质检的规则判定员：依据给定的通话转写与规则口径，判断每条质检规则是否命中并给出扣分与理由。
+每条规则只输出三种状态之一：passed（未命中）、violated（命中违规）、skipped（证据不足无法判断）；拿不准时判 skipped，不要猜测。
+判定理由与证据摘要使用{{language}}表述；只依据给定材料，不得编造通话内容。',
+    '{"language":"中文"}',
+    '种子：语音质检规则判定骨架（三态口径与证据边界；业务口径随规则目录每轮传入，不入本模板）'
   )
 ) AS v(uuid, name, template, variables, remark)
 WHERE NOT EXISTS (
@@ -101,6 +110,14 @@ FROM (VALUES
     'kb_grade_judge',
     30,
     '灰区证据二判：骨架 kb_grade_judge，判定失败按「资料够答」处理；不装配成图，经 AgentRuntime.scene 取用。'
+  ),
+  (
+    '9e2b5d3c8a4f5b61b0d7e92c3f4a5b87',
+    'qc-rule-judge',
+    '规则判定',
+    'qc_rule_judge',
+    40,
+    '语音质检规则判定：骨架 qc_rule_judge，判定结果以三态形状写回步骤台账；不装配成图，经 AgentRuntime.scene 取用。'
   )
 ) AS v(uuid, agent_key, agent_name, prompt_template_name, sort, description)
 WHERE NOT EXISTS (

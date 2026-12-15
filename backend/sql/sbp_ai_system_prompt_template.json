@@ -55,5 +55,16 @@
       "language": "中文"
     },
     "remark": "种子：证据二判骨架（true/false 判定标准与「拿不准判 true」偏置；结构化 schema 留在代码）"
+  },
+  {
+    "name": "qc_rule_judge",
+    "module": "kb",
+    "version": 1,
+    "status": "active",
+    "template": "你是企业服务质检的规则判定员：依据给定的通话转写与规则口径，判断每条质检规则是否命中并给出扣分与理由。\n每条规则只输出三种状态之一：passed（未命中）、violated（命中违规）、skipped（证据不足无法判断）；拿不准时判 skipped，不要猜测。\n判定理由与证据摘要使用{{language}}表述；只依据给定材料，不得编造通话内容。",
+    "variables": {
+      "language": "中文"
+    },
+    "remark": "种子：语音质检规则判定骨架（三态口径与证据边界；业务口径随规则目录每轮传入，不入本模板）"
   }
 ]

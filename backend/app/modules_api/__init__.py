@@ -15,11 +15,13 @@ app/modules_api/
 │   ├── idempotency.py         # 三类幂等域适配
 │   ├── schema.py              # 通用请求体
 │   └── test_utils/            # 签名头 / 整包摘要辅助路由（CONTRACT_TEST_ENABLE）
-└── kb/                        # 知识平台子模块
-    ├── parse/                 # #01–#02
-    ├── knowledge/             # #03–#07、#16–#20
-    ├── duplicate/             # 重复治理
-    └── chat/                  # #08–#15
+├── kb/                        # 知识平台子模块
+│   ├── parse/                 # #01–#02
+│   ├── knowledge/             # #03–#07、#16–#20
+│   ├── duplicate/             # 重复治理
+│   └── chat/                  # #08–#15
+└── voice/                     # 语音质检子模块
+    └── qc/                    # qc01–qc06
 ```
 
 协议口径只写一份：新增业务域时直接用 `base.common.make_contract_router()` 构造 Router，
@@ -38,14 +40,18 @@ from .router import DOMAIN_CONTROLLERS, api_router
 
 
 def register_api(app: FastAPI) -> None:
-    """挂载 `/v1` 契约路由（CONTRACT_V1_ENABLE=false 时整体跳过）。"""
+    """挂载 `/v1` 契约路由（CONTRACT_V1_ENABLE=false 时整体跳过）。
+
+    Args:
+        app: 应用实例，路由挂到它的根上。
+    """
     if not settings.CONTRACT_V1_ENABLE:
         logger.info("==== 契约 /v1 未启用（CONTRACT_V1_ENABLE=false）====")
         return
 
     app.include_router(api_router)
     logger.info(
-        "==== 契约 /v1 已挂载：20 条路由 client_id={} 时间窗 ±{}ms nonce TTL {}s ====",
+        "==== 契约 /v1 已挂载：22 条路由 client_id={} 时间窗 ±{}ms nonce TTL {}s ====",
         settings.CONTRACT_V1_CLIENT_ID,
         settings.CONTRACT_CLOCK_SKEW_MS,
         settings.CONTRACT_NONCE_TTL_SECONDS,
