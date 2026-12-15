@@ -6,6 +6,7 @@
 
 import pytest
 
+from app.bootstrap import MODULE_BOOTSTRAPS
 from app.startup import (
     SHUTDOWN_STEPS,
     STARTUP_STEPS,
@@ -93,3 +94,8 @@ def test_shutdown_step_order_is_pinned() -> None:
         "出站客户端关闭",
         "数据库连接池释放",
     ]
+
+
+def test_module_bootstrap_order_is_pinned() -> None:
+    """域建表顺序即契约：kb（pgvector 表）在前，voice 重建后重新登记在列。"""
+    assert [module for module, _ in MODULE_BOOTSTRAPS] == ["kb", "system", "voice"]

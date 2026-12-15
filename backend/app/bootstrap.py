@@ -18,13 +18,14 @@ from collections.abc import Awaitable, Callable
 from app.core.logger import logger
 from app.modules.kb.bootstrap import ensure_tables as ensure_kb
 from app.modules.system.bootstrap import ensure_tables as ensure_system
+from app.modules.voice.bootstrap import ensure_tables as ensure_voice
 
-# 域的调用顺序：kb 域在前（分片表含 pgvector 列，须在 vector 扩展就绪后建；见 app/__init__.py）
-# voice 域 2026-12 起按 GSI v3 契约重建，旧 8 张表建模已移除；新表设计文档见
-# 00-document/11-服务大脑-语音质检相关资料/03-技术方案与实现设计/，实施代码落地时按本约定回归登记。
+# 域的调用顺序：kb 域在前（分片表含 pgvector 列，须在 vector 扩展就绪后建；见 app/__init__.py）；
+# voice 域 2026-12 按 GSI v3 契约重建后重新登记（7 张新表，旧 8 张表的清理由手工脚本负责）。
 MODULE_BOOTSTRAPS: tuple[tuple[str, Callable[[], Awaitable[list[str]]]], ...] = (
     ("kb", ensure_kb),
     ("system", ensure_system),
+    ("voice", ensure_voice),
 )
 
 
