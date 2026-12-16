@@ -283,9 +283,9 @@ async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch
     assert answer == "按 [1] 办理。"
 
     parts: list[str] = []
-    frames = [
-        frame
-        async for frame in service._delta_frames(
+    deltas = [
+        delta
+        async for delta in service._stream_answer(
             session_id="s-1",
             question="如何申请 VPN？",
             prompt_text="只依据参考资料回答。",
@@ -300,6 +300,6 @@ async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch
             profile=build_profile(PURPOSE_KB_ANSWER, key="stub-model", model="stub-model"),
         )
     ]
-    assert [frame["data"]["text"] for frame in frames] == ["按 [1] ", "办理。"]
-    assert [frame["data"]["seq"] for frame in frames] == [1, 2]
+    assert [delta.text for delta in deltas] == ["按 [1] ", "办理。"]
+    assert [delta.seq for delta in deltas] == [1, 2]
     assert "".join(parts) == "按 [1] 办理。"

@@ -11,15 +11,14 @@
 4. **不可验证的引用不返回**：回查不到切片原文（切片已删）或没有足够证据时不返回
    citations / source_snapshots，宁可真话「没找到」，也不给 GSI 一份校验不过的来源清单。
 
-两种出口共用同一套编排：``completion`` 一次性返回（契约 #14 / 管理端 /ask），
-``completion_stream`` 逐帧返回（管理端 /ask/stream）。差别只有「怎么把答案交给调用方」——
-检索、拒答、引用、落库、迟到丢弃全部是同一份代码，不存两套口径；
-「模型生成」这一个动作本身在 :mod:`.generation` 的接缝背后，编排只问它要答案。
+两种出口共用同一套编排（唯一实现见 :mod:`.turn`）：``completion`` 一次性返回（契约 #14 /
+管理端 /ask），``completion_stream`` 逐帧返回（管理端 /ask/stream）——两者只是薄 adapter：
+把自身的 IO 步骤绑成协作者、各自消费 ``run_turn`` 的事件（一个只读最终结果，一个把里程碑
+映射成 SSE 帧与错误码）。检索、二判、拒答、引用、预算、落库、迟到丢弃全部在 ``turn.py``
+里只写一遍；「模型生成」这一个动作本身在 :mod:`.generation` 的接缝背后，编排只问它要答案。
 """
 
-import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
@@ -28,15 +27,13 @@ from fastapi import status as http_status
 
 from app.config.setting import settings
 from app.core.agents import SCENE_KB_ANSWER, ModelProfile, get_agent_runtime
-from app.core.chat.cite import cited_indexes, sanitize_citations
+from app.core.chat.cite import sanitize_citations
 from app.core.chat.judge import judge_sufficiency
 from app.core.chat.streaming import (
-    TICK,
     StreamInterruptedError,
     StreamTimeoutError,
     close_stream,
     iter_stream,
-    iter_with_heartbeat,
 )
 from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
@@ -67,8 +64,6 @@ from .generation import GenerationRequest, get_answer_generator
 from .observability import ChatTurnObservation
 from .prompt import recall_block
 from .schema import (
-    FINISH_NO_EVIDENCE,
-    FINISH_STOP,
     NO_EVIDENCE_ANSWER,
     REASON_SOURCE_UNAVAILABLE,
     ChatEvidence,
@@ -77,39 +72,24 @@ from .schema import (
     HistoryPage,
     display_citation,
 )
+from .turn import (
+    AnswerReady,
+    Completed,
+    Delta,
+    Generating,
+    Heartbeat,
+    Retrieving,
+    Retrieved,
+    TurnOptions,
+    TurnOutcome,
+    TurnRequest,
+    TurnSnapshot,
+    TurnSteps,
+    elapsed_ms,
+    run_turn,
+)
 
-
-def _elapsed_ms(started: float) -> int:
-    """帧与出参里的耗时统一为毫秒整数（进度帧、``done`` 帧、非流式出参同一口径）。"""
-    return round((perf_counter() - started) * 1000)
-
-
-def _budget_remaining(deadline: float) -> float:
-    """同步整轮预算的剩余秒数。
-
-    耗尽即抛 :class:`TimeoutError`：让编排按既有内部错误路径收敛（不新增错误码），
-    且**不再发起新调用**。作为 ``asyncio.wait_for`` 的超时实参前先取它，既能拦截
-    「零预算还去调」，也避免创建了协程却没 await。
-
-    Args:
-        deadline: 以 ``loop.time()`` 计的绝对截止点。
-
-    Returns:
-        float: 剩余秒数（严格大于 0）。
-
-    Raises:
-        TimeoutError: 预算已耗尽。
-    """
-    remaining = deadline - asyncio.get_running_loop().time()
-    if remaining <= 0:
-        raise TimeoutError("同步问答整轮预算已耗尽，取消在途调用")
-    return remaining
-
-
-def _budget_remaining_ms(deadline: float) -> int:
-    """预算余量（毫秒，取非负）：只写进观测日志，不因耗尽而报错。"""
-    remaining = deadline - asyncio.get_running_loop().time()
-    return max(0, round(remaining * 1000))
+_Snapshot = TurnSnapshot  # 兼容既有测试与内部注解的私有名
 
 
 async def _answer_profile() -> ModelProfile:
@@ -130,14 +110,6 @@ async def _answer_profile() -> ModelProfile:
 
 class ChatTurnDiscardedError(Exception):
     """生成期间会话被删除或清空：本轮回答必须丢弃，不能把会话写活。"""
-
-
-@dataclass(frozen=True)
-class _Snapshot:
-    """生成前的会话快照：只需要「当时的状态」和「当时的合规历史」。"""
-
-    status: str
-    history: tuple[tuple[str, str], ...]
 
 
 class KbChatService:
@@ -186,114 +158,32 @@ class KbChatService:
             tenant_id=self.tenant_id,
             user_id=self.user_id,
             mode=MODE_SYNC,
-            model=profile.label,
         )
-        meter.prompt(prompt_text)
-        meter.annotate()
         # 阶段观测：只往 logger 打一条，不落表、不影响答案与落库（采集失败静默）
         observation = ChatTurnObservation(request_id=request_id, session_id=session_id)
-        retrieval_timing: dict[str, Any] = {}
-        judge_model_calls = 0
-
-        def _note_judge_call() -> None:
-            """二判发生一次模型调用（与生成图分开计数）。"""
-            nonlocal judge_model_calls
-            judge_model_calls += 1
-
-        # 同步整轮预算：进入即计时，覆盖检索 + 无证据判定 + 生成三段（快照与落库不占）。
-        # 每段前重算剩余，剩余不足即不再发起新调用；wait_for 包裹在途调用，超时即取消，
-        # 最坏墙钟收敛到预算内。取消会中断生成客户端内部的整段等待，因此本轮不会越过预算
-        # 继续重跑（单次重试的逐次准入受提供方客户端约束，未单独接管，见票面说明）。
-        deadline = asyncio.get_running_loop().time() + settings.KB_CHAT_SYNC_BUDGET_SECONDS
-        try:
-            snapshot = await self._snapshot(session_id)
-            remaining = _budget_remaining(deadline)
-            try:
-                evidences = await asyncio.wait_for(
-                    self._retrieve(question, meter=meter, timing=retrieval_timing), remaining
-                )
-            finally:
-                # 检索被预算取消时，已写入 timing 的分段耗时仍要吸收：超时轮「时间花在哪」最该看
-                observation.absorb_retrieval(retrieval_timing)
-            judge_started = perf_counter()
-            remaining = _budget_remaining(deadline)
-            try:
-                insufficient = await asyncio.wait_for(
-                    self._insufficient(question, evidences, on_model_call=_note_judge_call), remaining
-                )
-            finally:
-                observation.judge_ms = _elapsed_ms(judge_started)
-            if insufficient:
-                # 二判判为「资料不足」：当成无证据走拒答，不拿半相关材料硬答
-                evidences = []
-
-            if not self._has_evidence(evidences):
-                logger.info("问答无证据：user_id={} session={} 命中={}", self.user_id, session_id, len(evidences))
-                answer, no_evidence, finish_reason = NO_EVIDENCE_ANSWER, True, FINISH_NO_EVIDENCE
-                citations: tuple[dict[str, Any], ...] = ()
-                snapshots: tuple[dict[str, Any], ...] = ()
-                evidences = []
-            else:
-                generation_usage: dict[str, Any] = {}
-                generate_started = perf_counter()
-                remaining = _budget_remaining(deadline)
-                try:
-                    answer = await asyncio.wait_for(
-                        self._generate(
-                            session_id=session_id,
-                            question=question,
-                            prompt_text=prompt_text,
-                            language=language,
-                            evidences=evidences,
-                            history=snapshot.history,
-                            max_tokens=max_tokens,
-                            meter=meter,
-                            profile=profile,
-                            usage=generation_usage,
-                        ),
-                        remaining,
-                    )
-                finally:
-                    # 生成被预算取消时，已回填的用量与耗时仍要进观测（部分回写优于全空）
-                    observation.generate_ms = _elapsed_ms(generate_started)
-                    observation.absorb_generation(generation_usage)
-                no_evidence, finish_reason = False, FINISH_STOP
-                # 只回模型实际引用到的条目：编号映射与正文一致，没被引用的来源仍由
-                # source_snapshots 覆盖（GSI 侧逐项再授权，口径不变）
-                used = cited_indexes(answer, len(evidences))
-                citations = tuple(
-                    evidence.to_stored_citation() for evidence in evidences if evidence.index in used
-                )
-                snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
-
-            persist_started = perf_counter()
-            user_message_id, assistant_message_id = await self._persist(
+        outcome: TurnOutcome | None = None
+        async for event in run_turn(
+            TurnRequest(
                 session_id=session_id,
-                prior_status=snapshot.status,
                 question=question,
-                answer=answer,
-                citations=citations,
-                evidences=evidences,
+                prompt_text=prompt_text,
+                language=language,
+                max_tokens=max_tokens,
+            ),
+            profile=profile,
+            steps=self._steps(),
+            options=TurnOptions(
                 meter=meter,
-            )
-            observation.persist_ms = _elapsed_ms(persist_started)
-            await meter.save(no_evidence=no_evidence, finish_reason=finish_reason)
-            return ChatTurn(
-                session_id=session_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                answer=answer,
-                citations=citations,
-                source_snapshots=snapshots,
-                no_evidence=no_evidence,
-                finish_reason=finish_reason,
-            )
-        finally:
-            # 成功、无证据还是预算中止，本轮都打一条观测日志：预算中止的耗时分布正是运维要看的
-            # 二判独立于生成图，收尾并入本轮模型调用次数（判后拒答的轮不会显示 0）
-            observation.model_calls += judge_model_calls
-            observation.budget_remaining_ms = _budget_remaining_ms(deadline)
-            observation.log()
+                budget_seconds=settings.KB_CHAT_SYNC_BUDGET_SECONDS,
+                streaming=False,
+                observation=observation,
+            ),
+        ):
+            if isinstance(event, Completed):
+                outcome = event.outcome
+        if outcome is None:  # pragma: no cover - 正常路径必以 Completed 收尾
+            raise RuntimeError("一轮问答未产出 Completed 事件")
+        return outcome.turn
 
     @traced(RUN_TURN, tags=("kb", "qa", MODE_STREAM))
     async def completion_stream(
@@ -339,7 +229,6 @@ class KbChatService:
             dict[str, Any]: SSE 帧（``meta`` / ``stage`` / ``ping`` / ``delta`` / ``citations`` /
                 ``done``，失败以 ``error`` 收尾）。
         """
-        loop = asyncio.get_running_loop()
         started = perf_counter()
         meter = TurnMeter(
             session_id=session_id,
@@ -347,112 +236,58 @@ class KbChatService:
             user_id=self.user_id,
             mode=MODE_STREAM,
         )
-        meter.prompt(prompt_text)
         yield sse.meta_event(session_id=session_id, request_id=request_id)
 
         try:
             # 场景不可用在 try 内抛 503：meta 已发出，失败仍以 error 帧收尾（SSE 契约不变）
             profile = await _answer_profile()
-            meter.model = profile.label
-            meter.annotate()
-            deadline = loop.time() + (profile.timeout or settings.KB_LLM_TIMEOUT)
-            snapshot = await self._snapshot(session_id)
-
-            yield sse.stage_event(phase=sse.PHASE_RETRIEVING, elapsed_ms=_elapsed_ms(started))
-            evidences: list[ChatEvidence] = []
-            # 检索没有增量帧，但可能跑好几秒：期间用心跳占住连接（网关 30–60s 就断空闲连接）
-            async for item in iter_with_heartbeat(
-                self._retrieve_in_budget(question, deadline, meter=meter),
-                interval=settings.KB_CHAT_STREAM_PING_INTERVAL,
-            ):
-                if item is TICK:
-                    yield sse.ping_event(elapsed_ms=_elapsed_ms(started))
-                else:
-                    evidences = item.value
-            # 候选命中数在二判之前给：retrieved 只承诺「检索到了几条」，不对最终引用背书
-            yield sse.stage_event(
-                phase=sse.PHASE_RETRIEVED, elapsed_ms=_elapsed_ms(started), hit_count=len(evidences)
-            )
-
-            if await self._insufficient(question, evidences):
-                # 同非流式：判为资料不足就走拒答分支（帧序不变）
-                evidences = []
-            used: tuple[int, ...] = ()
-            snapshots: tuple[dict[str, Any], ...] = ()
-            if self._has_evidence(evidences):
-                yield sse.stage_event(phase=sse.PHASE_GENERATING, elapsed_ms=_elapsed_ms(started))
-                parts: list[str] = []
-                async for frame in self._delta_frames(
+            async for event in run_turn(
+                TurnRequest(
                     session_id=session_id,
                     question=question,
                     prompt_text=prompt_text,
                     language=language,
-                    evidences=evidences,
-                    history=snapshot.history,
                     max_tokens=max_tokens,
-                    deadline=deadline,
-                    is_disconnected=is_disconnected,
-                    parts=parts,
+                ),
+                profile=profile,
+                steps=self._steps(),
+                options=TurnOptions(
                     meter=meter,
-                    profile=profile,
-                ):
-                    yield frame
-                # 已发出的字节收不回来：越界引用编号与多余空白在落库前统一清洗，
-                # 终稿随 done 帧下发，客户端以它为准覆盖渲染（规范 S14）。
-                answer, invalid = sanitize_citations("".join(parts), len(evidences))
-                meter.invalid_citations = len(invalid)
-                if invalid:
-                    logger.warning("模型引用了不存在的证据编号，已摘除：user_id={} invalid={}", self.user_id, invalid)
-                answer = answer.strip() or NO_EVIDENCE_ANSWER
-                used = tuple(cited_indexes(answer, len(evidences)))
-                citations: tuple[dict[str, Any], ...] = tuple(
-                    evidence.to_stored_citation() for evidence in evidences if evidence.index in used
-                )
-                snapshots = tuple(evidence.to_snapshot() for evidence in evidences)
-                no_evidence, finish_reason = False, FINISH_STOP
-            else:
-                logger.info("问答无证据（流式）：user_id={} session={} 命中={}", self.user_id, session_id, len(evidences))
-                evidences = []
-                answer, no_evidence, finish_reason = NO_EVIDENCE_ANSWER, True, FINISH_NO_EVIDENCE
-                citations = ()
-                # 拒答也走 delta：前端只需要「渲染正文」，不必为拒答写分支
-                yield sse.delta_event(seq=1, text=answer)
-
-            yield sse.citations_event(citations=[display_citation(item) for item in citations])
-
-            user_message_id, assistant_message_id = await self._persist(
-                session_id=session_id,
-                prior_status=snapshot.status,
-                question=question,
-                answer=answer,
-                citations=citations,
-                evidences=evidences,
-                meter=meter,
-            )
-            await meter.save(no_evidence=no_evidence, finish_reason=finish_reason)
-            turn = ChatTurn(
-                session_id=session_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                answer=answer,
-                citations=citations,
-                source_snapshots=snapshots,
-                no_evidence=no_evidence,
-                finish_reason=finish_reason,
-            )
-            if done_body is None:
-                body: dict[str, Any] = {
-                    "session_id": session_id,
-                    "user_message_id": user_message_id,
-                    "assistant_message_id": assistant_message_id,
-                    "answer": answer,
-                    "no_evidence": no_evidence,
-                    "finish_reason": finish_reason,
-                    "elapsed_ms": _elapsed_ms(started),
-                }
-            else:
-                body = dict(done_body(turn, used))
-            yield sse.done_event(payload=body, used_citation_indexes=used)
+                    budget_seconds=profile.timeout or settings.KB_LLM_TIMEOUT,
+                    streaming=True,
+                    heartbeat_interval=settings.KB_CHAT_STREAM_PING_INTERVAL,
+                    is_disconnected=is_disconnected,
+                ),
+            ):
+                if isinstance(event, Retrieving):
+                    yield sse.stage_event(phase=sse.PHASE_RETRIEVING, elapsed_ms=elapsed_ms(started))
+                elif isinstance(event, Retrieved):
+                    yield sse.stage_event(
+                        phase=sse.PHASE_RETRIEVED, elapsed_ms=elapsed_ms(started), hit_count=event.hit_count
+                    )
+                elif isinstance(event, Generating):
+                    yield sse.stage_event(phase=sse.PHASE_GENERATING, elapsed_ms=elapsed_ms(started))
+                elif isinstance(event, Heartbeat):
+                    yield sse.ping_event(elapsed_ms=elapsed_ms(started))
+                elif isinstance(event, Delta):
+                    yield sse.delta_event(seq=event.seq, text=event.text)
+                elif isinstance(event, AnswerReady):
+                    yield sse.citations_event(citations=[display_citation(item) for item in event.citations])
+                elif isinstance(event, Completed):
+                    turn = event.outcome.turn
+                    if done_body is None:
+                        body: dict[str, Any] = {
+                            "session_id": session_id,
+                            "user_message_id": turn.user_message_id,
+                            "assistant_message_id": turn.assistant_message_id,
+                            "answer": turn.answer,
+                            "no_evidence": turn.no_evidence,
+                            "finish_reason": turn.finish_reason,
+                            "elapsed_ms": elapsed_ms(started),
+                        }
+                    else:
+                        body = dict(done_body(turn, event.outcome.used))
+                    yield sse.done_event(payload=body, used_citation_indexes=event.outcome.used)
         except ChatSessionNotFoundError as exc:
             await meter.fail(sse.ERR_SESSION_NOT_FOUND)
             yield sse.error_event(
@@ -616,6 +451,17 @@ class KbChatService:
     # §四  内部步骤
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+    def _steps(self) -> TurnSteps:
+        """把本服务的 IO 步骤绑成核心编排的协作者束（调用时取属性，保住类属性打桩）。"""
+        return TurnSteps(
+            snapshot=self._snapshot,
+            retrieve=self._retrieve,
+            insufficient=self._insufficient,
+            generate=self._generate,
+            stream_answer=self._stream_answer,
+            persist=self._persist,
+        )
+
     async def _snapshot(self, session_id: str) -> _Snapshot:
         """生成前快照：同时完成归属校验与历史读取，省掉一次往返。"""
         async with async_session_factory() as db:
@@ -654,7 +500,7 @@ class KbChatService:
         )
         hits = list(result.hits)
         if not hits:
-            meter.retrieve_ms = _elapsed_ms(started)
+            meter.retrieve_ms = elapsed_ms(started)
             return []
 
         keys = [
@@ -696,13 +542,8 @@ class KbChatService:
                 )
             )
         meter.evidences([evidence.score for evidence in evidences])
-        meter.retrieve_ms = _elapsed_ms(started)
+        meter.retrieve_ms = elapsed_ms(started)
         return evidences
-
-    @staticmethod
-    def _has_evidence(evidences: Sequence[ChatEvidence]) -> bool:
-        """证据够不够：少于 ``KB_GRADE_MIN_CHUNKS`` 直接拒答（流式与非流式同一口径）。"""
-        return len(evidences) >= max(1, settings.KB_GRADE_MIN_CHUNKS)
 
     async def _insufficient(
         self, question: str, evidences: Sequence[ChatEvidence], *, on_model_call: Callable[[], None] | None = None
@@ -740,14 +581,7 @@ class KbChatService:
         )
         return True
 
-    async def _retrieve_in_budget(self, question: str, deadline: float, *, meter: TurnMeter) -> list[ChatEvidence]:
-        """检索也受整轮预算约束：剩余时间不足时立即超时，而不是拖到生成阶段才发现没预算。"""
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            raise StreamTimeoutError("检索尚未开始就已耗尽本轮总预算")
-        return await asyncio.wait_for(self._retrieve(question, meter=meter), remaining)
-
-    async def _delta_frames(
+    async def _stream_answer(
         self,
         *,
         session_id: str,
@@ -762,8 +596,8 @@ class KbChatService:
         parts: list[str],
         meter: TurnMeter,
         profile: ModelProfile,
-    ) -> AsyncIterator[dict[str, Any]]:
-        """生成阶段的帧：逐片转发 ``delta``，正文按序累积到 ``parts`` 里供落库。
+    ) -> AsyncIterator[Delta]:
+        """生成阶段的增量事件：逐片产出 ``Delta``，正文按序累积到 ``parts`` 里供落库。
 
         与 ``_generate`` 的差别只有「拿到答案的方式」：一个收齐再清洗，一个边收边发；
         引用编号清洗、空回答兜底、模型档案完全一致。接缝只负责产出原始增量，
@@ -797,12 +631,12 @@ class KbChatService:
                 if not chunk.delta:
                     continue
                 if meter.first_token_ms is None:
-                    meter.first_token_ms = _elapsed_ms(started)
+                    meter.first_token_ms = elapsed_ms(started)
                 parts.append(chunk.delta)
                 seq += 1
-                yield sse.delta_event(seq=seq, text=chunk.delta)
+                yield Delta(seq=seq, text=chunk.delta)
         finally:
-            meter.generate_ms = _elapsed_ms(started)
+            meter.generate_ms = elapsed_ms(started)
             meter.tokens_in, meter.tokens_out = tokens_in, tokens_out
             # 超时/断连时上游生成器可能还在跑：不关掉会继续烧 token
             await close_stream(stream)
@@ -842,7 +676,7 @@ class KbChatService:
                 usage=usage,
             )
         )
-        meter.generate_ms = _elapsed_ms(started)
+        meter.generate_ms = elapsed_ms(started)
         cleaned, invalid = sanitize_citations(answer, len(evidences))
         meter.invalid_citations = len(invalid)
         if invalid:
@@ -906,7 +740,7 @@ class KbChatService:
             await db.flush()
 
         meter.assistant_message_id = assistant_row.uuid
-        meter.persist_ms = _elapsed_ms(started)
+        meter.persist_ms = elapsed_ms(started)
         return user_row.uuid, assistant_row.uuid
 
     @staticmethod
