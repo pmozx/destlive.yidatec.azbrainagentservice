@@ -53,5 +53,22 @@
     "enabled": true,
     "is_default": true,
     "sort": 0
+  },
+  {
+    "model_type": "asr",
+    "model_config_name": "XingChenASR V3.2-Ultra（硅基流动）",
+    "model_config_key": "xingchen-asr-v3.2-ultra",
+    "model_name": "XingChenAGI/XingChenASR-V3.2-Ultra",
+    "model_provider": "openai",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "api_key": "sk-REPLACE-ME",
+    "default_config_json": {
+      "timeout": 120,
+      "max_retries": 2
+    },
+    "description": "语音质检录音转写（OpenAI 兼容 POST {base_url}/audio/transcriptions，multipart：model + file）；硅基流动 XingChenASR V3.2-Ultra 面向工业级场景，支持中英 + 60 种方言混说，按音频时长计费（¥0.000168/秒，约 ¥0.6/小时）；api_key 是占位符——部署后在「模型配置」页替换成真实密钥（可与对话行共用同一把硅基流动 key）；存量库需执行 backend/sql/patch_voice_asr_model_row.sql",
+    "enabled": true,
+    "is_default": true,
+    "sort": 0
   }
 ]

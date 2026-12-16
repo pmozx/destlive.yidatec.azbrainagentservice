@@ -9,7 +9,7 @@
 5. **连通性测试不抛 5xx**：失败是结果，要返回可读原因（页面要的是「为什么不通」）；
 6. **按类型分流**：参数白名单、默认参数模板与探测方式都跟着 ``model_type`` 走。
 
-不连数据库、不连模型：CRUD 与 LLM / 嵌入 / 重排序客户端都是桩。
+不连数据库、不连模型：CRUD 与 LLM / 嵌入 / 重排序客户端都是桩，ASR 转写请求也是桩。
 """
 
 from types import SimpleNamespace
@@ -582,3 +582,66 @@ async def test_rerank_probe_passes_configured_score_scale(fake_crud: _FakeCRUD, 
 
     assert result.ok is True
     assert _FakeRerankClient.last.kwargs["score_is_logit"] is False
+
+
+async def test_create_fills_asr_default_config(fake_crud: _FakeCRUD) -> None:
+    """语音识别行同样有默认模板（timeout / max_retries），留空时服务端兜底。"""
+    await SystemModelConfigService(db=object()).create(
+        data=_create_payload(model_type="asr", model_config_key="xingchen-asr-v3.2-ultra"),
+    )
+
+    assert fake_crud.created[0].default_config_json == {"timeout": 120, "max_retries": 2}
+
+
+async def test_asr_row_rejects_chat_only_keys() -> None:
+    """参数白名单跟类型走：语音识别行只认 timeout / max_retries。"""
+    with pytest.raises(ValidationError) as excinfo:
+        _create_payload(model_type="asr", default_config_json={"temperature": 0.3})
+
+    assert "语音识别模型" in str(excinfo.value)
+
+
+async def test_asr_probe_reports_transcript_length(
+    fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """语音识别测试：发一次转写请求，成功时回报返回字数，并把模型名与超时传下去。"""
+    fake_crud.rows[1] = _model(
+        model_type="asr",
+        model_config_name="语音识别模型",
+        model_config_key="xingchen-asr-v3.2-ultra",
+        model_name="XingChenAGI/XingChenASR-V3.2-Ultra",
+        model_provider="openai",
+        base_url="https://api.siliconflow.cn/v1",
+        api_key="sk-abcdefghijkl",
+        default_config_json={"timeout": 120, "max_retries": 2},
+    )
+    calls: list[tuple[Any, str, float]] = []
+
+    async def fake_transcribe(row: Any, model_name: str, timeout: float) -> dict[str, Any]:
+        calls.append((row, model_name, timeout))
+        return {"text": " 你好世界 "}
+
+    monkeypatch.setattr(service_module, "_request_asr_transcription", fake_transcribe)
+
+    result = await SystemModelConfigService(db=object()).test_connection(id=1)
+
+    assert result.ok is True
+    assert result.model == "XingChenAGI/XingChenASR-V3.2-Ultra"
+    assert "4 字" in result.reply
+    assert calls[0][1] == "XingChenAGI/XingChenASR-V3.2-Ultra"
+    assert calls[0][2] == 120.0
+
+
+async def test_asr_probe_reports_missing_base_url_as_readable_error(fake_crud: _FakeCRUD) -> None:
+    """地址为空是配置问题：不抛 5xx，返回可读原因（页面直接展示）。"""
+    fake_crud.rows[1] = _model(
+        model_type="asr",
+        model_config_key="xingchen-asr-v3.2-ultra",
+        model_name="XingChenAGI/XingChenASR-V3.2-Ultra",
+        base_url="",
+    )
+
+    result = await SystemModelConfigService(db=object()).test_connection(id=1)
+
+    assert result.ok is False
+    assert "地址未配置" in result.error

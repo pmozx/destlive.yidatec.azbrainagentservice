@@ -4,8 +4,8 @@
       <div>
         <h2 class="page-header__title">模型配置</h2>
         <p class="page-header__desc">
-          对接后端 /api/v1/system/model-config 接口：一处维护对话 / 嵌入 / 重排序三类模型的连接方式（供应商 / 网关 / 密钥）
-          与默认调优参数；问答生成、向量化、精排统一按「模型标识」取配置，本地部署填内网地址即可，改了即时生效
+          对接后端 /api/v1/system/model-config 接口：一处维护对话 / 嵌入 / 重排序 / 语音识别四类模型的连接方式（供应商 / 网关 / 密钥）
+          与默认调优参数；问答生成、向量化、精排、录音转写统一按「模型标识」取配置，本地部署填内网地址即可，改了即时生效
         </p>
       </div>
       <div class="page-header__actions">
@@ -311,20 +311,22 @@ import { prettyJson } from '@/utils/format'
 
 defineOptions({ name: 'SystemModelConfigView' })
 
-/** 三类模型：类型决定连接协议、可调参数与默认模板（与服务端 model.MODEL_TYPE_* 对齐） */
+/** 四类模型：类型决定连接协议、可调参数与默认模板（与服务端 model.MODEL_TYPE_* 对齐） */
 const MODEL_TYPE_OPTIONS = [
   { value: 'chat', label: '对话模型' },
   { value: 'embedding', label: '嵌入模型' },
   { value: 'rerank', label: '重排序模型' },
+  { value: 'asr', label: '语音识别模型' },
 ]
 
-const MODEL_TYPE_TAGS = { chat: 'primary', embedding: 'success', rerank: 'warning' }
+const MODEL_TYPE_TAGS = { chat: 'primary', embedding: 'success', rerank: 'warning', asr: 'danger' }
 
 /** 默认参数模板：与服务端 schema.DEFAULT_CONFIG_BY_TYPE 一致（页面预填，服务端兜底） */
 const DEFAULT_CONFIG_BY_TYPE = {
   chat: { temperature: 0.2, max_tokens: 1500, timeout: 60, max_retries: 2 },
   embedding: { timeout: 60, batch_size: 16, concurrency: 3, max_retries: 2 },
   rerank: { timeout: 30, score_is_logit: true },
+  asr: { timeout: 120, max_retries: 2 },
 }
 
 /** 各类型可填的键：这里只做提示，真正的白名单在服务端按类型校验 */
@@ -332,6 +334,7 @@ const CONFIG_KEYS_BY_TYPE = {
   chat: 'temperature / max_tokens / top_p / timeout / max_retries / extra_body 等',
   embedding: 'timeout / batch_size / concurrency / max_retries',
   rerank: 'timeout / score_is_logit',
+  asr: 'timeout / max_retries',
 }
 
 /** 供应商候选：只是输入提示，实际值原样透传（本地部署填 local / ollama / vllm 均可） */
@@ -339,6 +342,7 @@ const PROVIDER_OPTIONS = {
   chat: ['openai', 'azure_openai', 'anthropic', 'google_genai', 'dashscope', 'ollama', 'local', 'vllm'],
   embedding: ['openai', 'ollama', 'local', 'vllm', 'tei'],
   rerank: ['local', 'tei', 'xinference', 'ollama'],
+  asr: ['openai', 'local'],
 }
 
 /** 网关地址占位：本地部署的关键是填内网地址，密钥可以留空 */
@@ -346,6 +350,7 @@ const BASE_URL_PLACEHOLDER = {
   chat: '如 https://gateway.example.com/v1；本地 vLLM 填 http://10.0.0.8:8000/v1',
   embedding: '如 http://10.0.0.9:8080/v1（TEI / vLLM 的 OpenAI 兼容入口，供应商选 openai）',
   rerank: '如 http://10.0.0.10:9997/v1（精排服务的 Cohere 同构入口）',
+  asr: '如 https://api.siliconflow.cn/v1（OpenAI 兼容语音转写入口，固定打 /audio/transcriptions）',
 }
 
 function modelTypeLabel(value) {
@@ -431,6 +436,7 @@ const providerOptions = computed(() => PROVIDER_OPTIONS[form.model_type] || PROV
 const providerPlaceholder = computed(() => {
   if (form.model_type === 'embedding') return 'OpenAI 兼容服务填 openai；Ollama 填 ollama；本地 vLLM / TEI 填 local'
   if (form.model_type === 'rerank') return 'OpenAI 兼容服务填 openai；Ollama 填 ollama'
+  if (form.model_type === 'asr') return 'OpenAI 兼容语音转写服务填 openai；本地部署填 local'
   return 'OpenAI 兼容网关统一填 openai；本地部署填 local 或 ollama'
 })
 const providerTip = computed(() => {
@@ -439,6 +445,9 @@ const providerTip = computed(() => {
   }
   if (form.model_type === 'embedding') {
     return '决定初始化用哪个集成：OpenAI 兼容（含 vLLM / TEI）填 openai，Ollama 填 ollama，本地部署也可填 local（归一到 openai）'
+  }
+  if (form.model_type === 'asr') {
+    return '仅作协议标识：转写固定 POST {base_url}/audio/transcriptions（multipart 字段 model + file），上游支持 OpenAI 兼容语音转写即可填 openai'
   }
   return '决定「用哪种协议说话」：OpenAI 兼容（含 vLLM / TEI）填 openai，Ollama 填 ollama，不校验时可填 local'
 })
@@ -608,14 +617,18 @@ function removeSelected() {
 const testVisible = ref(false)
 const testing = ref(false)
 const testResult = ref(null)
-/** 本次测试的类型：三类模型的探测方式不同，结果标签也跟着变 */
+/** 本次测试的类型：四类模型的探测方式不同，结果标签也跟着变 */
 const testType = ref('chat')
 /** 当前测试的那一行：嵌入模型可以改文本后重测，不用关掉弹窗再回表格点一次 */
 const testRow = ref(null)
 /** 嵌入测试的探测文本：默认一句短句，可改成任意想试的内容 */
 const testText = ref('连通性测试')
 
-const testDialogTitle = computed(() => (testType.value === 'embedding' ? '向量化测试' : '连通性测试'))
+const testDialogTitle = computed(() => {
+  if (testType.value === 'embedding') return '向量化测试'
+  if (testType.value === 'asr') return '语音转写测试'
+  return '连通性测试'
+})
 
 const testEmptyText = computed(() =>
   testing.value ? '正在按该模型的配置发起一次最小请求…' : '填好测试文本后点「发起测试」',
@@ -630,6 +643,7 @@ const testPreview = computed(() => {
 const testReplyLabel = computed(() => {
   if (testType.value === 'embedding') return '向量维度'
   if (testType.value === 'rerank') return '排序结果'
+  if (testType.value === 'asr') return '转写结果'
   return '模型回复（截断）'
 })
 

@@ -1,4 +1,4 @@
-"""模型配置服务：页面维护（增删改查 / 启停 / 设默认）与三类模型的连通性测试。
+"""模型配置服务：页面维护（增删改查 / 启停 / 设默认）与四类模型的连通性测试。
 
 四件事只有本层做，别处不要复制：
 
@@ -9,9 +9,10 @@
    嵌入行被设为默认时不能顺手把对话行的默认清理掉；
 3. **默认参数按类型兜底**：新建时 ``default_config_json`` 留空就填该类型的推荐值，
    空 ``{}`` 会让页面看不到任何可调项，新人以为「没东西可配」；
-4. **连通性测试不落库**：按类型发一次最小请求（对话问一句 / 嵌入算一条 / 重排序排两条），
-   用于改完配置当场验证；嵌入模型允许把探测文本换成本次想试的内容（页面上的
-   「用这段文本测一下向量化」），返回维度与前几维；真实业务的失败仍然只从业务日志里看。
+4. **连通性测试不落库**：按类型发一次最小请求（对话问一句 / 嵌入算一条 / 重排序排两条 /
+   语音识别转写一段 0.5 秒静音 WAV），用于改完配置当场验证；嵌入模型允许把探测文本换成
+   本次想试的内容（页面上的「用这段文本测一下向量化」），返回维度与前几维；真实业务的失败
+   仍然只从业务日志里看。
 
 空密钥的语义：更新时 ``api_key`` 传空串 = 沿用原值（页面只回显掩码，不能要求运维
 每次粘贴完整密钥）；新增时空串 = 无鉴权（本地 ollama / llama.cpp 常见）。模型连接信息没有
@@ -20,9 +21,12 @@ env 回落（ADR-0009）：对话行没填地址，引用它的场景就装配�
 """
 
 import asyncio
+import io
+import wave
 from time import perf_counter
 from typing import Any
 
+import httpx
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +35,7 @@ from app.core.agents import PURPOSE_KB_ANSWER, build_profile
 from app.core.agents.registry import invalidate_model_config_cache
 from app.core.base_schema import PageResultSchema
 from app.core.clients import EmbeddingClient, RerankClient, get_llm_client, reset_model_clients
+from app.core.clients.base import trust_env_for_url
 from app.core.clients.embedding import embedding_provider
 from app.core.clients.llm import empty_answer
 from app.core.exceptions import CustomException
@@ -39,7 +44,7 @@ from app.core.messages import content_text
 from app.core.query import Condition, PageRequest, Query
 
 from .crud import SystemModelConfigCRUD
-from .model import MODEL_TYPE_EMBEDDING, MODEL_TYPE_LABELS, MODEL_TYPE_RERANK, SystemModelConfigModel
+from .model import MODEL_TYPE_ASR, MODEL_TYPE_EMBEDDING, MODEL_TYPE_LABELS, MODEL_TYPE_RERANK, SystemModelConfigModel
 from .schema import (
     SystemModelConfigCreateSchema,
     SystemModelConfigOutSchema,
@@ -57,6 +62,9 @@ _TEST_OVERRIDES = {"temperature": 0.0, "max_tokens": 32}
 _TEST_PROMPT = "连通性测试：请只回复「ok」。"
 #: 嵌入 / 重排序的探测输入：短、无歧义，失败只可能是配置或服务问题
 _TEST_INPUT = "连通性测试"
+#: 语音识别探测用的静音 WAV 时长（秒）与采样率：短到不拖慢测试，又足够触发一次真实转写
+_ASR_PROBE_SECONDS = 0.5
+_ASR_PROBE_SAMPLE_RATE = 16000
 #: 嵌入测试回传的向量前缀长度：够看出「算出来的是真向量」，又不把弹窗撑爆
 _VECTOR_PREVIEW_DIMS = 8
 #: 回复截断长度：够确认它不是空答，又不会把页面撑开
@@ -181,21 +189,23 @@ class SystemModelConfigService:
     # ── 连通性测试 ────────────────────────────────────────────────────
 
     async def test_connection(self, id: int, *, text: str = "") -> SystemModelConfigTestOutSchema:
-        """按该行配置发一次最小请求（对话 / 嵌入 / 重排序各走各的探测方式）。
+        """按该行配置发一次最小请求（对话 / 嵌入 / 重排序 / 语音识别各走各的探测方式）。
 
         为什么不抛异常：页面点「测试」要的是「通/不通 + 为什么」，抛 5xx 只会得到一句
         「服务器错误」；真正的配置错误（地址空、模型名为空、协议不支持）也在这里变成可读文案。
 
-Args:
+        Args:
             id: 模型配置主键。
             text: 嵌入模型的探测文本；留空或全空白时用默认短句，维度与前几维一并回传。
-                对话 / 重排序忽略它（它们的探测输入由服务固定）。
+                对话 / 重排序 / 语音识别忽略它（它们的探测输入由服务固定）。
         """
         row = await self.crud.get_or_404(id=id, msg="模型配置不存在")
         if row.model_type == MODEL_TYPE_EMBEDDING:
             return await self._test_embedding(row, text)
         if row.model_type == MODEL_TYPE_RERANK:
             return await self._test_rerank(row)
+        if row.model_type == MODEL_TYPE_ASR:
+            return await self._test_asr(row)
         return await self._test_chat(row)
 
     async def _test_chat(self, row: SystemModelConfigModel) -> SystemModelConfigTestOutSchema:
@@ -315,6 +325,33 @@ Args:
             reply = f"{reply}，top1 相关度 {top.score:.4f}"
         return SystemModelConfigTestOutSchema(ok=True, model=label, latency_ms=elapsed, reply=reply)
 
+    async def _test_asr(self, row: SystemModelConfigModel) -> SystemModelConfigTestOutSchema:
+        """语音识别探测：发一段 0.5 秒静音 WAV，成功时回报空转写也算连通。"""
+        label = row.model_name or row.model_config_key
+        configured_timeout = _seconds(row.default_config_json.get("timeout"))
+        timeout = configured_timeout if configured_timeout and configured_timeout > 0 else TEST_TIMEOUT_SECONDS
+        started = perf_counter()
+        try:
+            payload = await asyncio.wait_for(
+                _request_asr_transcription(row, label, timeout),
+                timeout=TEST_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 测试失败是结果，不是服务故障
+            elapsed = int((perf_counter() - started) * 1000)
+            logger.warning("语音识别模型连通性测试失败：key={} 耗时={}ms {}", row.model_config_key, elapsed, exc)
+            return SystemModelConfigTestOutSchema(
+                ok=False, model=label, latency_ms=elapsed, error=_readable_error(exc)
+            )
+        elapsed = int((perf_counter() - started) * 1000)
+        logger.info("语音识别模型连通性测试成功：key={} 耗时={}ms", row.model_config_key, elapsed)
+        transcript = str(payload.get("text") or "").strip()
+        return SystemModelConfigTestOutSchema(
+            ok=True,
+            model=label,
+            latency_ms=elapsed,
+            reply=f"语音转写连通正常（返回 {len(transcript)} 字）",
+        )
+
     # ── 内部辅助 ──────────────────────────────────────────────────────
 
     async def _ensure_key_available(self, model_config_key: str, *, exclude_id: int | None = None) -> None:
@@ -333,6 +370,42 @@ def _seconds(value: Any) -> float | None:
 def _bool_or_true(value: Any) -> bool:
     """配置表里的布尔项：没写或类型不对按 True（llama.cpp 的 logit 口径是本项目默认）。"""
     return value if isinstance(value, bool) else True
+
+
+def _probe_wav_bytes() -> bytes:
+    """生成 0.5 秒 16kHz 单声道 16-bit 静音 WAV：给出合法音频文件即可确认转写入口可用。"""
+    frame_count = int(_ASR_PROBE_SAMPLE_RATE * _ASR_PROBE_SECONDS)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(_ASR_PROBE_SAMPLE_RATE)
+        writer.writeframes(b"\x00\x00" * frame_count)
+    return buffer.getvalue()
+
+
+async def _request_asr_transcription(
+    row: SystemModelConfigModel, model_name: str, timeout: float
+) -> dict[str, Any]:
+    """按 OpenAI 兼容的 ``/audio/transcriptions`` 发一次 multipart 转写请求，返回解析后的 JSON。"""
+    base_url = (row.base_url or "").strip().rstrip("/")
+    if not base_url:
+        raise CustomException(msg="语音识别模型地址未配置：配置表 sbp_ai_system_model_config 对应行的 base_url 为空")
+    url = f"{base_url}/audio/transcriptions"
+    headers: dict[str, str] = {}
+    if row.api_key:
+        headers["Authorization"] = f"Bearer {row.api_key}"
+    files = {"file": ("probe.wav", _probe_wav_bytes(), "audio/wav")}
+    data = {"model": model_name}
+    async with httpx.AsyncClient(timeout=timeout, trust_env=trust_env_for_url(url)) as client:
+        response = await client.post(url, data=data, files=files, headers=headers)
+    if response.status_code >= 400:
+        raise CustomException(msg=f"语音转写调用失败（HTTP {response.status_code}）：{response.text[:200]}")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise CustomException(msg=f"语音转写返回非 JSON 响应（{url}）：{response.text[:200]}") from exc
+    return payload if isinstance(payload, dict) else {"text": ""}
 
 
 def _readable_error(exc: Exception) -> str:

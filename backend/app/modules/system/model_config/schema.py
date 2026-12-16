@@ -5,7 +5,7 @@
 1. **完整密钥不出接口**：出参只有 ``api_key_masked`` / ``has_api_key``，明文只在服务端存在；
 2. **留空 = 不改**（仅更新时）：``api_key`` 传空串表示沿用库里的原值，传新值才覆盖——
    否则页面每次保存都得把密钥重新贴一遍，运维迟早会把掩码串存回去；
-3. **参数白名单跟类型走**：chat / embedding / rerank 的可调参数完全不同，用错白名单等于
+3. **参数白名单跟类型走**：chat / embedding / rerank / asr 的可调参数完全不同，用错白名单等于
    让配置静默失效（读取侧会丢弃不认识的键），所以校验必须按 ``model_type`` 分流。
 """
 
@@ -17,7 +17,7 @@ from app.core.agents.profiles import ALLOWED_CONFIG_KEYS
 from app.core.base_schema import BaseQueryParam, BaseSchema
 from app.core.query import q_field
 
-from .model import MODEL_TYPE_CHAT, MODEL_TYPE_LABELS, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK, MODEL_TYPES
+from .model import MODEL_TYPE_ASR, MODEL_TYPE_CHAT, MODEL_TYPE_LABELS, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK, MODEL_TYPES
 
 #: 分类型的参数白名单：键必须能被对应的消费方真正用上，「填了不生效」比不填更难查
 ALLOWED_CONFIG_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
@@ -28,6 +28,8 @@ ALLOWED_CONFIG_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     # rerank：timeout 是传输超时，score_is_logit 决定原始分口径（llama.cpp 是 logit，Jina/Cohere 是
     # 0–1 概率）——top_n 由检索链路按场景决定，不该被某个模型行改掉
     MODEL_TYPE_RERANK: frozenset({"timeout", "score_is_logit"}),
+    # asr：转写走 OpenAI 兼容 /audio/transcriptions（multipart 字段 model + file），只有传输超时与重试次数可调
+    MODEL_TYPE_ASR: frozenset({"timeout", "max_retries"}),
 }
 
 #: 新建时的默认参数模板（按类型）：页面会预填同一份，服务端在这里兜底，避免库里出现空 ``{}``
@@ -35,6 +37,7 @@ DEFAULT_CONFIG_BY_TYPE: dict[str, dict[str, Any]] = {
     MODEL_TYPE_CHAT: {"temperature": 0.2, "max_tokens": 1500, "timeout": 60, "max_retries": 2},
     MODEL_TYPE_EMBEDDING: {"timeout": 60, "batch_size": 16, "concurrency": 3, "max_retries": 2},
     MODEL_TYPE_RERANK: {"timeout": 30, "score_is_logit": True},
+    MODEL_TYPE_ASR: {"timeout": 120, "max_retries": 2},
 }
 
 
@@ -61,7 +64,7 @@ def check_config_keys(value: dict[str, Any] | None, model_type: str) -> dict[str
 class SystemModelConfigCreateSchema(BaseModel):
     """新增模型配置。"""
 
-    model_type: str = Field(default=MODEL_TYPE_CHAT, description="模型类型：chat / embedding / rerank")
+    model_type: str = Field(default=MODEL_TYPE_CHAT, description="模型类型：chat / embedding / rerank / asr")
     model_config_name: str = Field(..., max_length=128, description="展示名称")
     model_config_key: str = Field(..., min_length=1, max_length=128, description="模型标识（全局唯一，业务配置引用它）")
     model_name: str = Field(default="", max_length=256, description="传给厂商的模型名；留空用模型标识")
@@ -79,7 +82,14 @@ class SystemModelConfigCreateSchema(BaseModel):
     @field_validator("model_type")
     @classmethod
     def check_model_type(cls, value: str) -> str:
-        """类型只认三个值：拼错一个字母就会让整行配置在读取侧被忽略。"""
+        """类型只认四类：拼错一个字母就会让整行配置在读取侧被忽略。
+
+        Args:
+            value: 请求里的模型类型。
+
+        Returns:
+            str: 去空白并小写后的合法类型。
+        """
         normalized = value.strip().lower()
         if normalized not in MODEL_TYPES:
             raise ValueError(f"不支持的模型类型：{value}（可选：{'/'.join(MODEL_TYPES)}）")
@@ -104,7 +114,7 @@ class SystemModelConfigUpdateSchema(BaseModel):
     此时得用库里那一行的类型做判定，而 schema 看不到库里——由服务层合并后校验。
     """
 
-    model_type: str | None = Field(default=None, description="模型类型：chat / embedding / rerank")
+    model_type: str | None = Field(default=None, description="模型类型：chat / embedding / rerank / asr")
     model_config_name: str | None = Field(default=None, max_length=128, description="展示名称")
     model_config_key: str | None = Field(default=None, min_length=1, max_length=128, description="模型标识（全局唯一）")
     model_name: str | None = Field(default=None, max_length=256, description="传给厂商的模型名")
@@ -136,7 +146,7 @@ class SystemModelConfigUpdateSchema(BaseModel):
 class SystemModelConfigOutSchema(BaseSchema):
     """列表/详情出参：不含明文密钥。"""
 
-    model_type: str = Field(default=MODEL_TYPE_CHAT, description="模型类型：chat / embedding / rerank")
+    model_type: str = Field(default=MODEL_TYPE_CHAT, description="模型类型：chat / embedding / rerank / asr")
     model_config_name: str = Field(..., description="展示名称")
     model_config_key: str = Field(..., description="模型标识")
     model_name: str = Field(default="", description="传给厂商的模型名")

@@ -111,11 +111,11 @@ class Settings(BaseSettings):
     # ==================== 向量配置（kb 分片表 embedding 列） ====================
     VECTOR_DIM: int = Field(default=1024, description="向量维度，须与 embedding 模型输出一致（bge-m3 为 1024）")
 
-    # ==================== 模型服务集成配置（LLM / Embedding / Rerank，两个集成域共用） ====================
-    # 三类推理服务的地址 / 密钥 / 模型名 / 调优参数**只在配置表** ``sbp_ai_system_model_config`` 里维护
+    # ==================== 模型服务集成配置（LLM / Embedding / Rerank / ASR，两个集成域共用） ====================
+    # 各类模型（对话 / 嵌入 / 重排序 / 语音识别）的地址 / 密钥 / 模型名 / 调优参数**只在配置表** ``sbp_ai_system_model_config`` 里维护
     # （页面可改、启动种子补齐），环境变量不再承载任何模型配置（ADR-0009）：
     # - 对话模型按场景行 ``sbp_ai_system_agent_config.model_config_key`` 引用；
-    # - 嵌入 / 重排序各取该类型 ``is_default`` 的那一行；
+    # - 嵌入 / 重排序 / 语音识别各取该类型 ``is_default`` 的那一行；
     # - 缺行或行不可构造时调用返回可读 503，不静默降级。
 
     # ---- 模型配置表（sbp_ai_system_model_config）----

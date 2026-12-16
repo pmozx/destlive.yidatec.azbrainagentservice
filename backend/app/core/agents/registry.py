@@ -5,8 +5,9 @@
 一次取全、进程内按 ``model_config_key`` 索引，``LLM_CONFIG_CACHE_TTL`` 到点后重新拉一次；页面
 写完配置则调 :func:`invalidate_model_config_cache` 把快照置为过期（不必等 TTL）。
 
-快照包含全部类型的行（对话 / 嵌入 / 重排序）：对话行用于取档案，嵌入与重排序行供
-``app.core.clients`` 的客户端工厂读默认行（同步工厂拿不到 await，只能读内存快照）。
+快照包含全部类型的行（对话 / 嵌入 / 重排序 / 语音识别）：对话行用于取档案，嵌入与重排序行供
+``app.core.clients`` 的客户端工厂读默认行（同步工厂拿不到 await，只能读内存快照），语音识别行只存
+在快照里供后续 ASR 客户端按默认行取用。
 :meth:`ModelConfigRegistry.find` 只认对话行——把一行 embedding 当成对话默认模型，问答会在
 第一个请求时变成「模型不存在」。
 
@@ -33,7 +34,8 @@ from app.core.logger import logger
 
 from .profiles import ModelProfile, build_profile
 
-#: 三类模型的类型标记（与 ``model_config.model.MODEL_TYPE_*`` 一致）：
+#: 模型的类型标记（与 ``model_config.model.MODEL_TYPE_*`` 一致；当前 registry 只用前三个，
+#: 语音识别 asr 客户端尚未接入，不加入 SERVICE_MODEL_TYPES）：
 #: registry 在 core 层，顶层反向 import modules 会把「core → modules → core」串成包级环，
 #: 因此这里只保留字符串；tests/core/test_model_registry.py 会断言二者一致。
 CHAT_MODEL_TYPE = "chat"
@@ -92,7 +94,7 @@ class ModelConfigRegistry:
         """该类型里 ``is_default`` 的那一行（对话供管理端回显，嵌入/重排序供客户端工厂）。
 
         Args:
-            model_type: 配置行的 ``model_type``（chat / embedding / rerank）。
+            model_type: 配置行的 ``model_type``（chat / embedding / rerank / asr）。
 
         Returns:
             该类型的默认行；没有时 ``None``，由取用方决定 503 或「未就绪」。

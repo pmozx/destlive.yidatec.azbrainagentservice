@@ -15,12 +15,13 @@
 不覆盖，也不补齐——页面上的改名、改密级、改排序不会被启动流程抹掉，被删除的种子行
 同样不会在重启时「复活」。后续新增种子行只对全新空库生效，存量库需手工补数据。
 
-**当前种子表**：``sbp_ai_system_model_config``（对话 / 嵌入 / 重排序三行）、
+**当前种子表**：``sbp_ai_system_model_config``（对话 / 嵌入 / 重排序 / 语音识别四行）、
 ``sbp_ai_system_prompt_template``（KB 答题骨架一条）与 ``sbp_ai_system_agent_config``
 （默认智能体一条，引用上面那张表的模型键与模板名）。模型配置 JSON 是**唯一配置源**（ADR-0009），
-不带任何真实密钥：对话行的 ``api_key`` 是 ``sk-REPLACE-ME`` 占位符，部署后在页面替换；
+不带任何真实密钥：对话行与语音识别行的 ``api_key`` 是 ``sk-REPLACE-ME`` 占位符，部署后在页面替换；
 嵌入 / 重排序行的 ``base_url`` 指向 docker 编排里的服务名，不在同一编排内时改该行。
-存量库的表非空，需要执行 ``sql/patch_model_config_no_env.sql`` 补协议 / 地址 / 分数口径。
+存量库的表非空，需要执行 ``sql/patch_model_config_no_env.sql`` 补协议 / 地址 / 分数口径；
+语音识别（asr）行需要执行 ``sql/patch_voice_asr_model_row.sql`` 补上。
 FAQ 抽取想要独立的输出上限或另一个模型时，不动种子，执行 ``sql/patch_faq_model_row.sql``
 把 ``parse-faq`` 场景行指到新建的行（ADR-0011）。
 提示词模板只放格式与安全边界（引用标注、无证据怎么办、语言），业务约束由调用方随请求传入。

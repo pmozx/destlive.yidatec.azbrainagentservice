@@ -1,10 +1,10 @@
 """AI 模型配置表模型（表 ``sbp_ai_system_model_config``）。
 
-一张表管三类模型：**对话**（chat：问答生成 / 证据二判 / FAQ 抽取）、**嵌入**（embedding：
-分片与 query 向量）、**重排序**（rerank：召回后精排）。类型列不只是给列表分类好看——三类的
-连接协议、可调参数与默认值本就不同（chat 是 temperature / max_tokens，embedding 是
-batch_size / concurrency，rerank 是 timeout / score_is_logit），没有类型列时只能靠「参数键
-猜用途」，也无法让某一类单独指定默认行。
+一张表管四类模型：**对话**（chat：问答生成 / 证据二判 / FAQ 抽取 / 质检规则判定）、**嵌入**（embedding：
+分片与 query 向量）、**重排序**（rerank：召回后精排）、**语音识别**（asr：语音质检录音转写）。
+类型列不只是给列表分类好看——四类的连接协议、可调参数与默认值本就不同（chat 是 temperature /
+max_tokens，embedding 是 batch_size / concurrency，rerank 是 timeout / score_is_logit，
+asr 是 timeout / max_retries），没有类型列时只能靠「参数键猜用途」，也无法让某一类单独指定默认行。
 
 本表是模型配置的**唯一真理源**（ADR-0009）：连接信息与调优参数都不再从环境变量读；对话行
 按场景行引用的键取用，嵌入 / 重排序取各自的默认行，缺行或不可构造就是 503。
@@ -40,13 +40,15 @@ _MASK_KEEP = 4
 MODEL_TYPE_CHAT = "chat"
 MODEL_TYPE_EMBEDDING = "embedding"
 MODEL_TYPE_RERANK = "rerank"
-MODEL_TYPES: tuple[str, ...] = (MODEL_TYPE_CHAT, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK)
+MODEL_TYPE_ASR = "asr"
+MODEL_TYPES: tuple[str, ...] = (MODEL_TYPE_CHAT, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK, MODEL_TYPE_ASR)
 
 #: 类型中文名：日志、错误提示与页面标签共用一套叫法
 MODEL_TYPE_LABELS: dict[str, str] = {
     MODEL_TYPE_CHAT: "对话模型",
     MODEL_TYPE_EMBEDDING: "嵌入模型",
     MODEL_TYPE_RERANK: "重排序模型",
+    MODEL_TYPE_ASR: "语音识别模型",
 }
 
 
@@ -61,7 +63,7 @@ class SystemModelConfigModel(ModelMixin):
         # 列表默认按类型筛：embedding / rerank 各自只有一两行，但类型一定进 WHERE
         Index("ix_sbp_ai_system_model_config_model_type", "model_type"),
         Index("ix_sbp_ai_system_model_config_enabled", "enabled"),
-        {"comment": "AI 模型配置表（基座能力：对话 / 嵌入 / 重排序三类的连接方式与默认参数）"},
+        {"comment": "AI 模型配置表（基座能力：对话 / 嵌入 / 重排序 / 语音识别四类的连接方式与默认参数）"},
     )
 
     model_type: Mapped[str] = mapped_column(
@@ -69,7 +71,7 @@ class SystemModelConfigModel(ModelMixin):
         nullable=False,
         default=MODEL_TYPE_CHAT,
         server_default=text("'chat'"),
-        comment="模型类型：chat（对话）/ embedding（嵌入）/ rerank（重排序）",
+        comment="模型类型：chat（对话）/ embedding（嵌入）/ rerank（重排序）/ asr（语音识别）",
     )
     model_config_name: Mapped[str] = mapped_column(
         String(128), nullable=False, default="", comment="展示名称（页面可选中的名字）"
