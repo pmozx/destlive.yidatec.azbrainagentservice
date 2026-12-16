@@ -7,6 +7,7 @@
 3. 出站回调只经 ``core/clients/gsi_contract.py``（ADR-0013），本模块负责落 ``qc_callback_ledger``。
 """
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -21,12 +22,16 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.modules.voice.qc_callback_ledger.crud import VoiceQcCallbackLedgerCRUD
 from app.modules.voice.qc_callback_ledger.model import (
+    CALLBACK_KIND_ACCEPTED,
+    CALLBACK_KIND_FAILED,
+    CALLBACK_KIND_RUNNING,
     CALLBACK_KIND_SUCCEEDED,
+    CALLBACK_STATUS_EXHAUSTED,
     CALLBACK_STATUS_FAILED,
     CALLBACK_STATUS_SUCCEEDED,
 )
 from app.modules.voice.qc_callback_ledger.schema import VoiceQcCallbackLedgerCreateSchema
-from app.modules.voice.qc_job.model import VOICE_QC_JOB_SUCCEEDED
+from app.modules.voice.qc_job.model import VOICE_QC_JOB_FAILED, VOICE_QC_JOB_SUCCEEDED
 from app.modules.voice.qc_job.rule_catalog import (
     RuleCatalogError,
     build_rule_snapshot,
@@ -98,6 +103,19 @@ STEP_DEFAULT_FAILURES: dict[str, tuple[str, str]] = {
     STEP_SELECT_RELEASE: ("RULE_RELEASE_NOT_FOUND", "预选规则版本不存在"),
     STEP_JUDGE_RULES: ("LLM_FAILED", "规则执行失败：模型服务不可用"),
 }
+
+#: 终态回调失败后的重试等待序列（秒）：初始发送后最多再重试 3 次
+CALLBACK_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (10, 60, 300)
+
+
+async def wait_callback_backoff(seconds: float) -> None:
+    """回调重试退避等待（测试注入缝：单测替换本函数收集秒数，不做真实 sleep）。
+
+    Args:
+        seconds: 本次重试前需等待的秒数。
+    """
+    await asyncio.sleep(seconds)
+
 
 
 class _StepFailure(Exception):
@@ -632,14 +650,35 @@ async def _save_report(job: VoiceQcJobSnapshot, payload: dict[str, Any]) -> str:
     return report_id
 
 
-async def _open_ledger(job: VoiceQcJobSnapshot, body: dict[str, Any]) -> int:
-    """回调前先落一行 running 台账，返回行 ID 供回执回写。"""
+def _callback_identity(job: VoiceQcJobSnapshot) -> dict[str, Any]:
+    """回调正文顶层的公共标识字段（v3 qc03 Callback 投影）。"""
+    return {
+        "job_id": job.job_id,
+        "result_id": job.result_id,
+        "batch_id": job.batch_id,
+        "interaction_id": job.interaction_id,
+    }
+
+
+async def _open_ledger(job: VoiceQcJobSnapshot, body: dict[str, Any], *, kind: str) -> int:
+    """回调前先落一行 running 台账，attempt 按 job 全局递增。
+
+    Args:
+        job: 任务快照（取 job_id / callback_url）。
+        body: 本次实际发送的回调正文。
+        kind: 回调类型（accepted/running/succeeded/failed/partial）。
+
+    Returns:
+        int: 新建台账行 ID，供回执回写。
+    """
     async with async_session_factory() as session, session.begin():
-        row = await VoiceQcCallbackLedgerCRUD(session).create(
+        crud = VoiceQcCallbackLedgerCRUD(session)
+        attempt = await crud.max_attempt(job_id=job.job_id) + 1
+        row = await crud.create(
             data=VoiceQcCallbackLedgerCreateSchema(
                 job_id=job.job_id,
-                attempt=job.attempt,
-                callback_kind=CALLBACK_KIND_SUCCEEDED,
+                attempt=attempt,
+                callback_kind=kind,
                 target_url=job.callback_url,
                 request_payload=body,
             )
@@ -669,6 +708,102 @@ async def _finish_ledger(
                 "finished_time": datetime.now(UTC),
             },
         )
+
+
+async def _finish_ledger_failure(
+    ledger_id: int, error: gsi_contract.GsiContractError, *, status: str
+) -> None:
+    """回写一次失败的回调尝试（failed 或 exhausted）。"""
+    await _finish_ledger(
+        ledger_id,
+        status=status,
+        response_code=error.status_code,
+        response_text=error.response_text or None,
+        error_message=error.message,
+    )
+
+
+async def _send_callback_once(
+    job: VoiceQcJobSnapshot, body: dict[str, Any], *, kind: str
+) -> tuple[int, gsi_contract.GsiContractResponse | None, gsi_contract.GsiContractError | None]:
+    """落一行台账并发送一次回调；成功即回写 succeeded，失败返回异常由调用方定去留。"""
+    ledger_id = await _open_ledger(job, body, kind=kind)
+    try:
+        response = await gsi_contract.post_qc_callback(
+            job.job_id, body, callback_url=job.callback_url
+        )
+    except gsi_contract.GsiContractError as exc:
+        return ledger_id, None, exc
+    await _finish_ledger(
+        ledger_id,
+        status=CALLBACK_STATUS_SUCCEEDED,
+        response_code=response.status_code,
+        response_body=response.body,
+        response_text=None if response.body is not None else (response.text or None),
+    )
+    return ledger_id, response, None
+
+
+async def _dispatch_progress_callback(job: VoiceQcJobSnapshot, *, status: str) -> None:
+    """发送一次进度回调（accepted / running）：失败只记台账并告警，不阻塞流水线。"""
+    body = {**_callback_identity(job), "status": status}
+    ledger_id, _, error = await _send_callback_once(job, body, kind=status)
+    if error is None:
+        return
+    await _finish_ledger_failure(ledger_id, error, status=CALLBACK_STATUS_FAILED)
+    logger.warning(
+        "qc 进度回调失败：job_id={} status={} code={} retryable={}",
+        job.job_id,
+        status,
+        error.code,
+        error.retryable,
+    )
+
+
+async def _dispatch_terminal_callback(
+    job: VoiceQcJobSnapshot, body: dict[str, Any], *, kind: str
+) -> tuple[str, int | None]:
+    """发送终态回调并按 10/60/300 秒退避重试，返回（回调结果, 最后一次 HTTP 状态码）。
+
+    body 由调用方构造一次，各次重试复用同一份对象：出站序列化确定性一致，仅签名头
+    每次重新生成（新时间戳与新 nonce）。4xx 等不可重试错误立即停止记 ``failed``；
+    可重试错误用尽重试预算后终行记 ``exhausted``。
+    """
+    delays = CALLBACK_RETRY_BACKOFF_SECONDS
+    last_error: gsi_contract.GsiContractError | None = None
+    for index in range(len(delays) + 1):
+        ledger_id, response, error = await _send_callback_once(job, body, kind=kind)
+        if error is None:
+            return CALLBACK_STATUS_SUCCEEDED, response.status_code if response is not None else None
+        last_error = error
+        is_last_attempt = index >= len(delays)
+        ledger_status = (
+            CALLBACK_STATUS_EXHAUSTED
+            if error.retryable and is_last_attempt
+            else CALLBACK_STATUS_FAILED
+        )
+        await _finish_ledger_failure(ledger_id, error, status=ledger_status)
+        if not error.retryable:
+            logger.warning(
+                "qc 终态回调不可重试失败：job_id={} kind={} code={} status={}",
+                job.job_id,
+                kind,
+                error.code,
+                error.status_code,
+            )
+            return ledger_status, error.status_code
+        if is_last_attempt:
+            logger.warning(
+                "qc 终态回调重试穷尽：job_id={} kind={} code={} status={} attempts={}",
+                job.job_id,
+                kind,
+                error.code,
+                error.status_code,
+                len(delays) + 1,
+            )
+            return ledger_status, error.status_code
+        await wait_callback_backoff(delays[index])
+    return CALLBACK_STATUS_EXHAUSTED, last_error.status_code if last_error is not None else None
 
 
 async def _step_fetch_recording(state: _RunState, seq: int) -> None:
@@ -845,7 +980,7 @@ async def _step_build_report(state: _RunState, seq: int) -> None:
 
 
 async def _step_dispatch_callback(state: _RunState, seq: int) -> None:
-    """第八步：调 gsi_contract.post_qc_callback 发 qc03 回调并落 qc_callback_ledger。
+    """第八步：发 qc03 终态回调（失败按退避重试）；穷尽后任务仍按 succeeded 收尾。
 
     Args:
         state: 本轮执行状态。
@@ -854,38 +989,17 @@ async def _step_dispatch_callback(state: _RunState, seq: int) -> None:
     job = state.job
     async with _track_step(job, STEP_DISPATCH_CALLBACK, seq) as outcome:
         body = {
-            "job_id": job.job_id,
-            "result_id": job.result_id,
-            "batch_id": job.batch_id,
-            "interaction_id": job.interaction_id,
+            **_callback_identity(job),
             "status": VOICE_QC_JOB_SUCCEEDED,
             "progress": 100,
             "result": state.report_payload,
         }
-        ledger_id = await _open_ledger(job, body)
-        try:
-            response = await gsi_contract.post_qc_callback(
-                job.job_id, body, callback_url=job.callback_url
-            )
-        except gsi_contract.GsiContractError as exc:
-            await _finish_ledger(
-                ledger_id,
-                status=CALLBACK_STATUS_FAILED,
-                response_code=exc.status_code,
-                response_text=exc.response_text or None,
-                error_message=exc.message,
-            )
-            raise
-        await _finish_ledger(
-            ledger_id,
-            status=CALLBACK_STATUS_SUCCEEDED,
-            response_code=response.status_code,
-            response_body=response.body,
-            response_text=None if response.body is not None else (response.text or None),
+        callback_status, response_code = await _dispatch_terminal_callback(
+            job, body, kind=CALLBACK_KIND_SUCCEEDED
         )
         outcome["output"] = {
-            "callback_status": CALLBACK_STATUS_SUCCEEDED,
-            "response_code": response.status_code,
+            "callback_status": callback_status,
+            "response_code": response_code,
         }
 
 
@@ -918,6 +1032,8 @@ async def run_qc_job(job_id: str, attempt: int = 1) -> None:
     state = _RunState(job=job)
     current_step = VOICE_QC_STEPS[0]
     try:
+        await _dispatch_progress_callback(job, status=CALLBACK_KIND_ACCEPTED)
+        await _dispatch_progress_callback(job, status=CALLBACK_KIND_RUNNING)
         for seq, step in enumerate(VOICE_QC_STEPS, start=1):
             current_step = step
             await _STEP_HANDLERS[step](state, seq)
@@ -932,6 +1048,16 @@ async def run_qc_job(job_id: str, attempt: int = 1) -> None:
         )
         await JOB_SERVICE.fail(
             job_id, attempt=attempt, error_code=error_code, error_message=error_message
+        )
+        await _dispatch_terminal_callback(
+            job,
+            {
+                **_callback_identity(job),
+                "status": VOICE_QC_JOB_FAILED,
+                "error_code": error_code,
+                "error_message": error_message,
+            },
+            kind=CALLBACK_KIND_FAILED,
         )
         return
     await JOB_SERVICE.complete(job_id, attempt=attempt)

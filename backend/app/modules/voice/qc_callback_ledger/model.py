@@ -58,7 +58,9 @@ class VoiceQcCallbackLedgerModel(ModelMixin):
     )
 
     job_id: Mapped[str] = mapped_column(String(64), nullable=False, comment="关联 qc_job.job_id")
-    attempt: Mapped[int] = mapped_column(Integer, nullable=False, comment="第几次回调尝试（1..3）")
+    attempt: Mapped[int] = mapped_column(
+        Integer, nullable=False, comment="每 job 全局递增的回调尝试序号（accepted/running/终态/重试）"
+    )
     callback_kind: Mapped[str] = mapped_column(
         String(16), nullable=False, comment="accepted/running/succeeded/failed/partial"
     )

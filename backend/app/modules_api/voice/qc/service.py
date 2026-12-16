@@ -1,15 +1,32 @@
-"""qc01 批量受理编排：逐条校验收拒口径、落 qc_job 权威行、派生待执行任务。"""
+"""qc01 批量受理与 qc02 状态查询编排：逐条校验收拒口径、落 qc_job 权威行、派生待执行任务。"""
+
+from typing import Any
 
 from pydantic import JsonValue
 
+from app.core.database import async_session_factory
 from app.core.logger import logger
-from app.modules.voice.qc_job.model import VOICE_QC_JOB_QUEUED
+from app.modules.voice.qc_callback_ledger.crud import VoiceQcCallbackLedgerCRUD
+from app.modules.voice.qc_callback_ledger.model import CALLBACK_KIND_SUCCEEDED
+from app.modules.voice.qc_job.model import (
+    VOICE_QC_JOB_FAILED,
+    VOICE_QC_JOB_QUEUED,
+    VOICE_QC_JOB_SUCCEEDED,
+)
 from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
 from app.modules.voice.qc_job.service import VoiceQcJobService
+from app.modules.voice.qc_report.crud import VoiceQcReportCRUD
 
 from ...base.deps import idempotency_payload
 from ...base.idempotency import SCOPE_JOB, lookup_result
-from .schema import QcBatchReceipt, QcBatchReceiptData, QcBatchRequest, QcJobRef, QcJobRejection
+from .schema import (
+    QcBatchReceipt,
+    QcBatchReceiptData,
+    QcBatchRequest,
+    QcJobRef,
+    QcJobRejection,
+    QcJobStatusData,
+)
 
 #: 多子单的处理人 / 业务团队 / release_id 不一致（固定文案：码值：中文说明）
 REJECT_TICKET_DATA_INCONSISTENT = (
@@ -176,3 +193,46 @@ async def qc_job_exists(job_id: str) -> bool:
     if not isinstance(rejected, list):
         return False
     return any(isinstance(item, dict) and item.get("job_id") == job_id for item in rejected)
+
+
+async def _load_result_payload(job_id: str) -> dict[str, Any] | None:
+    """取 succeeded 任务的最终结果投影：优先 qc_report.payload，缺失时回退最后一条 succeeded 回调台账。"""
+    async with async_session_factory() as session:
+        report = await VoiceQcReportCRUD(session).get(job_id=job_id)
+        if report is not None and isinstance(report.payload, dict) and report.payload:
+            return dict(report.payload)
+        ledger = await VoiceQcCallbackLedgerCRUD(session).latest_of_kind(
+            job_id=job_id, kind=CALLBACK_KIND_SUCCEEDED
+        )
+        if ledger is None or not isinstance(ledger.request_payload, dict):
+            return None
+        result = ledger.request_payload.get("result")
+        return dict(result) if isinstance(result, dict) else None
+
+
+async def query_qc_job_status(job_id: str) -> QcJobStatusData | None:
+    """按 job_id 查询任务状态；succeeded 带完整 result，failed 带失败码与说明。
+
+    Args:
+        job_id: 质检任务业务主键。
+
+    Returns:
+        QcJobStatusData | None: 任务状态投影；任务不存在返回 None。
+    """
+    snapshot = await JOB_SERVICE.get_snapshot(job_id)
+    if snapshot is None:
+        return None
+    data = QcJobStatusData(
+        job_id=snapshot.job_id,
+        result_id=snapshot.result_id,
+        batch_id=snapshot.batch_id,
+        interaction_id=snapshot.interaction_id,
+        status=snapshot.status,
+    )
+    if snapshot.status == VOICE_QC_JOB_SUCCEEDED:
+        data.progress = 100
+        data.result = await _load_result_payload(job_id)
+    elif snapshot.status == VOICE_QC_JOB_FAILED:
+        data.error_code = snapshot.error_code
+        data.error_message = snapshot.error_message
+    return data

@@ -11,6 +11,7 @@
 import copy
 import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -254,13 +255,16 @@ def _body(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode()
 
 
-def _signed_headers(method: str, path: str, *, body: bytes = b"") -> dict[str, str]:
+def _signed_headers(
+    method: str, path: str, *, query: str = "", body: bytes = b""
+) -> dict[str, str]:
     """每次单发一个新 nonce：幂等回放用例必须绕过「nonce 重放」这层拒绝。"""
     return build_signed_headers(
         settings.CONTRACT_V1_SHARED_SECRET,
         client_id=settings.CONTRACT_V1_CLIENT_ID,
         method=method,
         path=path,
+        query=query,
         body=body,
         nonce=f"qc-{uuid.uuid4().hex}",
     )
@@ -395,9 +399,24 @@ def _catalog_requests(outbound: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [sent for sent in outbound if sent["method"] == "GET"]
 
 
-def _callback_requests(outbound: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """筛出 qc03 结果回调请求（POST）。"""
-    return [sent for sent in outbound if sent["method"] == "POST"]
+def _callback_requests(
+    outbound: list[dict[str, Any]],
+    *,
+    status: str | None = None,
+    job_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """筛出 qc03 结果回调请求（POST），可按 status / job_id 过滤正文。"""
+    requests = [sent for sent in outbound if sent["method"] == "POST"]
+    if status is not None:
+        requests = [sent for sent in requests if (sent["body"] or {}).get("status") == status]
+    if job_id is not None:
+        requests = [sent for sent in requests if (sent["body"] or {}).get("job_id") == job_id]
+    return requests
+
+
+def _ledger_kinds(rows: dict[str, Any]) -> list[tuple[str, str, int]]:
+    """台账三元组摘要（回调类型 / 状态 / attempt），便于断言多行回调时序。"""
+    return [(row.callback_kind, row.status, row.attempt) for row in rows["ledgers"]]
 
 
 def _stub_gsi_contract(
@@ -405,6 +424,7 @@ def _stub_gsi_contract(
     *,
     rule_catalog: dict[str, Any] | list[dict[str, Any]] | None = None,
     rule_responses: list[httpx.Response] | None = None,
+    callback_responses: list[httpx.Response | Exception] | None = None,
 ) -> list[dict[str, Any]]:
     """S2：把出站客户端换成假传输层，分流 qc04 目录与 qc03 回调并记录全部请求。
 
@@ -412,9 +432,10 @@ def _stub_gsi_contract(
         monkeypatch: pytest monkeypatch，用于替换出站配置与 HTTP 客户端工厂。
         rule_catalog: qc04 响应 data；传目录列表时按调用次取第 N 份（末份重复），缺省用夹具目录。
         rule_responses: qc04 逐次响应序列（模拟 5xx / 外层非 200 码），耗尽后回落夹具目录。
+        callback_responses: qc03 回调逐次响应或异常实例序列，耗尽后回 200。
 
     Returns:
-        list[dict[str, Any]]: 出站请求记录（方法 / URL / 归一化头 / 解析后的正文或 None）。
+        list[dict[str, Any]]: 出站请求记录（方法 / URL / 归一化头 / 解析后的正文 / 原始字节）。
     """
     outbound: list[dict[str, Any]] = []
     rule_catalog_module.reset_rule_catalog_cache()
@@ -425,10 +446,11 @@ def _stub_gsi_contract(
     else:
         catalogs = [_rule_catalog()]
     pending_responses = list(rule_responses or [])
+    pending_callbacks = list(callback_responses or [])
     catalog_calls = {"count": 0}
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        """收集出站请求；GET qc-rules 按配置回目录或故障响应，其余（回调）回 200。"""
+        """收集出站请求；GET qc-rules 按配置回目录或故障，其余按 callback_responses 队列回放。"""
         content = request.content.decode("utf-8") if request.content else ""
         outbound.append(
             {
@@ -436,6 +458,7 @@ def _stub_gsi_contract(
                 "url": str(request.url),
                 "headers": {key.lower(): value for key, value in request.headers.items()},
                 "body": json.loads(content) if content else None,
+                "raw": request.content,
             }
         )
         if request.method == "GET" and request.url.path.endswith(gsi_contract.QC_RULES_PATH):
@@ -447,6 +470,11 @@ def _stub_gsi_contract(
                 200,
                 json={"code": 200, "msg": "操作成功", "data": copy.deepcopy(catalogs[index])},
             )
+        if pending_callbacks:
+            preset = pending_callbacks.pop(0)
+            if isinstance(preset, Exception):
+                raise preset
+            return preset
         return httpx.Response(200, json={"code": 200, "message": "success"})
 
     monkeypatch.setattr(settings, "GSI_CONTRACT_SHARED_SECRET", "unit-test-gsi-secret")
@@ -458,6 +486,17 @@ def _stub_gsi_contract(
         lambda url: httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
     )
     return outbound
+
+
+def _capture_backoff_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """把终态回调退避等待替换为收集器：断言等待秒数序列，不做真实 sleep。"""
+    waits: list[float] = []
+
+    async def _record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(runner_module, "wait_callback_backoff", _record)
+    return waits
 
 
 class _SceneEvents(list):
@@ -547,8 +586,8 @@ def _stub_qc_scene(
     return events
 
 
-async def _cleanup_qc_jobs(job_ids: list[str]) -> None:
-    """清掉五张任务相关表与幂等台账，避免用例互相污染（质检没有业务删除入口）。"""
+async def _cleanup_qc_jobs(job_ids: list[str], *extra_biz_ids: str) -> None:
+    """清掉五张任务相关表与幂等台账（含 event/request 域额外 biz_id），避免用例互相污染。"""
     from sqlalchemy import delete
 
     from app.core.database import async_session_factory
@@ -569,7 +608,9 @@ async def _cleanup_qc_jobs(job_ids: list[str]) -> None:
         ):
             await session.execute(delete(model).where(model.job_id.in_(job_ids)))
         await session.execute(
-            delete(SystemIdempotencyModel).where(SystemIdempotencyModel.biz_id.in_(job_ids))
+            delete(SystemIdempotencyModel).where(
+                SystemIdempotencyModel.biz_id.in_([*job_ids, *extra_biz_ids])
+            )
         )
         await session.commit()
 
@@ -814,13 +855,18 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert report_payload["rule_results"] == result.rule_results
         assert report_payload["related_tickets"][0]["number"] == "INC-DEMO-001"
 
-        # 回调台账：恰一行 succeeded，含全量请求正文与响应投影
+        # 回调台账：accepted / running / succeeded 三行（attempt 每 job 全局递增），终行含全量请求正文与响应投影
         ledgers = rows["ledgers"]
-        assert len(ledgers) == 1
-        ledger = ledgers[0]
+        assert len(ledgers) == 3
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "succeeded", 3),
+        ]
+        ledger = ledgers[-1]
         assert ledger.status == "succeeded"
         assert ledger.callback_kind == "succeeded"
-        assert ledger.attempt == 1
+        assert ledger.attempt == 3
         assert ledger.target_url == CALLBACK_URL
         assert ledger.response_code == 200
         assert ledger.response_body == {"code": 200, "message": "success"}
@@ -835,8 +881,13 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert ledger.request_payload["progress"] == 100
         assert ledger.request_payload["result"] == report_payload
 
-        # S2：先拉 qc04 规则目录再发 qc03 回调，两笔都带五签名头
-        assert len(outbound) == 2
+        # S2：accepted / running 进度回调 → 拉 qc04 规则目录 → 终态回调，共四笔且都带签名头
+        assert len(outbound) == 4
+        assert [item["body"]["status"] for item in _callback_requests(outbound)] == [
+            "accepted",
+            "running",
+            "succeeded",
+        ]
         catalog_sent = _catalog_requests(outbound)[0]
         assert catalog_sent["url"] == CATALOG_URL
         assert catalog_sent["body"] is None
@@ -851,7 +902,7 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert catalog_sent["headers"][HEADER_VERSION.lower()] == SIGNATURE_VERSION
         assert catalog_sent["headers"][HEADER_CLIENT_ID.lower()] == "ai-service"
         assert len(catalog_sent["headers"][HEADER_SIGNATURE.lower()]) == 64
-        sent = _callback_requests(outbound)[0]
+        sent = _callback_requests(outbound, status="succeeded")[0]
         assert sent["method"] == "POST"
         assert sent["url"] == CALLBACK_URL
         assert sent["body"] == ledger.request_payload
@@ -911,9 +962,9 @@ async def test_qc01_replay_returns_first_receipt_and_conflict_rejects_changed_bo
 
         rows = await _fetch_qc_rows(job_id)
         assert len(rows["steps"]) == len(VOICE_QC_STEPS)
-        assert len(rows["ledgers"]) == 1
+        assert len(rows["ledgers"]) == 3
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
         assert len(events) == 2
 
         changed = _qc_batch_payload(job_id)
@@ -925,7 +976,7 @@ async def test_qc01_replay_returns_first_receipt_and_conflict_rejects_changed_bo
         assert error["retryable"] is False
         assert job_id in error["message"]
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1037,9 +1088,9 @@ async def test_qc01_no_ticket_job_uses_interaction_as_work_order(monkeypatch) ->
         assert report_payload["call_id"] == "call-demo"
         assert report_payload["call_record"]["external_call_id"] == "call-demo"
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
-        assert len(rows["ledgers"]) == 1
-        assert rows["ledgers"][0].status == "succeeded"
+        assert len(_callback_requests(outbound)) == 3
+        assert len(rows["ledgers"]) == 3
+        assert rows["ledgers"][-1].status == "succeeded"
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1083,10 +1134,10 @@ async def test_qc01_partial_rejection_keeps_good_jobs_and_replays_rejected_first
             assert job is not None and job.status == "succeeded"
             assert [step.status for step in rows["steps"]] == STEP_STATUSES_WITH_RECORDING
             assert rows["report"] is not None
-            assert len(rows["ledgers"]) == 1
-            assert rows["ledgers"][0].status == "succeeded"
+            assert len(rows["ledgers"]) == 3
+            assert rows["ledgers"][-1].status == "succeeded"
         assert len(_catalog_requests(outbound)) == 1
-        assert [sent["body"]["job_id"] for sent in _callback_requests(outbound)] == [
+        assert [sent["body"]["job_id"] for sent in _callback_requests(outbound, status="succeeded")] == [
             good_job_1,
             good_job_2,
         ]
@@ -1097,7 +1148,7 @@ async def test_qc01_partial_rejection_keeps_good_jobs_and_replays_rejected_first
         assert replayed.headers.get("x-idempotent-replay") == "true"
         assert replayed.json() == expected_receipt
         assert len(_catalog_requests(outbound)) == 1
-        assert [sent["body"]["job_id"] for sent in _callback_requests(outbound)] == [
+        assert [sent["body"]["job_id"] for sent in _callback_requests(outbound, status="succeeded")] == [
             good_job_1,
             good_job_2,
         ]
@@ -1105,7 +1156,7 @@ async def test_qc01_partial_rejection_keeps_good_jobs_and_replays_rejected_first
         for job_id in (good_job_1, good_job_2):
             rows = await _fetch_qc_rows(job_id)
             assert len(rows["steps"]) == len(VOICE_QC_STEPS)
-            assert len(rows["ledgers"]) == 1
+            assert len(rows["ledgers"]) == 3
     finally:
         await _cleanup_qc_jobs([bad_job, good_job_1, good_job_2])
 
@@ -1193,9 +1244,9 @@ async def test_qc01_no_recording_job_is_accepted_and_skips_recording_steps(monke
         }
         assert report_payload["summary"]["agent_name"] == "示例座席"
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
-        assert len(rows["ledgers"]) == 1
-        assert rows["ledgers"][0].status == "succeeded"
+        assert len(_callback_requests(outbound)) == 3
+        assert len(rows["ledgers"]) == 3
+        assert rows["ledgers"][-1].status == "succeeded"
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1245,9 +1296,9 @@ async def test_qc01_no_ticket_and_no_recording_are_orthogonal(monkeypatch) -> No
             "duration_seconds": 0,
         }
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
-        assert len(rows["ledgers"]) == 1
-        assert rows["ledgers"][0].status == "succeeded"
+        assert len(_callback_requests(outbound)) == 3
+        assert len(rows["ledgers"]) == 3
+        assert rows["ledgers"][-1].status == "succeeded"
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1277,9 +1328,9 @@ async def test_qc01_idempotency_digest_ignores_recording_urls_and_json_layout(mo
 
         rows = await _fetch_qc_rows(job_id)
         assert len(rows["steps"]) == len(VOICE_QC_STEPS)
-        assert len(rows["ledgers"]) == 1
+        assert len(rows["ledgers"]) == 3
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
         assert len(events) == 2
 
         changed = _qc_batch_payload(job_id)
@@ -1291,7 +1342,7 @@ async def test_qc01_idempotency_digest_ignores_recording_urls_and_json_layout(mo
         assert error["retryable"] is False
         assert job_id in error["message"]
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
         assert len(events) == 2
     finally:
         await _cleanup_qc_jobs([job_id])
@@ -1566,7 +1617,7 @@ async def test_qc01_success_request_audit_contains_security_check(monkeypatch) -
         assert check["failure_code"] is None
         assert isinstance(check["timestamp_deviation_ms"], int)
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1621,7 +1672,7 @@ async def test_qc01_invalid_payload_returns_400_and_releases_idempotency(monkeyp
         assert rows["job"] is not None and rows["job"].status == "succeeded"
         assert len(rows["steps"]) == len(VOICE_QC_STEPS)
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1641,7 +1692,7 @@ async def test_qc04_batch_jobs_share_catalog_snapshot_and_ttl_expiry_refreshes(m
         assert response.status_code == 200
         assert response.json()["data"] == {"accepted": 2, "rejected": []}
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 2
+        assert len(_callback_requests(outbound)) == 6
         for job_id in (job_1, job_2):
             rows = await _fetch_qc_rows(job_id)
             job = rows["job"]
@@ -1698,7 +1749,7 @@ async def test_qc04_force_refresh_entry_bypasses_shared_window(monkeypatch) -> N
 
 @requires_db
 async def test_qc04_catalog_repeated_failures_fail_job_without_fallback(monkeypatch) -> None:
-    """S2：qc04 连续三次 5xx → 共 3 次 GET、不回调不判规则，任务 failed + RULE_CATALOG_UNAVAILABLE。"""
+    """S2：qc04 连续三次 5xx → 共 3 次 GET、只发 progress 与 failed 终态回调不判规则，任务 failed + RULE_CATALOG_UNAVAILABLE。"""
     responses = [
         httpx.Response(503, json={"code": 503, "msg": "服务不可用", "data": None})
         for _ in range(3)
@@ -1728,9 +1779,21 @@ async def test_qc04_catalog_repeated_failures_fail_job_without_fallback(monkeypa
         assert steps[2].error_message == RULE_CATALOG_UNAVAILABLE_MESSAGE
         assert rows["result"] is None
         assert rows["report"] is None
-        assert rows["ledgers"] == []
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("failed", "succeeded", 3),
+        ]
+        failed_payload = rows["ledgers"][-1].request_payload
+        assert failed_payload["status"] == "failed"
+        assert failed_payload["error_code"] == "RULE_CATALOG_UNAVAILABLE"
+        assert failed_payload["error_message"] == RULE_CATALOG_UNAVAILABLE_MESSAGE
         assert len(_catalog_requests(outbound)) == 3
-        assert _callback_requests(outbound) == []
+        assert [sent["body"]["status"] for sent in _callback_requests(outbound)] == [
+            "accepted",
+            "running",
+            "failed",
+        ]
         assert events == []
     finally:
         await _cleanup_qc_jobs([job_id])
@@ -1759,8 +1822,21 @@ async def test_qc04_catalog_non_retryable_response_fails_without_retry(monkeypat
         assert job.error_code == "RULE_CATALOG_UNAVAILABLE"
         assert job.error_message == RULE_CATALOG_UNAVAILABLE_MESSAGE
         assert job.rule_set_snapshot is None
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("failed", "succeeded", 3),
+        ]
+        failed_payload = rows["ledgers"][-1].request_payload
+        assert failed_payload["status"] == "failed"
+        assert failed_payload["error_code"] == "RULE_CATALOG_UNAVAILABLE"
+        assert failed_payload["error_message"] == RULE_CATALOG_UNAVAILABLE_MESSAGE
         assert len(_catalog_requests(outbound)) == 1
-        assert _callback_requests(outbound) == []
+        assert [sent["body"]["status"] for sent in _callback_requests(outbound)] == [
+            "accepted",
+            "running",
+            "failed",
+        ]
         assert events == []
     finally:
         await _cleanup_qc_jobs([job_id])
@@ -1836,7 +1912,7 @@ async def test_qc04_selects_release_by_ticket_or_interaction_close_time(monkeypa
             assert report is not None
             assert report.payload["rule_release_id"] == "categories:1"
         assert len(_catalog_requests(outbound)) == 1
-        assert len(_callback_requests(outbound)) == 2
+        assert len(_callback_requests(outbound)) == 6
     finally:
         await _cleanup_qc_jobs([ticket_job, no_ticket_job])
 
@@ -1988,7 +2064,7 @@ async def test_qc04_preset_release_is_preserved_raw_for_multiple_categories(monk
 
 @requires_db
 async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monkeypatch) -> None:
-    """S2：预选 release_id 不在目录中 → 选版步失败 RULE_RELEASE_NOT_FOUND，不冻结快照不回调。"""
+    """S2：预选 release_id 不在目录中 → 选版步失败 RULE_RELEASE_NOT_FOUND，不冻结快照、只发 failed 终态回调。"""
     outbound = _stub_gsi_contract(monkeypatch)
     events = _stub_qc_scene(monkeypatch)
     job_id = f"qc-{uuid.uuid4().hex[:12]}"
@@ -2018,9 +2094,21 @@ async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monke
         assert steps[3].error_message == "预选规则版本不存在：categories:999"
         assert rows["result"] is None
         assert rows["report"] is None
-        assert rows["ledgers"] == []
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("failed", "succeeded", 3),
+        ]
+        failed_payload = rows["ledgers"][-1].request_payload
+        assert failed_payload["status"] == "failed"
+        assert failed_payload["error_code"] == "RULE_RELEASE_NOT_FOUND"
+        assert failed_payload["error_message"] == "预选规则版本不存在：categories:999"
         assert len(_catalog_requests(outbound)) == 1
-        assert _callback_requests(outbound) == []
+        assert [sent["body"]["status"] for sent in _callback_requests(outbound)] == [
+            "accepted",
+            "running",
+            "failed",
+        ]
         assert events == []
     finally:
         await _cleanup_qc_jobs([job_id])
@@ -2121,8 +2209,12 @@ async def test_qc04_frozen_snapshot_is_reused_without_catalog_call(monkeypatch) 
         assert report is not None
         assert report.payload["rule_release_id"] == "categories:1"
         assert _catalog_requests(outbound) == []
-        assert len(_callback_requests(outbound)) == 1
-        assert len(rows["ledgers"]) == 1
+        assert len(_callback_requests(outbound)) == 3
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "succeeded", 3),
+        ]
         assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
     finally:
         await _cleanup_qc_jobs([job_id])
@@ -2271,10 +2363,13 @@ async def test_qc05_all_not_applicable_job_is_not_scored_with_null_scores(monkey
         assert report_payload["category_results"] == result.category_results
 
         ledgers = rows["ledgers"]
-        assert len(ledgers) == 1
-        assert ledgers[0].status == "succeeded"
-        assert ledgers[0].request_payload["result"]["scoring"]["status"] == "not_scored"
-        assert len(_callback_requests(outbound)) == 1
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "succeeded", 3),
+        ]
+        assert ledgers[-1].request_payload["result"]["scoring"]["status"] == "not_scored"
+        assert len(_callback_requests(outbound)) == 3
         assert len(events.llm_calls) == 0
         assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
     finally:
@@ -2509,7 +2604,7 @@ async def test_qc05_rule_tristate_branches_and_exclude_policy_category_score(mon
         human_payload = json.loads(events.llm_calls[0]["messages"][1].content)
         assert human_payload["rule"]["rule_id"] == "rule-custom-partial"
         assert human_payload["materials"] == {"fields": {"short_description": "VPN连接异常"}}
-        assert len(_callback_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 3
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -2820,8 +2915,8 @@ async def test_qc05_scoring_policy_exclude_vs_default_weights_multi_category(mon
         assert legacy_scoring["dimension_scores"] == {"服务规范": 80.0, "问题解决": 50.0}
         assert legacy_scoring["status"] == "scored"
         assert len(events.llm_calls) == 2
-        assert len(_callback_requests(outbound)) == 2
-        assert len(rows["ledgers"]) == 1
+        assert len(_callback_requests(outbound)) == 6
+        assert len(rows["ledgers"]) == 3
     finally:
         await _cleanup_qc_jobs([exclude_job, legacy_job])
 
@@ -2870,9 +2965,24 @@ async def test_qc05_llm_technical_failure_fails_job_without_masking_as_missing(m
             assert steps[4].error_message == "规则执行失败：模型服务不可用"
             assert rows["result"] is None
             assert rows["report"] is None
-            assert rows["ledgers"] == []
+            assert _ledger_kinds(rows) == [
+                ("accepted", "succeeded", 1),
+                ("running", "succeeded", 2),
+                ("failed", "succeeded", 3),
+            ]
+            failed_payload = rows["ledgers"][-1].request_payload
+            assert failed_payload["status"] == "failed"
+            assert failed_payload["error_code"] == "LLM_FAILED"
+            assert failed_payload["error_message"] == "规则执行失败：模型服务不可用"
         assert len(events.llm_calls) == 2
-        assert _callback_requests(outbound) == []
+        assert [sent["body"]["status"] for sent in _callback_requests(outbound)] == [
+            "accepted",
+            "running",
+            "failed",
+            "accepted",
+            "running",
+            "failed",
+        ]
     finally:
         await _cleanup_qc_jobs([first_job, second_job])
 
@@ -2915,7 +3025,598 @@ async def test_qc05_missing_scene_row_fails_with_503_semantics_without_fallback(
         assert steps[-1].error_code == "LLM_FAILED"
         assert rows["result"] is None
         assert rows["report"] is None
-        assert rows["ledgers"] == []
-        assert _callback_requests(outbound) == []
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("failed", "succeeded", 3),
+        ]
+        failed_payload = rows["ledgers"][-1].request_payload
+        assert failed_payload["status"] == "failed"
+        assert failed_payload["error_code"] == "LLM_FAILED"
+        assert failed_payload["error_message"] == job.error_message
+        assert [sent["body"]["status"] for sent in _callback_requests(outbound)] == [
+            "accepted",
+            "running",
+            "failed",
+        ]
     finally:
         await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc06_terminal_callback_retries_with_backoff_new_signature_and_stable_body(
+    monkeypatch,
+) -> None:
+    """S2：终态回调按 10/60/300s 退避重试，每次新时间戳新 nonce，正文原始字节一致。"""
+    base_ms = now_ms()
+    clock = {"value": base_ms}
+
+    def _tick() -> int:
+        """假时钟：每次取时间前进 1 秒，保证各次时间戳互异且仍在入站验签窗口内。"""
+        clock["value"] += 1000
+        return clock["value"]
+
+    monkeypatch.setattr("app.core.security_signature.now_ms", _tick)
+    outbound = _stub_gsi_contract(
+        monkeypatch,
+        callback_responses=[
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            httpx.Response(503, json={"code": 503, "msg": "unavailable", "data": None}),
+            httpx.ConnectTimeout("slow"),
+            httpx.Response(429, json={"code": 429, "msg": "rate", "data": None}),
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+        ],
+    )
+    waits = _capture_backoff_waits(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        assert waits == [10, 60, 300]
+
+        terminal = _callback_requests(outbound, status="succeeded")
+        assert len(terminal) == 4
+        timestamps = [sent["headers"][HEADER_TIMESTAMP.lower()] for sent in terminal]
+        nonces = [sent["headers"][HEADER_NONCE.lower()] for sent in terminal]
+        signatures = [sent["headers"][HEADER_SIGNATURE.lower()] for sent in terminal]
+        assert len(set(timestamps)) == 4
+        assert len(set(nonces)) == 4
+        assert len(set(signatures)) == 4
+        assert len({sent["raw"] for sent in terminal}) == 1
+        assert all(sent["body"] == terminal[0]["body"] for sent in terminal)
+
+        rows = await _fetch_qc_rows(job_id)
+        assert rows["job"].status == "succeeded"
+        assert [
+            (row.callback_kind, row.status, row.response_code, row.attempt)
+            for row in rows["ledgers"]
+        ] == [
+            ("accepted", "succeeded", 200, 1),
+            ("running", "succeeded", 200, 2),
+            ("succeeded", "failed", 503, 3),
+            ("succeeded", "failed", None, 4),
+            ("succeeded", "failed", 429, 5),
+            ("succeeded", "succeeded", 200, 6),
+        ]
+        timeout_ledger = rows["ledgers"][3]
+        assert timeout_ledger.response_text is None
+        assert timeout_ledger.error_message.startswith("GSI 契约调用超时")
+        assert rows["steps"][7].output == {
+            "callback_status": "succeeded",
+            "response_code": 200,
+        }
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc06_terminal_callback_4xx_is_not_retried(monkeypatch) -> None:
+    """S2：终态回调 4xx 不可重试（retryable=False）→ 立即停止，记 failed 台账。"""
+    outbound = _stub_gsi_contract(
+        monkeypatch,
+        callback_responses=[
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            httpx.Response(400, json={"code": 400, "msg": "bad request", "data": None}),
+        ],
+    )
+    waits = _capture_backoff_waits(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        assert waits == []
+        assert len(_callback_requests(outbound, status="succeeded")) == 1
+
+        rows = await _fetch_qc_rows(job_id)
+        assert rows["job"].status == "succeeded"
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "failed", 3),
+        ]
+        assert rows["ledgers"][-1].response_code == 400
+        assert rows["steps"][7].output == {
+            "callback_status": "failed",
+            "response_code": 400,
+        }
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc06_terminal_callback_exhausted_marks_final_ledger_and_stops(monkeypatch) -> None:
+    """S2：可重试失败用尽 4 次后终行记 exhausted，任务仍 succeeded，qc02 可补偿取回结果。"""
+    outbound = _stub_gsi_contract(
+        monkeypatch,
+        callback_responses=[
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            *[
+                httpx.Response(503, json={"code": 503, "msg": "unavailable", "data": None})
+                for _ in range(4)
+            ],
+        ],
+    )
+    waits = _capture_backoff_waits(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        assert waits == [10, 60, 300]
+        terminal = _callback_requests(outbound, status="succeeded")
+        assert len(terminal) == 4
+
+        rows = await _fetch_qc_rows(job_id)
+        assert rows["job"].status == "succeeded"
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "failed", 3),
+            ("succeeded", "failed", 4),
+            ("succeeded", "failed", 5),
+            ("succeeded", "exhausted", 6),
+        ]
+        assert [row.response_code for row in rows["ledgers"][2:]] == [503, 503, 503, 503]
+        assert rows["steps"][7].output == {
+            "callback_status": "exhausted",
+            "response_code": 503,
+        }
+
+        path = f"/v1/voice/qc/jobs/{job_id}"
+        status_response = await call("GET", path, headers=_signed_headers("GET", path))
+        assert status_response.status_code == 200
+        assert "x-idempotent-replay" not in status_response.headers
+        body = status_response.json()
+        assert body["code"] == 200
+        assert body["message"] == "success"
+        data = body["data"]
+        assert data["job_id"] == job_id
+        assert data["status"] == "succeeded"
+        assert data["progress"] == 100
+        assert data["result"] == terminal[-1]["body"]["result"]
+        assert data["result"] == rows["report"].payload
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc06_golden_no_ticket_callback_shape_and_time_format(monkeypatch) -> None:
+    """S1+S2+S3 黄金样例（无子单）：回调顶层/result 键集对齐，时间墙钟字符串无时区后缀。"""
+    golden_dir = (
+        Path(__file__).resolve().parents[4]
+        / "00-document"
+        / "11-服务大脑-语音质检相关资料"
+        / "01-语音质检需求接口文档 v3（GSI 提供）"
+    )
+    task_input = json.loads(
+        (golden_dir / "质检任务输入示例_无子单.json").read_text(encoding="utf-8")
+    )
+    golden_callback = json.loads(
+        (golden_dir / "质检结果完整回调示例_无子单.json").read_text(encoding="utf-8")
+    )
+    payload = {
+        "batch_id": task_input["batch_id"],
+        "callback_url": task_input["callback_url"],
+        "jobs": [
+            {
+                "job_id": task_input["job_id"],
+                "result_id": task_input["result_id"],
+                "interaction_id": task_input["interaction_id"],
+                "call_id": task_input["call_id"],
+                "input": task_input,
+            }
+        ],
+    }
+    catalog = _catalog_with(
+        _category_spec(
+            "cat-demo",
+            rules=[
+                _judge_rule(
+                    "rule-confirm",
+                    kind="custom",
+                    max_score=60,
+                    scenarios=["Phone"],
+                    config={
+                        "path": {
+                            "channel": "Phone",
+                            "target": "工单",
+                            "field": ["interaction.short_description"],
+                        },
+                        "content": "检查座席是否确认用户问题已解决。",
+                    },
+                ),
+                _judge_rule(
+                    "rule-close",
+                    kind="ai",
+                    max_score=40,
+                    scenarios=["Phone"],
+                    config={
+                        "dataScope": ["工单全部字段", "通话转录"],
+                        "prompt": "检查座席是否在结束前确认用户可正常使用。",
+                    },
+                ),
+            ],
+        )
+    )
+    judgement = {
+        "status": "scored",
+        "raw_score": 80,
+        "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+        "evidence": [
+            {
+                "source_type": "ticket_field",
+                "text": "邮箱无法登录",
+                "field_name": "interaction.short_description",
+                "field_value": "邮箱无法登录",
+            }
+        ],
+    }
+    outbound = _stub_gsi_contract(monkeypatch, rule_catalog=catalog)
+    _stub_qc_scene(
+        monkeypatch,
+        judgements=[copy.deepcopy(judgement), copy.deepcopy(judgement)],
+    )
+    job_id = task_input["job_id"]
+    try:
+        await _cleanup_qc_jobs([job_id])
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None
+        assert job.status == "succeeded"
+        assert job.recording["begin_at"] == "2026-11-23 09:20:00"
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "succeeded", 3),
+        ]
+
+        terminal = _callback_requests(outbound, status="succeeded")
+        assert len(terminal) == 1
+        sent = terminal[0]
+        body = sent["body"]
+        golden_result = golden_callback["result"]
+        assert set(body) == set(golden_callback)
+        for field in ("job_id", "result_id", "batch_id", "interaction_id"):
+            assert body[field] == golden_callback[field]
+        assert body["status"] == "succeeded"
+        assert body["progress"] == 100
+        assert rows["ledgers"][-1].request_payload == body
+
+        raw_bytes = sent["raw"]
+        assert b'"2026-11-23T09:00:00"' in raw_bytes
+        assert b'"2026-11-23T09:40:00"' in raw_bytes
+        assert b"+08:00" not in raw_bytes
+
+        result = body["result"]
+        assert set(result) == set(golden_result)
+        assert result == rows["report"].payload
+        assert result["schema_version"] == "4.0"
+        assert result["result_id"] == "result-demo-no-ticket"
+        assert result["job_id"] == job_id
+        assert result["batch_id"] == "batch-demo"
+        assert result["interaction_id"] == "IMS-DEMO-002"
+        assert result["call_id"] == "call-demo-2"
+        assert result["status"] == "completed"
+        assert result["is_mock"] is False
+        assert result["rule_release_id"] == "categories:1"
+        assert result["score_owner"] == "ai"
+        assert result["scoring_model"] == "category_rule"
+
+        summary = result["summary"]
+        golden_summary = golden_result["summary"]
+        assert set(summary) == set(golden_summary) - {"work_order_ticket"}
+        assert "work_order_ticket" not in summary
+        assert summary["agent_name"] == "agent-demo"
+        assert summary["team_name"] == "示例团队"
+        assert summary["channel"] == "Phone"
+        assert summary["ticket_type"] == "Interaction"
+        assert summary["short_description"] == "邮箱无法登录"
+        assert summary["interaction_id"] == "IMS-DEMO-002"
+        assert summary["total_score"] == 80.0
+        assert summary["final_grade"] == "一般"
+        assert summary["ai_summary"] == ""
+
+        assert result["work_order"] == golden_result["work_order"]
+        assert result["work_order_detail"] == {"interaction": task_input["interaction"]}
+        assert result["related_tickets"] == []
+        assert result["transcript_segments"] == []
+        assert result["consistency_checks"] == []
+        assert result["recording"] == {
+            "id": "call-demo-2",
+            "call_id": "call-demo-2",
+            "url": "https://storage.example.com/recording-2.mp3",
+            "duration_seconds": 45,
+        }
+        assert result["call_record"] == {
+            "external_call_id": "call-demo-2",
+            "agent_name": "agent-demo",
+            "channel": "Phone",
+            "duration_seconds": 45,
+        }
+        assert result["improvement_advice"] == ""
+        assert result["rule_results"] == golden_result["rule_results"]
+        assert len(result["category_results"]) == 1
+        category_result = result["category_results"][0]
+        assert category_result["category_id"] == "cat-demo"
+        assert category_result["score"] == 80.0
+        assert category_result["passed"] is True
+        assert category_result["status"] == "scored"
+        assert category_result["reason"] == "规则整体执行较好"
+
+        scoring = result["scoring"]
+        golden_scoring = golden_result["scoring"]
+        assert set(scoring) == set(golden_scoring)
+        assert set(scoring["knowledge_consistency"]) == set(golden_scoring["knowledge_consistency"])
+        assert set(scoring["ticket_consistency"]) == set(golden_scoring["ticket_consistency"])
+        assert scoring["total_score"] == 80.0
+        assert scoring["ai_score"] == 80.0
+        assert scoring["final_grade"] == "一般"
+        assert scoring["dimension_scores"] == {"服务规范": 80.0}
+        assert scoring["risks"] == []
+        assert scoring["status"] == "scored"
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc02_unknown_job_returns_business_40401() -> None:
+    """S1：未知 job_id 回契约业务码 40401（HTTP 200，非裸 404）。"""
+    missing_job = f"qc-missing-{uuid.uuid4().hex[:12]}"
+    path = f"/v1/voice/qc/jobs/{missing_job}"
+    response = await call("GET", path, headers=_signed_headers("GET", path))
+    assert response.status_code == 200
+    assert "x-idempotent-replay" not in response.headers
+    assert response.json() == {"code": 40401, "message": "任务不存在", "data": None}
+
+
+@requires_db
+async def test_qc02_branches_queued_running_failed_succeeded(monkeypatch) -> None:
+    """S1：qc02 四态分支投影（queued/running 仅基础字段、failed 带错误码、succeeded 带完整 result）。"""
+    from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
+    from app.modules.voice.qc_job.service import VoiceQcJobService
+
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    service = VoiceQcJobService()
+    queued_job = f"qc-queued-{uuid.uuid4().hex[:10]}"
+    running_job = f"qc-running-{uuid.uuid4().hex[:10]}"
+    failed_job = f"qc-failed-{uuid.uuid4().hex[:10]}"
+    succeeded_job = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        for job_id in (queued_job, running_job, failed_job):
+            await service.accept_job(
+                VoiceQcJobCreateSchema(
+                    job_id=job_id,
+                    batch_id=f"batch-{job_id}",
+                    result_id=f"result-{job_id}",
+                    interaction_id="IMS-DEMO-001",
+                    call_id="call-demo",
+                    bus_team_id=5,
+                    callback_url=CALLBACK_URL,
+                    interaction={
+                        "ticket_id": "IMS-DEMO-001",
+                        "close_time": "2026-11-23T09:30:00",
+                    },
+                )
+            )
+        assert await service.mark_running(running_job, attempt=1)
+        assert await service.fail(
+            failed_job,
+            attempt=1,
+            error_code="LLM_FAILED",
+            error_message="规则执行失败：模型服务不可用",
+        )
+        accepted = await _post_qc(_body(_qc_batch_payload(succeeded_job)))
+        assert accepted.status_code == 200
+        assert accepted.json()["data"] == {"accepted": 1, "rejected": []}
+        rows = await _fetch_qc_rows(succeeded_job)
+        terminal = _callback_requests(outbound, status="succeeded")[0]
+
+        async def _get(job_id: str) -> httpx.Response:
+            """S1：带签名执行 qc02 查询。"""
+            path = f"/v1/voice/qc/jobs/{job_id}"
+            return await call("GET", path, headers=_signed_headers("GET", path))
+
+        queued_response = await _get(queued_job)
+        assert queued_response.status_code == 200
+        assert "x-idempotent-replay" not in queued_response.headers
+        assert queued_response.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "job_id": queued_job,
+                "result_id": f"result-{queued_job}",
+                "batch_id": f"batch-{queued_job}",
+                "interaction_id": "IMS-DEMO-001",
+                "status": "queued",
+            },
+        }
+        running_response = await _get(running_job)
+        assert running_response.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "job_id": running_job,
+                "result_id": f"result-{running_job}",
+                "batch_id": f"batch-{running_job}",
+                "interaction_id": "IMS-DEMO-001",
+                "status": "running",
+            },
+        }
+        failed_response = await _get(failed_job)
+        assert failed_response.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "job_id": failed_job,
+                "result_id": f"result-{failed_job}",
+                "batch_id": f"batch-{failed_job}",
+                "interaction_id": "IMS-DEMO-001",
+                "status": "failed",
+                "error_code": "LLM_FAILED",
+                "error_message": "规则执行失败：模型服务不可用",
+            },
+        }
+        succeeded_response = await _get(succeeded_job)
+        assert succeeded_response.status_code == 200
+        assert "x-idempotent-replay" not in succeeded_response.headers
+        succeeded_body = succeeded_response.json()
+        assert succeeded_body["code"] == 200
+        assert succeeded_body["message"] == "success"
+        data = succeeded_body["data"]
+        assert set(data) == {
+            "job_id",
+            "result_id",
+            "batch_id",
+            "interaction_id",
+            "status",
+            "progress",
+            "result",
+        }
+        assert data["job_id"] == succeeded_job
+        assert data["result_id"] == f"result-{succeeded_job}"
+        assert data["batch_id"] == f"batch-{succeeded_job}"
+        assert data["interaction_id"] == "IMS-DEMO-001"
+        assert data["status"] == "succeeded"
+        assert data["progress"] == 100
+        assert data["result"] == terminal["body"]["result"]
+        assert data["result"] == rows["report"].payload
+    finally:
+        await _cleanup_qc_jobs([queued_job, running_job, failed_job, succeeded_job])
+
+
+@requires_db
+async def test_qc02_idempotency_event_scope_and_request_id_fallback(monkeypatch) -> None:
+    """S1：qc02 可选 query 走 event 域幂等（event_id 优先、退化 request_id）；同 ID 异 path 409。"""
+    from sqlalchemy import select
+
+    from app.core.database import async_session_factory
+    from app.modules.system.idempotency.model import SystemIdempotencyModel
+
+    _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    event_id = f"evt-{uuid.uuid4().hex[:12]}"
+    request_id = f"req-{uuid.uuid4().hex[:12]}"
+    missing_event = f"evt-{uuid.uuid4().hex[:12]}"
+    path = f"/v1/voice/qc/jobs/{job_id}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        event_query = f"event_id={event_id}"
+        first_event = await call(
+            "GET",
+            f"{path}?{event_query}",
+            headers=_signed_headers("GET", path, query=event_query),
+        )
+        assert first_event.status_code == 200
+        assert "x-idempotent-replay" not in first_event.headers
+        assert first_event.json()["data"]["status"] == "succeeded"
+        replayed_event = await call(
+            "GET",
+            f"{path}?{event_query}",
+            headers=_signed_headers("GET", path, query=event_query),
+        )
+        assert replayed_event.status_code == 200
+        assert replayed_event.headers.get("x-idempotent-replay") == "true"
+        assert replayed_event.json() == first_event.json()
+
+        request_query = f"request_id={request_id}"
+        first_request = await call(
+            "GET",
+            f"{path}?{request_query}",
+            headers=_signed_headers("GET", path, query=request_query),
+        )
+        assert first_request.status_code == 200
+        assert "x-idempotent-replay" not in first_request.headers
+        assert first_request.json() == first_event.json()
+        replayed_request = await call(
+            "GET",
+            f"{path}?{request_query}",
+            headers=_signed_headers("GET", path, query=request_query),
+        )
+        assert replayed_request.status_code == 200
+        assert replayed_request.headers.get("x-idempotent-replay") == "true"
+        assert replayed_request.json() == first_request.json()
+
+        other_path = f"/v1/voice/qc/jobs/{job_id}-other"
+        conflict = await call(
+            "GET",
+            f"{other_path}?{event_query}",
+            headers=_signed_headers("GET", other_path, query=event_query),
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == contract_errors.IDEMPOTENCY_CONFLICT
+
+        missing_path = f"/v1/voice/qc/jobs/qc-missing-{uuid.uuid4().hex[:12]}"
+        missing_query = f"event_id={missing_event}"
+        first_missing = await call(
+            "GET",
+            f"{missing_path}?{missing_query}",
+            headers=_signed_headers("GET", missing_path, query=missing_query),
+        )
+        assert first_missing.status_code == 200
+        assert "x-idempotent-replay" not in first_missing.headers
+        assert first_missing.json() == {"code": 40401, "message": "任务不存在", "data": None}
+        replayed_missing = await call(
+            "GET",
+            f"{missing_path}?{missing_query}",
+            headers=_signed_headers("GET", missing_path, query=missing_query),
+        )
+        assert replayed_missing.status_code == 200
+        assert replayed_missing.headers.get("x-idempotent-replay") == "true"
+        assert replayed_missing.json() == first_missing.json()
+
+        async with async_session_factory() as session:
+            idempotency_rows = list(
+                (
+                    await session.execute(
+                        select(SystemIdempotencyModel).where(
+                            SystemIdempotencyModel.biz_id.in_(
+                                [event_id, request_id, missing_event]
+                            )
+                        )
+                    )
+                ).scalars()
+            )
+        assert {row.biz_id: row.scope for row in idempotency_rows} == {
+            event_id: "event",
+            request_id: "event",
+            missing_event: "event",
+        }
+    finally:
+        await _cleanup_qc_jobs([job_id], event_id, request_id, missing_event)

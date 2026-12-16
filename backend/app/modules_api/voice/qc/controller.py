@@ -1,17 +1,41 @@
-"""`/v1` 语音质检接口（qc01）：controller 只做参数接收、调 service、包响应。"""
+"""`/v1` 语音质检接口（qc01 批量提交 + qc02 状态查询）：controller 只做参数接收、调 service、包响应。"""
 
 from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, Depends, Request, status
 from fastapi.responses import JSONResponse
 
+from app.utils.common_util import canonical_json_sha256
+
 from ...base.common import make_contract_router
 from ...base.deps import idempotent_guard, record_receipt, replay_response
-from ...base.idempotency import SCOPE_JOB, Reservation
-from .schema import QcBatchReceipt, QcBatchRequest
-from .service import accept_qc_batch, qc_idempotency_payload, qc_job_exists, run_qc_job
+from ...base.idempotency import (
+    SCOPE_EVENT,
+    SCOPE_JOB,
+    Reservation,
+    extract_biz_id,
+    release,
+    reserve,
+)
+from .schema import (
+    QcBatchReceipt,
+    QcBatchRequest,
+    QcJobStatusReceipt,
+    QcJobStatusResponse,
+    QcNotFoundResponse,
+)
+from .service import (
+    accept_qc_batch,
+    qc_idempotency_payload,
+    qc_job_exists,
+    query_qc_job_status,
+    run_qc_job,
+)
 
-VoiceQcRouter = make_contract_router(prefix="/voice", tags=["契约 /v1 语音质检（qc01）"])
+VoiceQcRouter = make_contract_router(prefix="/voice", tags=["契约 /v1 语音质检（qc01 / qc02）"])
+
+#: qc02 未知任务的固定业务响应体（HTTP 仍为 200，走契约业务码而非错误体）
+_QC_JOB_NOT_FOUND_BODY: dict[str, Any] = {"code": 40401, "message": "任务不存在", "data": None}
 
 
 def _extract_job_id(payload: Any) -> str | None:
@@ -56,3 +80,56 @@ async def submit_qc_batch(
         background.add_task(run_qc_job, job_id)
     await record_receipt(request, reservation, status_code=status.HTTP_200_OK, body=receipt)
     return receipt
+
+
+@VoiceQcRouter.get(
+    "/qc/jobs/{job_id}",
+    summary="qc02 查询语音质检任务状态",
+    response_model=QcJobStatusResponse,
+    response_model_exclude_none=True,
+)
+async def get_qc_job_status(job_id: str, request: Request) -> QcJobStatusResponse | JSONResponse:
+    """qc02 状态查询：未知任务回业务码 40401；可选 query event_id/request_id 走 event 域幂等。"""
+    query = dict(request.query_params)
+    biz_id = extract_biz_id(SCOPE_EVENT, query)
+    reservation: Reservation | None = None
+    if biz_id:
+        digest = canonical_json_sha256(
+            {"method": request.method, "path": request.url.path, "query": query}
+        )
+        reservation = await reserve(scope=SCOPE_EVENT, biz_id=biz_id, body_hash=digest)
+        if reservation.is_replay:
+            replayed = replay_response(reservation)
+            if replayed is not None:
+                return replayed
+    try:
+        data = await query_qc_job_status(job_id)
+        if data is None:
+            if reservation is not None:
+                await record_receipt(
+                    request,
+                    reservation,
+                    status_code=status.HTTP_200_OK,
+                    body=QcNotFoundResponse(),
+                )
+            return JSONResponse(status_code=status.HTTP_200_OK, content=dict(_QC_JOB_NOT_FOUND_BODY))
+        if reservation is not None:
+            await record_receipt(
+                request,
+                reservation,
+                status_code=status.HTTP_200_OK,
+                body=QcJobStatusReceipt(
+                    code=200,
+                    message="success",
+                    data=data.model_dump(mode="json", exclude_none=True),
+                ),
+            )
+        return QcJobStatusResponse(data=data)
+    except BaseException:
+        if reservation is not None:
+            await release(
+                scope=reservation.scope,
+                biz_id=reservation.biz_id,
+                body_hash=reservation.body_hash,
+            )
+        raise

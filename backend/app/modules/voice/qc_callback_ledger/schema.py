@@ -11,7 +11,7 @@ class VoiceQcCallbackLedgerCreateSchema(BaseModel):
     """登记一次回调尝试开始。"""
 
     job_id: str = Field(description="关联 qc_job.job_id")
-    attempt: int = Field(description="第几次回调尝试")
+    attempt: int = Field(description="回调尝试序号（每 job 全局递增）")
     callback_kind: str = Field(description="回调对应的任务态")
     target_url: str = Field(description="本次尝试目标 URL")
     request_payload: dict[str, Any] = Field(default_factory=dict, description="实际发送的 body 内容")

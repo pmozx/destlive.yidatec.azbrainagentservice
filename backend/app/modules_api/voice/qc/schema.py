@@ -1,4 +1,4 @@
-"""`/v1/voice/qc` 契约接口的请求 / 响应 Schema（qc01 批量提交）。"""
+"""`/v1/voice/qc` 契约接口的请求 / 响应 Schema（qc01 批量提交 + qc02 状态查询）。"""
 
 from typing import Any, Literal
 
@@ -93,3 +93,41 @@ class QcBatchReceipt(BaseModel):
     code: int = Field(default=200, description="业务响应码，成功 200")
     message: str = Field(default="success", description="响应说明")
     data: QcBatchReceiptData = Field(description="回执主体")
+
+
+class QcJobStatusData(BaseModel):
+    """qc02 状态查询的 data 段（v3 JobStatus）：result 仅 succeeded、error_* 仅 failed。"""
+
+    job_id: str = Field(description="任务 ID")
+    result_id: str | None = Field(default=None, description="结果 ID")
+    batch_id: str | None = Field(default=None, description="批次 ID")
+    interaction_id: str | None = Field(default=None, description="主业务标识")
+    status: str = Field(description="任务状态：queued/accepted/running/succeeded/failed/cancelled")
+    progress: int | None = Field(default=None, description="进度百分比（0–100）")
+    result: dict[str, Any] | None = Field(default=None, description="终态结果（仅 succeeded）")
+    error_code: str | None = Field(default=None, description="失败码（仅 failed）")
+    error_message: str | None = Field(default=None, description="失败说明（仅 failed）")
+
+
+class QcJobStatusResponse(BaseModel):
+    """qc02 响应外层：`{code, message, data}`。"""
+
+    code: int = Field(default=200, description="业务响应码，成功 200")
+    message: str = Field(default="success", description="响应说明")
+    data: QcJobStatusData = Field(description="任务状态主体")
+
+
+class QcNotFoundResponse(BaseModel):
+    """qc02 未知任务的契约业务体（HTTP 仍为 200，不是错误体）。"""
+
+    code: int = Field(default=40401, description="业务响应码：任务不存在")
+    message: str = Field(default="任务不存在", description="响应说明")
+    data: None = Field(default=None, description="固定为 null")
+
+
+class QcJobStatusReceipt(BaseModel):
+    """qc02 幂等回执落库模型（字段与首次响应 JSON 投影一致）。"""
+
+    code: int = Field(description="业务响应码")
+    message: str = Field(description="响应说明")
+    data: dict[str, Any] | None = Field(default=None, description="响应 data 段")
