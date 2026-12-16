@@ -1,12 +1,14 @@
-"""语音质检 qc01 受理（票 02 穿线 + 票 03 受理完备）：拒收 / 幂等 / 边界场景 / 验签与审计。
+"""语音质检 qc01 受理与 qc04 目录选版（票 02 穿线 + 票 03 受理完备 + 票 04 选版冻结）。
 
 三条接缝各就各位，断言只打外部可见形状与落库行：
 
 - **S1**：自签五头在进程内打 ``POST /v1/voice/qc/jobs:batch``（验签 / 幂等 / 后台流水线全走真实现）；
-- **S2**：``gsi_contract.build_http_client`` 换成 ``httpx.MockTransport``，记录出站请求（含签名头）；
+- **S2**：``gsi_contract.build_http_client`` 换成 ``httpx.MockTransport``，记录出站请求（含签名头），
+  分流 qc04 规则目录（GET）与 qc03 回调（POST）；
 - **S3**：``qc-rule-judge`` 场景换成夹具发布版，记录取场景与 ``{{language}}`` 渲染入参。
 """
 
+import copy
 import json
 import uuid
 from typing import Any
@@ -18,6 +20,7 @@ from app.config.setting import settings
 from app.core import router_class
 from app.core.agents import PURPOSE_QC_RULE_JUDGE, SceneAssets, build_profile
 from app.core.clients import gsi_contract
+from app.core.logger import logger
 from app.core.security_signature import (
     HEADER_CLIENT_ID,
     HEADER_NONCE,
@@ -29,6 +32,7 @@ from app.core.security_signature import (
     build_signed_headers,
     now_ms,
 )
+from app.modules.voice.qc_job import rule_catalog as rule_catalog_module
 from app.modules.voice.qc_job import runner as runner_module
 from app.modules.voice.qc_step.model import VOICE_QC_STEPS
 from app.modules_api.base import errors as contract_errors
@@ -37,6 +41,8 @@ from tests.support import call, requires_db
 
 QC_BATCH_PATH = "/v1/voice/qc/jobs:batch"
 CALLBACK_URL = "https://gsi.example.com/gsi-api/internal/ai/qc-callback"
+CATALOG_URL = "https://gsi.example.com/gsi-api/internal/ai/qc-rules"
+RULE_CATALOG_UNAVAILABLE_MESSAGE = "规则目录暂不可用，请稍后重试"
 REJECT_TICKET_DATA_INCONSISTENT = (
     "TICKET_DATA_INCONSISTENT：多子单的处理人、业务团队或 release_id 不一致，无法合并质检"
 )
@@ -266,24 +272,185 @@ async def _post_qc(body: bytes) -> httpx.Response:
     )
 
 
-def _stub_gsi_contract(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """S2：把出站客户端换成假传输层，记录发往 GSI 的请求并固定回 200。"""
+def _sample_rules(version_no: str) -> list[dict[str, Any]]:
+    """按 v3 目录样例构造三类规则（fixed 30 + custom 30 + ai 40 = 100）。"""
+    return [
+        {
+            "rule_id": "rule-fixed-demo",
+            "version_no": version_no,
+            "name": "固定规则示例",
+            "kind": "fixed",
+            "category_id": "cat-demo",
+            "scenarios": ["Incident"],
+            "max_score": 30,
+            "config": {
+                "kind": "fixed",
+                "team_id": 5,
+                "category": "cat-demo",
+                "name": "固定规则示例",
+                "scenarios": ["Incident"],
+                "thresholds": {"improve": 60, "pass": 70},
+                "groups": [],
+            },
+        },
+        {
+            "rule_id": "rule-custom-demo",
+            "version_no": version_no,
+            "name": "自主规则示例",
+            "kind": "custom",
+            "category_id": "cat-demo",
+            "scenarios": ["Incident"],
+            "max_score": 30,
+            "config": {
+                "kind": "custom",
+                "team_id": 5,
+                "category": "cat-demo",
+                "name": "自主规则示例",
+                "scenarios": ["Incident"],
+                "thresholds": {"improve": 60, "pass": 70},
+                "path": {"channel": "Phone", "target": "工单", "field": ["short_description"]},
+                "content": "检查标题是否包含问题对象。",
+            },
+        },
+        {
+            "rule_id": "rule-ai-demo",
+            "version_no": version_no,
+            "name": "AI自定义规则示例",
+            "kind": "ai",
+            "category_id": "cat-demo",
+            "scenarios": ["Incident"],
+            "max_score": 40,
+            "config": {
+                "kind": "ai",
+                "team_id": 5,
+                "category": "cat-demo",
+                "name": "AI自定义规则示例",
+                "scenarios": ["Incident"],
+                "thresholds": {"improve": 60, "pass": 70},
+                "dataScope": ["工单全部字段", "通话转录"],
+                "prompt": "检查座席是否核实问题已解决。",
+            },
+        },
+    ]
+
+
+def _rule_catalog(
+    *,
+    legacy_version: str = "V1.0",
+    latest_version: str = "V2.0",
+    generated_at: str = "2026-11-25T15:00:00",
+) -> dict[str, Any]:
+    """按 v3「规则全量查询返回示例_三类规则.json」构造目录（旧发布 1 / 新发布 101）。"""
+    return {
+        "schema_version": "4.0",
+        "scoring_model": "category_rule",
+        "score_owner": "ai",
+        "time_basis": "ticket_close_time",
+        "source": "category_releases",
+        "generated_at": generated_at,
+        "thresholds": {"improve": 60, "pass": 70},
+        "teams": [
+            {
+                "bus_team_id": 5,
+                "team_name": "示例团队",
+                "status": "1",
+                "categories": [
+                    {
+                        "category_id": "cat-demo",
+                        "name": "服务规范",
+                        "releases": [
+                            {
+                                "category_id": "cat-demo",
+                                "name": "服务规范",
+                                "weight": 100,
+                                "pass_score": 70,
+                                "max_score": 100,
+                                "release_id": "101",
+                                "version_no": 2,
+                                "effective_at": "2026-11-20T09:00:00",
+                                "rules": _sample_rules(latest_version),
+                            },
+                            {
+                                "category_id": "cat-demo",
+                                "name": "服务规范",
+                                "weight": 100,
+                                "pass_score": 70,
+                                "max_score": 100,
+                                "release_id": "1",
+                                "version_no": 1,
+                                "effective_at": "2026-11-01T09:00:00",
+                                "rules": _sample_rules(legacy_version),
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _catalog_requests(outbound: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """筛出 qc04 规则目录拉取请求（GET /internal/ai/qc-rules）。"""
+    return [sent for sent in outbound if sent["method"] == "GET"]
+
+
+def _callback_requests(outbound: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """筛出 qc03 结果回调请求（POST）。"""
+    return [sent for sent in outbound if sent["method"] == "POST"]
+
+
+def _stub_gsi_contract(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    rule_catalog: dict[str, Any] | list[dict[str, Any]] | None = None,
+    rule_responses: list[httpx.Response] | None = None,
+) -> list[dict[str, Any]]:
+    """S2：把出站客户端换成假传输层，分流 qc04 目录与 qc03 回调并记录全部请求。
+
+    Args:
+        monkeypatch: pytest monkeypatch，用于替换出站配置与 HTTP 客户端工厂。
+        rule_catalog: qc04 响应 data；传目录列表时按调用次取第 N 份（末份重复），缺省用夹具目录。
+        rule_responses: qc04 逐次响应序列（模拟 5xx / 外层非 200 码），耗尽后回落夹具目录。
+
+    Returns:
+        list[dict[str, Any]]: 出站请求记录（方法 / URL / 归一化头 / 解析后的正文或 None）。
+    """
     outbound: list[dict[str, Any]] = []
+    rule_catalog_module.reset_rule_catalog_cache()
+    if isinstance(rule_catalog, list):
+        catalogs = list(rule_catalog)
+    elif isinstance(rule_catalog, dict):
+        catalogs = [rule_catalog]
+    else:
+        catalogs = [_rule_catalog()]
+    pending_responses = list(rule_responses or [])
+    catalog_calls = {"count": 0}
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        """收集出站请求（方法 / URL / 归一化头 / 解析后的正文）并回固定成功。"""
+        """收集出站请求；GET qc-rules 按配置回目录或故障响应，其余（回调）回 200。"""
+        content = request.content.decode("utf-8") if request.content else ""
         outbound.append(
             {
                 "method": request.method,
                 "url": str(request.url),
                 "headers": {key.lower(): value for key, value in request.headers.items()},
-                "body": json.loads(request.content.decode("utf-8")),
+                "body": json.loads(content) if content else None,
             }
         )
+        if request.method == "GET" and request.url.path.endswith(gsi_contract.QC_RULES_PATH):
+            if pending_responses:
+                return pending_responses.pop(0)
+            index = min(catalog_calls["count"], len(catalogs) - 1)
+            catalog_calls["count"] += 1
+            return httpx.Response(
+                200,
+                json={"code": 200, "msg": "操作成功", "data": copy.deepcopy(catalogs[index])},
+            )
         return httpx.Response(200, json={"code": 200, "message": "success"})
 
     monkeypatch.setattr(settings, "GSI_CONTRACT_SHARED_SECRET", "unit-test-gsi-secret")
     monkeypatch.setattr(settings, "GSI_CONTRACT_CLIENT_ID", "ai-service")
+    monkeypatch.setattr(settings, "GSI_CONTRACT_BASE_URL", "https://gsi.example.com/gsi-api")
     monkeypatch.setattr(
         gsi_contract,
         "build_http_client",
@@ -420,8 +587,40 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert job.finished_time is not None
         assert job.error_code is None and job.error_message is None
         assert job.rule_release_id == "categories:1"
-        assert job.rule_set_snapshot["release_id"] == "categories:1"
-        assert job.rule_set_snapshot["source"] == "assignment_context"
+        snapshot = job.rule_set_snapshot
+        assert snapshot["schema_version"] == "4.0"
+        assert snapshot["scoring_model"] == "category_rule"
+        assert snapshot["score_owner"] == "ai"
+        assert snapshot["team_id"] == 5
+        assert snapshot["team_name"] == "示例团队"
+        assert snapshot["release_id"] == "categories:1"
+        assert snapshot["source"] == "category_releases"
+        assert snapshot["time_basis"] == "ticket_close_time"
+        assert snapshot["thresholds"] == {"improve": 60, "pass": 70}
+        assert [rule["rule_id"] for rule in snapshot["rules"]] == [
+            "rule-fixed-demo",
+            "rule-custom-demo",
+            "rule-ai-demo",
+        ]
+        assert snapshot["rule_version_map"] == {
+            "rule-fixed-demo": "V1.0",
+            "rule-custom-demo": "V1.0",
+            "rule-ai-demo": "V1.0",
+        }
+        assert len(snapshot["categories"]) == 1
+        frozen_category = snapshot["categories"][0]
+        assert frozen_category["category_id"] == "cat-demo"
+        assert frozen_category["name"] == "服务规范"
+        assert frozen_category["weight"] == 100
+        assert frozen_category["pass_score"] == 70
+        assert frozen_category["max_score"] == 100
+        assert frozen_category["release_id"] == "1"
+        assert frozen_category["version_no"] == 1
+        assert [rule["rule_id"] for rule in frozen_category["rules"]] == [
+            "rule-fixed-demo",
+            "rule-custom-demo",
+            "rule-ai-demo",
+        ]
         assert job.callback_url == CALLBACK_URL
         assert job.scoring_policy == "exclude_not_applicable_v1"
         # 入参数组与嵌套对象原样进 JSONB
@@ -452,9 +651,24 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
             "succeeded",
             "succeeded",
         ]
+        assert steps[2].output == {
+            "generated_at": "2026-11-25T15:00:00",
+            "source": "qc04",
+            "team_count": 1,
+        }
+        assert steps[3].output == {
+            "category_count": 1,
+            "release_id": "categories:1",
+            "rule_count": 3,
+            "source": "category_releases",
+        }
         judge_output = steps[4].output
         assert judge_output["template"] == "qc-rule-judge@v1"
-        assert judge_output["rule_results"][0]["rule_id"] == "rule-placeholder"
+        assert [item["rule_id"] for item in judge_output["rule_results"]] == [
+            "rule-fixed-demo",
+            "rule-custom-demo",
+            "rule-ai-demo",
+        ]
         assert judge_output["rule_results"][0]["status"] in {"scored", "missing", "not_applicable"}
         assert steps[6].output == {"report_id": f"report-{job_id}", "ticket_count": 1}
         assert steps[7].output == {"callback_status": "succeeded", "response_code": 200}
@@ -466,14 +680,15 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert result.scoring_status == "scored"
         assert float(result.total_score) == 100.0
         assert result.final_grade == "优秀"
-        assert result.rule_results[0]["rule_id"] == "rule-placeholder"
-        assert result.rule_results[0]["awarded_score"] == 100.0
+        assert len(result.rule_results) == 3
+        assert result.rule_results[0]["rule_id"] == "rule-fixed-demo"
+        assert result.rule_results[0]["awarded_score"] == 30.0
         assert result.rule_results[0]["deduction"] == 0.0
         assert result.rule_results[0]["passed"] is True
         assert result.rule_results[0]["evidence"] == []
         assert result.category_results == [
             {
-                "category_id": "cat-placeholder",
+                "category_id": "cat-demo",
                 "score": 100.0,
                 "passed": True,
                 "reason": "端到端穿线占位聚合",
@@ -566,9 +781,23 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert ledger.request_payload["progress"] == 100
         assert ledger.request_payload["result"] == report_payload
 
-        # S2：出站只发一次，带五签名头与同源正文
-        assert len(outbound) == 1
-        sent = outbound[0]
+        # S2：先拉 qc04 规则目录再发 qc03 回调，两笔都带五签名头
+        assert len(outbound) == 2
+        catalog_sent = _catalog_requests(outbound)[0]
+        assert catalog_sent["url"] == CATALOG_URL
+        assert catalog_sent["body"] is None
+        for header in (
+            HEADER_VERSION,
+            HEADER_CLIENT_ID,
+            HEADER_TIMESTAMP,
+            HEADER_NONCE,
+            HEADER_SIGNATURE,
+        ):
+            assert header.lower() in catalog_sent["headers"]
+        assert catalog_sent["headers"][HEADER_VERSION.lower()] == SIGNATURE_VERSION
+        assert catalog_sent["headers"][HEADER_CLIENT_ID.lower()] == "ai-service"
+        assert len(catalog_sent["headers"][HEADER_SIGNATURE.lower()]) == 64
+        sent = _callback_requests(outbound)[0]
         assert sent["method"] == "POST"
         assert sent["url"] == CALLBACK_URL
         assert sent["body"] == ledger.request_payload
@@ -617,7 +846,8 @@ async def test_qc01_replay_returns_first_receipt_and_conflict_rejects_changed_bo
         rows = await _fetch_qc_rows(job_id)
         assert len(rows["steps"]) == len(VOICE_QC_STEPS)
         assert len(rows["ledgers"]) == 1
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
         assert len(events) == 2
 
         changed = _qc_batch_payload(job_id)
@@ -628,7 +858,8 @@ async def test_qc01_replay_returns_first_receipt_and_conflict_rejects_changed_bo
         assert error["code"] == contract_errors.IDEMPOTENCY_CONFLICT
         assert error["retryable"] is False
         assert job_id in error["message"]
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -692,7 +923,7 @@ async def test_qc01_rejects_inconsistent_tickets_and_missing_close_time(monkeypa
 async def test_qc01_no_ticket_job_uses_interaction_as_work_order(monkeypatch) -> None:
     """无子单但 close_time 齐全：合法受理并保全字段，报告按 Q-27 用 interaction 顶 work_order。
 
-    真实选版基准落到 interaction.close_time 的查目录逻辑归票 04，本票只锁定受理与字段保全。
+    真实选版基准落到 interaction.close_time 的查目录逻辑由票 04 qc04 用例覆盖，本用例锁定受理与字段保全。
     """
     outbound = _stub_gsi_contract(monkeypatch)
     _stub_qc_scene(monkeypatch)
@@ -739,7 +970,8 @@ async def test_qc01_no_ticket_job_uses_interaction_as_work_order(monkeypatch) ->
         assert report_payload["related_tickets"] == []
         assert report_payload["call_id"] == "call-demo"
         assert report_payload["call_record"]["external_call_id"] == "call-demo"
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
         assert len(rows["ledgers"]) == 1
         assert rows["ledgers"][0].status == "succeeded"
     finally:
@@ -787,14 +1019,22 @@ async def test_qc01_partial_rejection_keeps_good_jobs_and_replays_rejected_first
             assert rows["report"] is not None
             assert len(rows["ledgers"]) == 1
             assert rows["ledgers"][0].status == "succeeded"
-        assert [sent["body"]["job_id"] for sent in outbound] == [good_job_1, good_job_2]
+        assert len(_catalog_requests(outbound)) == 1
+        assert [sent["body"]["job_id"] for sent in _callback_requests(outbound)] == [
+            good_job_1,
+            good_job_2,
+        ]
         assert len(events) == 4
 
         replayed = await _post_qc(body)
         assert replayed.status_code == 200
         assert replayed.headers.get("x-idempotent-replay") == "true"
         assert replayed.json() == expected_receipt
-        assert [sent["body"]["job_id"] for sent in outbound] == [good_job_1, good_job_2]
+        assert len(_catalog_requests(outbound)) == 1
+        assert [sent["body"]["job_id"] for sent in _callback_requests(outbound)] == [
+            good_job_1,
+            good_job_2,
+        ]
         assert len(events) == 4
         for job_id in (good_job_1, good_job_2):
             rows = await _fetch_qc_rows(job_id)
@@ -886,7 +1126,8 @@ async def test_qc01_no_recording_job_is_accepted_and_skips_recording_steps(monke
             "duration_seconds": 0,
         }
         assert report_payload["summary"]["agent_name"] == "示例座席"
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
         assert len(rows["ledgers"]) == 1
         assert rows["ledgers"][0].status == "succeeded"
     finally:
@@ -937,7 +1178,8 @@ async def test_qc01_no_ticket_and_no_recording_are_orthogonal(monkeypatch) -> No
             "channel": "Phone",
             "duration_seconds": 0,
         }
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
         assert len(rows["ledgers"]) == 1
         assert rows["ledgers"][0].status == "succeeded"
     finally:
@@ -970,7 +1212,8 @@ async def test_qc01_idempotency_digest_ignores_recording_urls_and_json_layout(mo
         rows = await _fetch_qc_rows(job_id)
         assert len(rows["steps"]) == len(VOICE_QC_STEPS)
         assert len(rows["ledgers"]) == 1
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
         assert len(events) == 2
 
         changed = _qc_batch_payload(job_id)
@@ -981,7 +1224,8 @@ async def test_qc01_idempotency_digest_ignores_recording_urls_and_json_layout(mo
         assert error["code"] == contract_errors.IDEMPOTENCY_CONFLICT
         assert error["retryable"] is False
         assert job_id in error["message"]
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
         assert len(events) == 2
     finally:
         await _cleanup_qc_jobs([job_id])
@@ -1255,7 +1499,8 @@ async def test_qc01_success_request_audit_contains_security_check(monkeypatch) -
         )
         assert check["failure_code"] is None
         assert isinstance(check["timestamp_deviation_ms"], int)
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1309,6 +1554,509 @@ async def test_qc01_invalid_payload_returns_400_and_releases_idempotency(monkeyp
         rows = await _fetch_qc_rows(job_id)
         assert rows["job"] is not None and rows["job"].status == "succeeded"
         assert len(rows["steps"]) == len(VOICE_QC_STEPS)
-        assert len(outbound) == 1
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 1
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_batch_jobs_share_catalog_snapshot_and_ttl_expiry_refreshes(monkeypatch) -> None:
+    """S2：窗口内同批任务共享一次 qc04；TTL 失效后下拉新目录并冻结进新任务快照。"""
+    catalog_v1 = _rule_catalog()
+    catalog_v2 = _rule_catalog(legacy_version="V9.0", generated_at="2026-11-25T15:05:00")
+    outbound = _stub_gsi_contract(monkeypatch, rule_catalog=[catalog_v1, catalog_v2])
+    _stub_qc_scene(monkeypatch)
+    job_1 = f"qc-{uuid.uuid4().hex[:12]}"
+    job_2 = f"qc-{uuid.uuid4().hex[:12]}"
+    job_3 = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_batch_payload(job_1, job_2)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 2, "rejected": []}
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 2
+        for job_id in (job_1, job_2):
+            rows = await _fetch_qc_rows(job_id)
+            job = rows["job"]
+            assert job is not None and job.status == "succeeded"
+            snapshot = job.rule_set_snapshot
+            assert snapshot["release_id"] == "categories:1"
+            assert snapshot["rule_version_map"]["rule-fixed-demo"] == "V1.0"
+            assert rows["report"].payload["rule_release_id"] == "categories:1"
+
+        monkeypatch.setattr(settings, "QC_RULE_CATALOG_TTL", 0.0)
+        response = await _post_qc(_body(_qc_batch_payload(job_3)))
+        assert response.status_code == 200
+        assert len(_catalog_requests(outbound)) == 2
+        rows = await _fetch_qc_rows(job_3)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        snapshot = job.rule_set_snapshot
+        assert snapshot["release_id"] == "categories:1"
+        assert snapshot["rule_version_map"] == {
+            "rule-fixed-demo": "V9.0",
+            "rule-custom-demo": "V9.0",
+            "rule-ai-demo": "V9.0",
+        }
+    finally:
+        await _cleanup_qc_jobs([job_1, job_2, job_3])
+
+
+async def test_qc04_force_refresh_entry_bypasses_shared_window(monkeypatch) -> None:
+    """S2：共享窗口内重复取目录只发 1 次 GET；force_refresh=True 穿透强刷并更新共享快照。"""
+    catalog_v1 = _rule_catalog()
+    catalog_v2 = _rule_catalog(latest_version="V3.0", generated_at="2026-11-25T15:05:00")
+    outbound = _stub_gsi_contract(monkeypatch, rule_catalog=[catalog_v1, catalog_v2])
+
+    first = await rule_catalog_module.fetch_rule_catalog()
+    second = await rule_catalog_module.fetch_rule_catalog()
+    assert len(_catalog_requests(outbound)) == 1
+    assert first["generated_at"] == "2026-11-25T15:00:00"
+    assert second["generated_at"] == "2026-11-25T15:00:00"
+
+    forced = await rule_catalog_module.fetch_rule_catalog(force_refresh=True)
+    assert len(_catalog_requests(outbound)) == 2
+    assert forced["generated_at"] == "2026-11-25T15:05:00"
+    assert forced["teams"][0]["categories"][0]["releases"][0]["rules"][0]["version_no"] == "V3.0"
+
+    reused = await rule_catalog_module.fetch_rule_catalog()
+    assert len(_catalog_requests(outbound)) == 2
+    assert reused["generated_at"] == "2026-11-25T15:05:00"
+
+    monkeypatch.setattr(settings, "QC_RULE_CATALOG_TTL", 0.0)
+    expired = await rule_catalog_module.fetch_rule_catalog()
+    assert len(_catalog_requests(outbound)) == 3
+    assert expired["generated_at"] == "2026-11-25T15:05:00"
+
+
+@requires_db
+async def test_qc04_catalog_repeated_failures_fail_job_without_fallback(monkeypatch) -> None:
+    """S2：qc04 连续三次 5xx → 共 3 次 GET、不回调不判规则，任务 failed + RULE_CATALOG_UNAVAILABLE。"""
+    responses = [
+        httpx.Response(503, json={"code": 503, "msg": "服务不可用", "data": None})
+        for _ in range(3)
+    ]
+    outbound = _stub_gsi_contract(monkeypatch, rule_responses=responses)
+    events = _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None
+        assert job.status == "failed"
+        assert job.error_code == "RULE_CATALOG_UNAVAILABLE"
+        assert job.error_message == RULE_CATALOG_UNAVAILABLE_MESSAGE
+        assert job.finished_time is not None
+        assert job.rule_release_id is None
+        assert job.rule_set_snapshot is None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == ["fetch_recording", "asr", "get_rule_catalog"]
+        assert [step.status for step in steps] == ["succeeded", "skipped", "failed"]
+        assert steps[2].error_code == "RULE_CATALOG_UNAVAILABLE"
+        assert steps[2].error_message == RULE_CATALOG_UNAVAILABLE_MESSAGE
+        assert rows["result"] is None
+        assert rows["report"] is None
+        assert rows["ledgers"] == []
+        assert len(_catalog_requests(outbound)) == 3
+        assert _callback_requests(outbound) == []
+        assert events == []
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_catalog_non_retryable_response_fails_without_retry(monkeypatch) -> None:
+    """S2：qc04 外层 401（不可重试）只拉一次即失败，任务 failed + RULE_CATALOG_UNAVAILABLE。"""
+    outbound = _stub_gsi_contract(
+        monkeypatch,
+        rule_responses=[
+            httpx.Response(200, json={"code": 401, "msg": "认证失败", "data": None})
+        ],
+    )
+    events = _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None
+        assert job.status == "failed"
+        assert job.error_code == "RULE_CATALOG_UNAVAILABLE"
+        assert job.error_message == RULE_CATALOG_UNAVAILABLE_MESSAGE
+        assert job.rule_set_snapshot is None
+        assert len(_catalog_requests(outbound)) == 1
+        assert _callback_requests(outbound) == []
+        assert events == []
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_preset_release_wins_and_difference_is_logged(monkeypatch) -> None:
+    """GSI 预选与目录重算（关单 2026-11-23 重算为 categories:101）不一致时用预选值，仅记 warning。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING")
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.rule_release_id == "categories:1"
+        snapshot = job.rule_set_snapshot
+        assert snapshot["release_id"] == "categories:1"
+        assert snapshot["categories"][0]["release_id"] == "1"
+        assert snapshot["rule_version_map"] == {
+            "rule-fixed-demo": "V1.0",
+            "rule-custom-demo": "V1.0",
+            "rule-ai-demo": "V1.0",
+        }
+        report = rows["report"]
+        assert report is not None
+        assert report.payload["rule_release_id"] == "categories:1"
+        warnings = "\n".join(messages)
+        assert "categories:1" in warnings
+        assert "categories:101" in warnings
+        assert len(_catalog_requests(outbound)) == 1
+    finally:
+        logger.remove(handler)
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_selects_release_by_ticket_or_interaction_close_time(monkeypatch) -> None:
+    """无预选时按关单时间重算：有子单用 tickets[].close_time，无子单用 interaction.close_time。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    ticket_job = f"qc-{uuid.uuid4().hex[:12]}"
+    no_ticket_job = f"qc-{uuid.uuid4().hex[:12]}"
+    ticket_payload = _qc_batch_payload(ticket_job)
+    ticket_input = ticket_payload["jobs"][0]["input"]
+    ticket_input["assignment_context"][0].pop("release_id")
+    # 子单关单早于 101 生效点（2026-11-20）→ 只能选旧发布 categories:1；interaction.close_time 仍在 101 区间
+    ticket_input["tickets"][0]["close_time"] = "2026-11-19T09:30:00"
+    no_ticket_payload = _qc_batch_payload(no_ticket_job)
+    _apply_no_ticket_shape(no_ticket_payload)
+    no_ticket_input = no_ticket_payload["jobs"][0]["input"]
+    no_ticket_input["assignment_context"][0].pop("release_id")
+    no_ticket_input["interaction"]["close_time"] = "2026-11-19T09:30:00"
+    try:
+        for payload, job_id in ((ticket_payload, ticket_job), (no_ticket_payload, no_ticket_job)):
+            response = await _post_qc(_body(payload))
+            assert response.status_code == 200
+            assert response.json()["data"] == {"accepted": 1, "rejected": []}
+            rows = await _fetch_qc_rows(job_id)
+            job = rows["job"]
+            assert job is not None and job.status == "succeeded"
+            assert job.rule_release_id == "categories:1"
+            snapshot = job.rule_set_snapshot
+            assert snapshot["release_id"] == "categories:1"
+            assert snapshot["categories"][0]["release_id"] == "1"
+            assert snapshot["rule_version_map"]["rule-fixed-demo"] == "V1.0"
+            report = rows["report"]
+            assert report is not None
+            assert report.payload["rule_release_id"] == "categories:1"
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound)) == 2
+    finally:
+        await _cleanup_qc_jobs([ticket_job, no_ticket_job])
+
+
+@requires_db
+async def test_qc04_reselects_each_ticket_by_its_own_close_time(monkeypatch) -> None:
+    """Q-06：多子单按各自 close_time 逐单选版（is_primary 不参与），组合不一致仅记 warning。"""
+    _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    task_input = payload["jobs"][0]["input"]
+    task_input["assignment_context"][0].pop("release_id")
+    primary = task_input["tickets"][0]
+    primary.update({"is_primary": True, "close_time": "2026-11-19T09:30:00"})
+    second = dict(primary)
+    second.update(
+        {
+            "ticket_id": "INC-DEMO-002",
+            "is_primary": False,
+            "close_time": "2026-11-23T09:30:00",
+        }
+    )
+    task_input["tickets"].append(second)
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING")
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.rule_release_id == "categories:1"
+        assert job.rule_set_snapshot["release_id"] == "categories:1"
+        warnings = "\n".join(messages)
+        assert "categories:1" in warnings
+        assert "categories:101" in warnings
+    finally:
+        logger.remove(handler)
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_preset_release_is_preserved_raw_for_multiple_categories(monkeypatch) -> None:
+    """多分类预选 categories:21-12 原样回传（不按分类顺序重建），分类按目录顺序冻结。"""
+    catalog = {
+        "schema_version": "4.0",
+        "scoring_model": "category_rule",
+        "score_owner": "ai",
+        "time_basis": "ticket_close_time",
+        "source": "category_releases",
+        "generated_at": "2026-11-25T15:00:00",
+        "thresholds": {"improve": 60, "pass": 70},
+        "teams": [
+            {
+                "bus_team_id": 5,
+                "team_name": "示例团队",
+                "status": "1",
+                "categories": [
+                    {
+                        "category_id": "cat-a",
+                        "name": "服务规范",
+                        "releases": [
+                            {
+                                "category_id": "cat-a",
+                                "name": "服务规范",
+                                "weight": 60,
+                                "pass_score": 70,
+                                "max_score": 100,
+                                "release_id": "12",
+                                "version_no": 1,
+                                "effective_at": "2026-11-01T09:00:00",
+                                "rules": [
+                                    {
+                                        "rule_id": "rule-a",
+                                        "version_no": "V1.0",
+                                        "name": "规则A",
+                                        "kind": "ai",
+                                        "category_id": "cat-a",
+                                        "scenarios": ["Incident"],
+                                        "max_score": 100,
+                                        "config": {"kind": "ai"},
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "category_id": "cat-b",
+                        "name": "通话礼仪",
+                        "releases": [
+                            {
+                                "category_id": "cat-b",
+                                "name": "通话礼仪",
+                                "weight": 40,
+                                "pass_score": 70,
+                                "max_score": 100,
+                                "release_id": "21",
+                                "version_no": 2,
+                                "effective_at": "2026-11-10T09:00:00",
+                                "rules": [
+                                    {
+                                        "rule_id": "rule-b",
+                                        "version_no": "V2.0",
+                                        "name": "规则B",
+                                        "kind": "fixed",
+                                        "category_id": "cat-b",
+                                        "scenarios": ["Incident"],
+                                        "max_score": 100,
+                                        "config": {"kind": "fixed"},
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    _stub_gsi_contract(monkeypatch, rule_catalog=catalog)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    payload["jobs"][0]["input"]["assignment_context"][0]["release_id"] = "categories:21-12"
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.rule_release_id == "categories:21-12"
+        snapshot = job.rule_set_snapshot
+        assert snapshot["release_id"] == "categories:21-12"
+        assert [category["category_id"] for category in snapshot["categories"]] == [
+            "cat-a",
+            "cat-b",
+        ]
+        assert [category["release_id"] for category in snapshot["categories"]] == ["12", "21"]
+        assert [rule["rule_id"] for rule in snapshot["rules"]] == ["rule-a", "rule-b"]
+        assert snapshot["rule_version_map"] == {"rule-a": "V1.0", "rule-b": "V2.0"}
+        report = rows["report"]
+        assert report is not None
+        assert report.payload["rule_release_id"] == "categories:21-12"
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monkeypatch) -> None:
+    """S2：预选 release_id 不在目录中 → 选版步失败 RULE_RELEASE_NOT_FOUND，不冻结快照不回调。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    payload["jobs"][0]["input"]["assignment_context"][0]["release_id"] = "categories:999"
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None
+        assert job.status == "failed"
+        assert job.error_code == "RULE_RELEASE_NOT_FOUND"
+        assert job.error_message == "预选规则版本不存在：categories:999"
+        assert job.rule_release_id is None
+        assert job.rule_set_snapshot is None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == [
+            "fetch_recording",
+            "asr",
+            "get_rule_catalog",
+            "select_release",
+        ]
+        assert [step.status for step in steps] == ["succeeded", "skipped", "succeeded", "failed"]
+        assert steps[3].error_code == "RULE_RELEASE_NOT_FOUND"
+        assert steps[3].error_message == "预选规则版本不存在：categories:999"
+        assert rows["result"] is None
+        assert rows["report"] is None
+        assert rows["ledgers"] == []
+        assert len(_catalog_requests(outbound)) == 1
+        assert _callback_requests(outbound) == []
+        assert events == []
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_frozen_snapshot_is_reused_without_catalog_call(monkeypatch) -> None:
+    """已冻结 rule_set_snapshot 的任务续跑：只读快照不外呼 qc04，规则集不被重写。"""
+    from app.core.database import async_session_factory
+    from app.modules.voice.qc_job.crud import VoiceQcJobCRUD
+    from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
+    from app.modules.voice.qc_job.service import VoiceQcJobService
+
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    job_input = payload["jobs"][0]["input"]
+    frozen_rule = {
+        "rule_id": "rule-frozen",
+        "version_no": "V1.0",
+        "name": "冻结规则",
+        "kind": "ai",
+        "category_id": "cat-frozen",
+        "scenarios": ["Incident"],
+        "max_score": 100,
+        "config": {"kind": "ai"},
+    }
+    frozen_snapshot = {
+        "schema_version": "4.0",
+        "scoring_model": "category_rule",
+        "score_owner": "ai",
+        "team_id": 5,
+        "team_name": "示例团队",
+        "release_id": "categories:1",
+        "source": "category_releases",
+        "time_basis": "ticket_close_time",
+        "categories": [
+            {
+                "category_id": "cat-frozen",
+                "name": "冻结分类",
+                "weight": 100,
+                "pass_score": 70,
+                "max_score": 100,
+                "release_id": "1",
+                "version_no": 1,
+                "rules": [frozen_rule],
+            }
+        ],
+        "rules": [frozen_rule],
+        "rule_version_map": {"rule-frozen": "V1.0"},
+        "thresholds": {"improve": 60, "pass": 70},
+    }
+    try:
+        async with async_session_factory() as session, session.begin():
+            await VoiceQcJobCRUD(session).create(
+                data=VoiceQcJobCreateSchema(
+                    job_id=job_id,
+                    batch_id=job_input["batch_id"],
+                    result_id=job_input["result_id"],
+                    interaction_id=job_input["interaction_id"],
+                    call_id=job_input["call_id"],
+                    bus_team_id=job_input["bus_team_id"],
+                    callback_url=job_input["callback_url"],
+                    tickets=job_input["tickets"],
+                    interaction=job_input["interaction"],
+                    assignment_context=job_input["assignment_context"],
+                    recording=job_input["recording"],
+                    options=job_input["options"],
+                    scoring_policy=job_input["scoring_policy"],
+                )
+            )
+        assert await VoiceQcJobService().update_fields(
+            job_id,
+            attempt=1,
+            rule_release_id="categories:1",
+            rule_set_snapshot=frozen_snapshot,
+        )
+        await runner_module.run_qc_job(job_id)
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.rule_set_snapshot == frozen_snapshot
+        steps = rows["steps"]
+        assert steps[2].output == {"rule_count": 1, "source": "frozen_snapshot"}
+        assert steps[3].output == {
+            "category_count": 1,
+            "release_id": "categories:1",
+            "rule_count": 1,
+            "source": "frozen_snapshot",
+        }
+        result = rows["result"]
+        assert result is not None
+        assert [item["rule_id"] for item in result.rule_results] == ["rule-frozen"]
+        assert result.category_results[0]["category_id"] == "cat-frozen"
+        report = rows["report"]
+        assert report is not None
+        assert report.payload["rule_release_id"] == "categories:1"
+        assert _catalog_requests(outbound) == []
+        assert len(_callback_requests(outbound)) == 1
+        assert len(rows["ledgers"]) == 1
+        assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
     finally:
         await _cleanup_qc_jobs([job_id])

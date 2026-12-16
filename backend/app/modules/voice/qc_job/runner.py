@@ -3,7 +3,7 @@
 三条硬边界：
 
 1. 每步进入时在 ``sbp_ai_voice_qc_step`` 建一行 ``running``，退出时带 ``attempt`` 乐观锁回写终态；
-2. 规则判定走 ``qc-rule-judge`` 场景注入缝（S3）取模板发布版，票 02 只渲染骨架并返回占位假回执；
+2. 规则判定走 ``qc-rule-judge`` 场景注入缝（S3）取模板发布版，规则目录与选版冻结见 ``rule_catalog.py``；
 3. 出站回调只经 ``core/clients/gsi_contract.py``（ADR-0013），本模块负责落 ``qc_callback_ledger``。
 """
 
@@ -27,6 +27,11 @@ from app.modules.voice.qc_callback_ledger.model import (
 )
 from app.modules.voice.qc_callback_ledger.schema import VoiceQcCallbackLedgerCreateSchema
 from app.modules.voice.qc_job.model import VOICE_QC_JOB_SUCCEEDED
+from app.modules.voice.qc_job.rule_catalog import (
+    RuleCatalogError,
+    build_rule_snapshot,
+    fetch_rule_catalog,
+)
 from app.modules.voice.qc_job.service import VoiceQcJobService, VoiceQcJobSnapshot
 from app.modules.voice.qc_report.crud import VoiceQcReportCRUD
 from app.modules.voice.qc_report.schema import VoiceQcReportCreateSchema
@@ -74,17 +79,6 @@ RULE_RESULT_STATUSES: tuple[str, ...] = (
     RULE_RESULT_STATUS_NOT_APPLICABLE,
 )
 
-#: 票 02 占位规则目录（qc04 真实拉取在后续票据接入）
-PLACEHOLDER_RULE_CATALOG: list[dict[str, Any]] = [
-    {
-        "rule_id": "rule-placeholder",
-        "version_no": "V1.0",
-        "category_id": "cat-placeholder",
-        "name": "端到端穿线占位规则",
-        "max_score": 100,
-    }
-]
-
 DEFAULT_FAILURE_CODE = "INTERNAL_ERROR"
 DEFAULT_FAILURE_MESSAGE = "服务内部错误，请稍后重试"
 #: 每步失败时的兜底任务级失败码（v3 码表）
@@ -110,6 +104,8 @@ class _RunState:
 
     job: VoiceQcJobSnapshot
     catalog: list[dict[str, Any]] = field(default_factory=list)
+    catalog_document: dict[str, Any] | None = None
+    rule_snapshot: dict[str, Any] | None = None
     release_id: str | None = None
     rule_results: list[dict[str, Any]] = field(default_factory=list)
     category_results: list[dict[str, Any]] = field(default_factory=list)
@@ -135,6 +131,8 @@ def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
         step, (DEFAULT_FAILURE_CODE, DEFAULT_FAILURE_MESSAGE)
     )
     if isinstance(exc, _StepFailure):
+        return exc.code, exc.message
+    if isinstance(exc, RuleCatalogError):
         return exc.code, exc.message
     if isinstance(exc, CustomException):
         return default_code, exc.msg
@@ -203,13 +201,15 @@ async def _track_step(job: VoiceQcJobSnapshot, step: str, seq: int) -> AsyncIter
     await _finish_step(job, step, outcome)
 
 
-def _selected_release_id(job: VoiceQcJobSnapshot) -> str | None:
-    """取 assignment_context 中第一个非空 release_id（GSI 已预选）。"""
-    for context in job.assignment_context or []:
-        value = context.get("release_id")
-        if value is not None and str(value).strip():
-            return str(value)
-    return None
+def _frozen_snapshot_rules(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """取冻结快照里的平铺规则；快照缺失或规则为空返回 None（需要重新拉取目录）。"""
+    if not isinstance(snapshot, dict):
+        return None
+    rules = snapshot.get("rules")
+    if not isinstance(rules, list):
+        return None
+    frozen = [dict(rule) for rule in rules if isinstance(rule, dict)]
+    return frozen or None
 
 
 def _placeholder_rule_results(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -217,7 +217,7 @@ def _placeholder_rule_results(catalog: list[dict[str, Any]]) -> list[dict[str, A
     results: list[dict[str, Any]] = []
     for rule in catalog:
         max_score = float(rule.get("max_score") or 100.0)
-        raw_score = max_score
+        raw_score = 100.0
         awarded_score = round(raw_score * max_score / 100, 2)
         results.append(
             {
@@ -571,19 +571,34 @@ async def _step_asr(state: _RunState, seq: int) -> None:
 
 
 async def _step_get_rule_catalog(state: _RunState, seq: int) -> None:
-    """第三步：取规则目录（票 02 用进程内占位目录，qc04 接入在后续票据）。
+    """第三步：取规则目录；任务已有冻结快照时只读快照，不再外呼 qc04。
 
     Args:
         state: 本轮执行状态。
         seq: 步骤序号。
     """
-    async with _track_step(state.job, STEP_GET_RULE_CATALOG, seq) as outcome:
-        state.catalog = [dict(rule) for rule in PLACEHOLDER_RULE_CATALOG]
-        outcome["output"] = {"rule_count": len(state.catalog), "source": "placeholder"}
+    job = state.job
+    async with _track_step(job, STEP_GET_RULE_CATALOG, seq) as outcome:
+        frozen_rules = _frozen_snapshot_rules(job.rule_set_snapshot)
+        if frozen_rules is not None:
+            state.rule_snapshot = dict(job.rule_set_snapshot or {})
+            state.catalog = frozen_rules
+            outcome["output"] = {
+                "rule_count": len(state.catalog),
+                "source": "frozen_snapshot",
+            }
+            return
+        document = await fetch_rule_catalog()
+        state.catalog_document = document
+        outcome["output"] = {
+            "generated_at": document.get("generated_at"),
+            "source": "qc04",
+            "team_count": len(document.get("teams") or []),
+        }
 
 
 async def _step_select_release(state: _RunState, seq: int) -> None:
-    """第四步：以 assignment_context 预选 release_id 为准并冻结规则集快照。
+    """第四步：按团队 + 关单时间选版（预选优先）并一次性冻结 rule_set_snapshot。
 
     Args:
         state: 本轮执行状态。
@@ -591,16 +606,23 @@ async def _step_select_release(state: _RunState, seq: int) -> None:
     """
     job = state.job
     async with _track_step(job, STEP_SELECT_RELEASE, seq) as outcome:
-        release_id = _selected_release_id(job)
-        if not release_id:
-            raise _StepFailure("RULE_RELEASE_NOT_FOUND", "预选规则版本不存在")
-        if not state.catalog:
-            raise _StepFailure("RULE_SET_EMPTY", "所选团队 / 分类当前无启用规则")
-        snapshot = {
-            "release_id": release_id,
-            "rules": state.catalog,
-            "source": "assignment_context",
-        }
+        frozen = state.rule_snapshot
+        if frozen is not None:
+            release_id = str(frozen.get("release_id") or job.rule_release_id or "")
+            if not release_id:
+                raise _StepFailure("RULE_RELEASE_NOT_FOUND", "预选规则版本不存在")
+            state.release_id = release_id
+            outcome["output"] = {
+                "category_count": len(frozen.get("categories") or []),
+                "release_id": release_id,
+                "rule_count": len(state.catalog),
+                "source": "frozen_snapshot",
+            }
+            return
+        if state.catalog_document is None:
+            raise _StepFailure(DEFAULT_FAILURE_CODE, DEFAULT_FAILURE_MESSAGE)
+        snapshot = build_rule_snapshot(job, state.catalog_document)
+        release_id = str(snapshot.get("release_id") or "")
         updated = await JOB_SERVICE.update_fields(
             job.job_id,
             attempt=job.attempt,
@@ -609,8 +631,15 @@ async def _step_select_release(state: _RunState, seq: int) -> None:
         )
         if not updated:
             raise _StepFailure(DEFAULT_FAILURE_CODE, DEFAULT_FAILURE_MESSAGE)
+        state.rule_snapshot = snapshot
         state.release_id = release_id
-        outcome["output"] = {"release_id": release_id, "rule_count": len(state.catalog)}
+        state.catalog = [dict(rule) for rule in snapshot.get("rules") or []]
+        outcome["output"] = {
+            "category_count": len(snapshot.get("categories") or []),
+            "release_id": release_id,
+            "rule_count": len(state.catalog),
+            "source": snapshot.get("source"),
+        }
 
 
 async def _step_judge_rules(state: _RunState, seq: int) -> None:

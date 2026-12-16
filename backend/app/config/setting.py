@@ -498,6 +498,9 @@ class Settings(BaseSettings):
         default="", description="出站签名共享密钥；留空＝未配置，出站调用直接失败（不静默降级）"
     )
     GSI_CONTRACT_TIMEOUT: float = Field(default=10.0, description="语音质检出站请求超时（秒）")
+    QC_RULE_CATALOG_TTL: float = Field(
+        default=5.0, description="qc04 规则目录进程内共享快照有效期（秒）；<=0 表示每次拉取"
+    )
     QC_RULE_JUDGE_TIMEOUT: float = Field(default=60.0, description="语音质检规则判定场景的整体预算（秒）")
 
     @model_validator(mode="after")
