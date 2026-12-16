@@ -90,6 +90,22 @@ class SystemIdempotencyService:
         # row is None 的竞态分支：按新请求重新预约一次（幂等键刚被释放，重试必然首用）
         return await self.reserve(scope=scope, biz_id=biz_id, body_hash=body_hash, ttl_days=ttl_days)
 
+    async def get_result(self, *, scope: str, biz_id: str) -> dict[str, Any] | None:
+        """读取已完成幂等台账保存的首次结果；记录不存在或仍在处理中返回 None。
+
+        Args:
+            scope: 幂等域标识。
+            biz_id: 幂等业务 ID。
+
+        Returns:
+            dict[str, Any] | None: 首次回执投影（含 status_code 与 body）；不可用返回 None。
+        """
+        async with async_session_factory() as session:
+            row = await SystemIdempotencyCRUD(session).get_by_biz_id(scope, biz_id)
+        if row is None or row.status == STATUS_PROCESSING:
+            return None
+        return row.result_ref
+
     async def complete(
         self,
         *,

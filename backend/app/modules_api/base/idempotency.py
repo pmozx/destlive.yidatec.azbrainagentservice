@@ -106,6 +106,22 @@ async def reserve(
     )
 
 
+async def lookup_result(*, scope: str, biz_id: str) -> dict[str, Any] | None:
+    """读取已完成幂等台账的首次结果；记录不存在或仍在处理中返回 None。
+
+    Args:
+        scope: 幂等域标识。
+        biz_id: 幂等业务 ID。
+
+    Returns:
+        dict[str, Any] | None: 首次回执投影；不存在或尚未完成返回 None。
+    """
+    try:
+        return await _SERVICE.get_result(scope=scope, biz_id=biz_id)
+    except SQLAlchemyError as exc:
+        raise ContractApiError(INTERNAL_ERROR, "幂等台账暂不可用，请稍后重试。", retryable=True) from exc
+
+
 async def complete(
     *,
     scope: str,

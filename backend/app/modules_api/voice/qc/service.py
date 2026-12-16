@@ -1,10 +1,14 @@
 """qc01 批量受理编排：逐条校验收拒口径、落 qc_job 权威行、派生待执行任务。"""
 
+from pydantic import JsonValue
+
 from app.core.logger import logger
 from app.modules.voice.qc_job.model import VOICE_QC_JOB_QUEUED
 from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
 from app.modules.voice.qc_job.service import VoiceQcJobService
 
+from ...base.deps import idempotency_payload
+from ...base.idempotency import SCOPE_JOB, lookup_result
 from .schema import QcBatchReceipt, QcBatchReceiptData, QcBatchRequest, QcJobRef, QcJobRejection
 
 #: 多子单的处理人 / 业务团队 / release_id 不一致（固定文案：码值：中文说明）
@@ -17,8 +21,48 @@ REJECT_INTERACTION_CLOSE_TIME_MISSING = (
 )
 #: 已知的 matched_by 枚举；出现未知值只告警不拒收（向前兼容）
 KNOWN_MATCHED_BY = frozenset({"assigned_id_to_username", "interaction_close_time"})
+#: 幂等摘要剔除的录音字段：GSI 重签会刷新录音地址，不应判成换正文（Q-03 二轮）
+_QC_VOLATILE_RECORDING_FIELDS = ("url", "oss_url")
 
 JOB_SERVICE = VoiceQcJobService()
+
+
+def qc_idempotency_payload(payload: JsonValue) -> JsonValue:
+    """qc01 幂等摘要正文：沿用基座剔除授权时钟，再去掉每条任务的录音地址字段。
+
+    Args:
+        payload: 已解析的请求正文。
+
+    Returns:
+        JsonValue: 剔除时效与录音地址后的新对象；非对象正文原样返回。
+    """
+    normalized = idempotency_payload(payload)
+    if not isinstance(normalized, dict):
+        return normalized
+    jobs = normalized.get("jobs")
+    if not isinstance(jobs, list):
+        return normalized
+    cleaned_jobs: list[JsonValue] = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            cleaned_jobs.append(job)
+            continue
+        job_copy = dict(job)
+        task_input = job_copy.get("input")
+        if isinstance(task_input, dict):
+            input_copy = dict(task_input)
+            recording = input_copy.get("recording")
+            if isinstance(recording, dict):
+                input_copy["recording"] = {
+                    key: value
+                    for key, value in recording.items()
+                    if key not in _QC_VOLATILE_RECORDING_FIELDS
+                }
+            job_copy["input"] = input_copy
+        cleaned_jobs.append(job_copy)
+    out = dict(normalized)
+    out["jobs"] = cleaned_jobs
+    return out
 
 
 def _warn_unknown_matched_by(job: QcJobRef) -> None:
@@ -109,12 +153,26 @@ async def run_qc_job(job_id: str) -> None:
 
 
 async def qc_job_exists(job_id: str) -> bool:
-    """回放前存活校验：任务行还在才回放；被清库 / 迁库带走时作废台账重新受理。
+    """回放前存活校验：任务行还在，或台账回执明确拒收过该 job_id，才回放首次回执。
+
+    被拒收的任务按契约不落 qc_job，但拒收回执本身是有效结论；只查任务行会把它
+    当成「业务行被清库带走」而作废台账重跑，丢掉 ``X-Idempotent-Replay``。两者都
+    不满足时才返回 False，由幂等依赖作废台账按首次请求重新受理。
 
     Args:
         job_id: 幂等域 biz_id。
 
     Returns:
-        bool: 任务行是否存在。
+        bool: 是否保留首次回执。
     """
-    return await JOB_SERVICE.exists(job_id)
+    if await JOB_SERVICE.exists(job_id):
+        return True
+    result = await lookup_result(scope=SCOPE_JOB, biz_id=job_id)
+    if not isinstance(result, dict):
+        return False
+    body = result.get("body")
+    data = body.get("data") if isinstance(body, dict) else None
+    rejected = data.get("rejected") if isinstance(data, dict) else None
+    if not isinstance(rejected, list):
+        return False
+    return any(isinstance(item, dict) and item.get("job_id") == job_id for item in rejected)

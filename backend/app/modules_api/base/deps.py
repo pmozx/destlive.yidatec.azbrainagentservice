@@ -286,6 +286,7 @@ def idempotent_guard(
     *,
     verify_existing: VerifyExisting | None = None,
     extract_id: Callable[[Any], str | None] | None = None,
+    digest_payload: Callable[[JsonValue], JsonValue] | None = None,
 ) -> Callable[[Request], AsyncGenerator[Reservation, None]]:
     """按幂等域生成依赖：预约 → 交给路由 → 成功登记结果 / 失败释放。
 
@@ -306,6 +307,7 @@ def idempotent_guard(
         scope: 幂等域标识，决定从正文哪个字段取幂等键。
         verify_existing: 可选的回放前存活校验；返回 False 时作废台账、按首次请求重新受理。
         extract_id: 可选的自定义幂等键抽取器（批量接口的幂等键不在顶层）；不传时按 scope 从固定的 job_id / request_id / event_id 字段取。
+        digest_payload: 可选的摘要前正文变换；不传时用 ``idempotency_payload`` 剔除通用时效字段，传了则由它完全接管归一化。
 
     Returns:
         Callable[[Request], AsyncGenerator[Reservation, None]]: 可直接交给 ``Depends()`` 的依赖。
@@ -320,7 +322,8 @@ def idempotent_guard(
                 f"缺少幂等键 {SCOPE_ID_KEYS[scope]}，写操作必须携带。",
             )
 
-        digest = canonical_json_sha256(idempotency_payload(payload))
+        normalized = digest_payload(payload) if digest_payload is not None else idempotency_payload(payload)
+        digest = canonical_json_sha256(normalized)
         reservation = await _reserve_with_verify(
             scope=scope, biz_id=biz_id, digest=digest, verify_existing=verify_existing
         )

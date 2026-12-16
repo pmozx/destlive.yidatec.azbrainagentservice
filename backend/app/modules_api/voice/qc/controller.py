@@ -9,13 +9,13 @@ from ...base.common import make_contract_router
 from ...base.deps import idempotent_guard, record_receipt, replay_response
 from ...base.idempotency import SCOPE_JOB, Reservation
 from .schema import QcBatchReceipt, QcBatchRequest
-from .service import accept_qc_batch, qc_job_exists, run_qc_job
+from .service import accept_qc_batch, qc_idempotency_payload, qc_job_exists, run_qc_job
 
 VoiceQcRouter = make_contract_router(prefix="/voice", tags=["契约 /v1 语音质检（qc01）"])
 
 
 def _extract_job_id(payload: Any) -> str | None:
-    """批量接口顶层没有 job_id：幂等键取首个任务的 job_id（票 02 只覆盖单子单穿线）。"""
+    """批量接口顶层没有 job_id：幂等键取首个任务的 job_id；jobs 缺失/为空返回 None。"""
     if not isinstance(payload, dict):
         return None
     jobs = payload.get("jobs")
@@ -26,8 +26,13 @@ def _extract_job_id(payload: Any) -> str | None:
     return str(value) if value not in (None, "") else None
 
 
-# job 域的幂等依赖在这里特化：批量接口用首任务 job_id 作幂等键，并带任务行存活校验
-qc_idempotent_job = idempotent_guard(SCOPE_JOB, verify_existing=qc_job_exists, extract_id=_extract_job_id)
+# job 域的幂等依赖在这里特化：批量接口用首任务 job_id 作幂等键，摘要剔除录音地址，并带任务行存活校验
+qc_idempotent_job = idempotent_guard(
+    SCOPE_JOB,
+    verify_existing=qc_job_exists,
+    extract_id=_extract_job_id,
+    digest_payload=qc_idempotency_payload,
+)
 
 
 @VoiceQcRouter.post(
