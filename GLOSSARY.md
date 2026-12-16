@@ -207,3 +207,7 @@
 **目录副本陈旧（stale catalog）** —— 缓存窗口内 GSI 已移除的编号仍可能被 AI 推荐。契约的处理是「GSI 拒绝含失效编号的推荐并提示重新匹配、AI 重新获取目录」；因此「当前目录」的时点与可接受陈旧窗口必须双方约定（清单 T-01），不能由实现方默认。
 
 **CTI 匹配不是检索，也不是精排** —— 与「检索与精排」分区的「精排」不是同一件事：本模块**没有证据、没有引用、不生成自然语言**，输出只有编号与分数；向量只用于在目录条目间做相似度打分。若后续引入 LLM 精排，需按「模型与提示词」分区的场景登记新增场景键（建议 `cti-match`，非图场景），不得借用 `kb-answer`。
+
+## 前端视图
+
+**组合式函数（composable）／瘦视图** —— 大页面的状态与交互编排从 SFC 拆到同目录的组合式函数，视图只留模板、样式与解构绑定（`views/dashboard/useHomeStats.js` 先例，`views/module_kb/parseJob/useParseJob.js` 为 parseJob 页的落地）：单入口 `useXxx()` 平铺返回模板所需的全部绑定，必须在 `<script setup>` 顶层同步调用（`useTable` 的 `onMounted` 与 setup 阶段立即求值的 `watch` 都依赖声明顺序），模板绑定名与样式一字不改。入参出参都是普通值的标签映射、查询参数裁剪、分组 reducer 落在同目录 `<page>Model.js`（如 `parseJobModel.js`），不依赖 Vue、`@/` 别名与 `import.meta.env`，可直接用 Node 内置测试（`node --test`）覆盖。
