@@ -30,6 +30,7 @@
 | C10 | `vector_store.py` 635 行里约 570 行无调用方 | Speculative | ✅ **已完成** | `backend/app/core/rag/pipeline.py` |
 | AR | 智能体运行时：checkpointer 持久化 + `create_agent` 标准化装配 | — | ✅ **已完成** | `.scratch/agent-runtime/spec.md` |
 | FAQ | 大文档 FAQ 抽取：段级并发、预算归位到模型行、续跑按段号集合 | Strong | ✅ **已完成** | `.scratch/large-doc-faq-extraction/spec.md` |
+| C11 | 语音质检计分与报告装配：从 `runner.py` 提成纯计算 module `rule_scoring` | Strong | ✅ **已完成** | `backend/app/modules/voice/qc_job/rule_scoring.py` |
 
 ---
 

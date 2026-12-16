@@ -10,9 +10,9 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 from app.core.agents import SCENE_QC_RULE_JUDGE, get_agent_runtime
@@ -38,16 +38,11 @@ from app.modules.voice.qc_job.rule_catalog import (
     fetch_rule_catalog,
 )
 from app.modules.voice.qc_job.rule_judge import RuleJudgeError, judge_rules
+from app.modules.voice.qc_job.rule_scoring import Assessment, assemble
 from app.modules.voice.qc_job.service import VoiceQcJobService, VoiceQcJobSnapshot
 from app.modules.voice.qc_report.crud import VoiceQcReportCRUD
 from app.modules.voice.qc_report.schema import VoiceQcReportCreateSchema
 from app.modules.voice.qc_result.crud import VoiceQcResultCRUD
-from app.modules.voice.qc_result.model import (
-    VOICE_QC_RESULT_NOT_SCORED,
-    VOICE_QC_RESULT_SCORED,
-    VOICE_QC_SCORING_NOT_SCORED,
-    VOICE_QC_SCORING_SCORED,
-)
 from app.modules.voice.qc_step.schema import VoiceQcStepCreateSchema
 from app.modules.voice.qc_step.crud import VoiceQcStepCRUD
 from app.modules.voice.qc_step.model import (
@@ -70,34 +65,6 @@ JOB_SERVICE = VoiceQcJobService()
 
 #: 本进程正在续跑的任务 ID（挡住本进程并发/重叠的启动清扫重复认领）
 _RESUMING_JOB_IDS: set[str] = set()
-
-#: `final_grade` 硬编码阈值（见 03-数据字典 §5.4）
-FINAL_GRADE_EXCELLENT = "优秀"
-FINAL_GRADE_AVERAGE = "一般"
-FINAL_GRADE_POOR = "较差"
-FINAL_GRADE_NOT_SCORED = "无有效评分"
-GRADE_EXCELLENT_THRESHOLD = 90.0
-GRADE_AVERAGE_THRESHOLD = 70.0
-
-#: 规则结果三态（v3 Q-34 契约化）
-RULE_RESULT_STATUS_SCORED = "scored"
-RULE_RESULT_STATUS_MISSING = "missing"
-RULE_RESULT_STATUS_NOT_APPLICABLE = "not_applicable"
-RULE_RESULT_STATUSES: tuple[str, ...] = (
-    RULE_RESULT_STATUS_SCORED,
-    RULE_RESULT_STATUS_MISSING,
-    RULE_RESULT_STATUS_NOT_APPLICABLE,
-)
-
-#: 整单剔除口径（缺省沿用旧口径，不自行补值）
-SCORING_POLICY_EXCLUDE_NOT_APPLICABLE_V1 = "exclude_not_applicable_v1"
-
-#: 分类结果确定性理由（v3 聚合口径）
-CATEGORY_REASON_ALL_PASSED = "规则整体执行较好"
-CATEGORY_REASON_PARTIAL = "规则整体执行较好，部分内容待完善"
-CATEGORY_REASON_RULE_FAILED = "部分规则未通过"
-CATEGORY_REASON_ALL_MISSING = "本分类规则缺少必要业务依据"
-CATEGORY_REASON_ALL_NOT_APPLICABLE = "本分类所有规则不适用"
 
 DEFAULT_FAILURE_CODE = "INTERNAL_ERROR"
 DEFAULT_FAILURE_MESSAGE = "服务内部错误，请稍后重试"
@@ -141,14 +108,7 @@ class _RunState:
     rule_snapshot: dict[str, Any] | None = None
     release_id: str | None = None
     rule_results: list[dict[str, Any]] = field(default_factory=list)
-    category_results: list[dict[str, Any]] = field(default_factory=list)
-    dimension_scores: dict[str, float] = field(default_factory=dict)
-    total_score: float | None = None
-    scoring_status: str = VOICE_QC_SCORING_NOT_SCORED
-    result_status: str = VOICE_QC_RESULT_NOT_SCORED
-    final_grade: str = FINAL_GRADE_NOT_SCORED
-    summary: dict[str, Any] = field(default_factory=dict)
-    report_payload: dict[str, Any] = field(default_factory=dict)
+    assessment: Assessment | None = None
 
 
 def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
@@ -248,281 +208,24 @@ def _frozen_snapshot_rules(snapshot: dict[str, Any] | None) -> list[dict[str, An
     return frozen or None
 
 
-def _round2(value: float) -> float:
-    """两位小数四舍五入（Decimal ROUND_HALF_UP，与规则判定口径一致）。"""
-    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+async def _save_result(state: _RunState, assessment: Assessment) -> None:
+    """按 job_id 写或更新 qc_result（dict 写入以支持 not_scored 时 total_score=None）。
 
-
-def _number_or(value: Any, fallback: float) -> float:
-    """取数值（拒绝 bool），缺失或非数值回落默认值。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return fallback
-    return float(value)
-
-
-def _final_grade(score: float) -> str:
-    """总分转等级：优秀 ≥ 90、一般 70–90、较差 < 70。"""
-    if score >= GRADE_EXCELLENT_THRESHOLD:
-        return FINAL_GRADE_EXCELLENT
-    if score >= GRADE_AVERAGE_THRESHOLD:
-        return FINAL_GRADE_AVERAGE
-    return FINAL_GRADE_POOR
-
-
-def _frozen_categories(state: _RunState) -> list[dict[str, Any]]:
-    """冻结快照里的分类列表（保序）；快照缺分类时按规则目录的 category_id 兜底聚合。"""
-    snapshot = state.rule_snapshot
-    if isinstance(snapshot, dict) and isinstance(snapshot.get("categories"), list):
-        categories = [dict(item) for item in snapshot["categories"] if isinstance(item, dict)]
-        if categories:
-            return categories
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for rule in state.catalog:
-        if not isinstance(rule, dict):
-            continue
-        category_id = str(rule.get("category_id") or "")
-        grouped.setdefault(category_id, []).append(rule)
-    count = len(grouped) or 1
-    base_weight = 100 // count
-    allocated = 0
-    categories = []
-    for index, (category_id, rules) in enumerate(grouped.items()):
-        weight = 100 - allocated if index == count - 1 else base_weight
-        allocated += weight
-        categories.append(
-            {
-                "category_id": category_id,
-                "name": "",
-                "weight": weight,
-                "pass_score": GRADE_AVERAGE_THRESHOLD,
-                "max_score": 100,
-                "rules": rules,
-            }
-        )
-    return categories
-
-
-def _category_rules(
-    category: dict[str, Any], catalog: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """取分类下规则（按 rule_id 去重保序）：优先冻结分类自带 rules，缺失时按目录过滤。"""
-    raw = category.get("rules")
-    if isinstance(raw, list) and raw:
-        source = raw
-    else:
-        category_id = str(category.get("category_id") or "")
-        source = [
-            rule
-            for rule in catalog
-            if isinstance(rule, dict) and str(rule.get("category_id") or "") == category_id
-        ]
-    seen: set[str] = set()
-    rules: list[dict[str, Any]] = []
-    for rule in source:
-        if not isinstance(rule, dict):
-            continue
-        rule_id = str(rule.get("rule_id") or "")
-        if rule_id in seen:
-            continue
-        seen.add(rule_id)
-        rules.append(rule)
-    return rules
-
-
-def _category_results(state: _RunState) -> list[dict[str, Any]]:
-    """按冻结分类逐类聚合分类分（Σ awarded ÷ 分母规则满分 × 100）。
-
-    ``exclude_not_applicable_v1`` 口径分母只含 scored + missing 规则；缺省旧口径分母含
-    分类全部规则（not_applicable 照记 0 不剔除）。整分类无不适用外规则时分数与 passed
-    为 null，由 reason 说明。
+    Args:
+        state: 本轮执行状态，取任务快照与逐规则判定。
+        assessment: 本轮评定产物，提供计分与分类结果字段。
     """
-    exclude_na = (
-        str(state.job.scoring_policy or "").strip() == SCORING_POLICY_EXCLUDE_NOT_APPLICABLE_V1
-    )
-    results_by_rule: dict[str, dict[str, Any]] = {}
-    for result in state.rule_results:
-        results_by_rule.setdefault(str(result.get("rule_id") or ""), result)
-    category_results: list[dict[str, Any]] = []
-    for category in _frozen_categories(state):
-        category_id = str(category.get("category_id") or "")
-        pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        for rule in _category_rules(category, state.catalog):
-            result = results_by_rule.get(str(rule.get("rule_id") or ""))
-            if result is not None:
-                pairs.append((rule, result))
-        scorable = [
-            (rule, result)
-            for rule, result in pairs
-            if result.get("status") in (RULE_RESULT_STATUS_SCORED, RULE_RESULT_STATUS_MISSING)
-        ]
-        if not scorable:
-            category_results.append(
-                {
-                    "category_id": category_id,
-                    "score": None,
-                    "passed": None,
-                    "reason": CATEGORY_REASON_ALL_NOT_APPLICABLE,
-                    "status": RULE_RESULT_STATUS_NOT_APPLICABLE,
-                }
-            )
-            continue
-        scored = [
-            (rule, result)
-            for rule, result in scorable
-            if result.get("status") == RULE_RESULT_STATUS_SCORED
-        ]
-        has_missing = any(
-            result.get("status") == RULE_RESULT_STATUS_MISSING for _, result in scorable
-        )
-        has_not_applicable = any(
-            result.get("status") == RULE_RESULT_STATUS_NOT_APPLICABLE for _, result in pairs
-        )
-        denominator = scorable if exclude_na else pairs
-        max_total = sum(_number_or(rule.get("max_score"), 100.0) for rule, _ in denominator)
-        awarded_total = sum(
-            _number_or(result.get("awarded_score"), 0.0) for _, result in scored
-        )
-        score = _round2(awarded_total / max_total * 100) if max_total > 0 else 0.0
-        pass_score = _number_or(category.get("pass_score"), GRADE_AVERAGE_THRESHOLD)
-        if scored:
-            status = RULE_RESULT_STATUS_SCORED
-        else:
-            status = RULE_RESULT_STATUS_MISSING
-        if not scored:
-            reason = CATEGORY_REASON_ALL_MISSING
-        elif any(result.get("passed") is False for _, result in scored):
-            reason = CATEGORY_REASON_RULE_FAILED
-        elif has_missing or has_not_applicable:
-            reason = CATEGORY_REASON_PARTIAL
-        else:
-            reason = CATEGORY_REASON_ALL_PASSED
-        category_results.append(
-            {
-                "category_id": category_id,
-                "score": score,
-                "passed": score >= pass_score,
-                "reason": reason,
-                "status": status,
-            }
-        )
-    return category_results
-
-
-def _apply_scoring(state: _RunState) -> None:
-    """按分类结果算总分 / 等级 / 维度分；无有效分类时整单 not_scored。
-
-    ``exclude_not_applicable_v1`` 剔除整分类不适用并让剩余有效分类按权重归一化；缺省旧
-    口径不剔除不归一化（权重除以 100 累加，不适用分类贡献 0）。
-    """
-    categories_by_id = {
-        str(item.get("category_id") or ""): item for item in _frozen_categories(state)
-    }
-    exclude_na = (
-        str(state.job.scoring_policy or "").strip() == SCORING_POLICY_EXCLUDE_NOT_APPLICABLE_V1
-    )
-    valid: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for result in state.category_results:
-        if result.get("status") == RULE_RESULT_STATUS_NOT_APPLICABLE:
-            continue
-        score = result.get("score")
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
-            continue
-        category = categories_by_id.get(str(result.get("category_id") or ""), {})
-        valid.append((category, result))
-    if not valid:
-        state.total_score = None
-        state.dimension_scores = {}
-        state.scoring_status = VOICE_QC_SCORING_NOT_SCORED
-        state.result_status = VOICE_QC_RESULT_NOT_SCORED
-        state.final_grade = FINAL_GRADE_NOT_SCORED
-        return
-    dimension_scores: dict[str, float] = {}
-    weighted_sum = 0.0
-    weight_sum = 0.0
-    for category, result in valid:
-        score = float(result.get("score") or 0.0)
-        name = str(category.get("name") or result.get("category_id") or "")
-        dimension_scores[name] = score
-        weight = _number_or(category.get("weight"), 0.0)
-        weighted_sum += score * weight
-        weight_sum += weight
-    if exclude_na:
-        if weight_sum > 0:
-            total = weighted_sum / weight_sum
-        else:
-            total = sum(float(result.get("score") or 0.0) for _, result in valid) / len(valid)
-    else:
-        total = weighted_sum / 100
-    state.total_score = _round2(total)
-    state.dimension_scores = dimension_scores
-    state.scoring_status = VOICE_QC_SCORING_SCORED
-    state.result_status = VOICE_QC_RESULT_SCORED
-    state.final_grade = _final_grade(state.total_score)
-
-
-def _primary_ticket(tickets: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """取主子单：优先 is_primary=True，否则首条；无子单返回 None。"""
-    if not tickets:
-        return None
-    for ticket in tickets:
-        if ticket.get("is_primary") is True:
-            return ticket
-    return tickets[0]
-
-
-def _agent_name_of(
-    interaction: dict[str, Any], primary: dict[str, Any] | None, recording: dict[str, Any]
-) -> str:
-    """座席显示名：工单 assigned_to → interaction.assigned_id → recording.agent_name。"""
-    return str(
-        (primary or {}).get("assigned_to")
-        or interaction.get("assigned_id")
-        or recording.get("agent_name")
-        or ""
-    )
-
-
-def _summary_of(state: _RunState) -> dict[str, Any]:
-    """拼 summary（无子单时省略 work_order_ticket 键，见 Q-27）。"""
     job = state.job
-    interaction = job.interaction or {}
-    tickets = job.tickets or []
-    primary = _primary_ticket(tickets)
-    recording = job.recording or {}
-    context = job.assignment_context[0] if job.assignment_context else {}
-    summary: dict[str, Any] = {}
-    if primary is not None:
-        summary["work_order_ticket"] = primary.get("ticket_id") or interaction.get("ticket_id") or ""
-    summary["agent_name"] = _agent_name_of(interaction, primary, recording)
-    summary["team_name"] = str(context.get("team_name") or "")
-    summary["channel"] = str(
-        interaction.get("contact_type") or (primary or {}).get("contact_type") or ""
-    )
-    summary["ticket_type"] = str(
-        (primary or {}).get("ticket_type") or interaction.get("ticket_type") or "Interaction"
-    )
-    summary["short_description"] = str(
-        (primary or {}).get("short_description") or interaction.get("short_description") or ""
-    )
-    summary["ai_summary"] = ""
-    summary["interaction_id"] = job.interaction_id
-    summary["total_score"] = state.total_score
-    summary["final_grade"] = state.final_grade
-    return summary
-
-
-async def _save_result(state: _RunState) -> None:
-    """按 job_id 写或更新 qc_result（dict 写入以支持 not_scored 时 total_score=None）。"""
-    job = state.job
+    total_score = assessment.total_score
     values: dict[str, Any] = {
         "result_id": job.result_id,
-        "status": state.result_status,
-        "scoring_status": state.scoring_status,
-        "total_score": Decimal(str(state.total_score)) if state.total_score is not None else None,
-        "final_grade": state.final_grade,
+        "status": assessment.result_status,
+        "scoring_status": assessment.scoring_status,
+        "total_score": Decimal(str(total_score)) if total_score is not None else None,
+        "final_grade": assessment.final_grade,
         "rule_results": state.rule_results,
-        "category_results": state.category_results,
-        "summary": state.summary,
+        "category_results": assessment.category_results,
+        "summary": assessment.summary,
         "related_tickets": [],
     }
     async with async_session_factory() as session, session.begin():
@@ -532,104 +235,6 @@ async def _save_result(state: _RunState) -> None:
             await crud.update(id=existing.id, data=values)
         else:
             await crud.create(data={"job_id": job.job_id, **values})
-
-
-def _report_payload(state: _RunState) -> dict[str, Any]:
-    """装配 qc03 回调里的 Report 对象（v3 4.0 骨架；票 02 只求形状合法）。"""
-    job = state.job
-    interaction = dict(job.interaction or {})
-    tickets = job.tickets or []
-    primary = _primary_ticket(tickets)
-    recording = job.recording or {}
-    call_id = job.call_id
-    if not call_id and recording.get("call_id") is not None:
-        call_id = str(recording.get("call_id"))
-    summary = state.summary
-    agent_name = str(summary.get("agent_name") or "")
-    channel = str(summary.get("channel") or "")
-    duration_seconds = int(recording.get("duration_sec") or 0)
-    if recording:
-        recording_payload: dict[str, Any] = {
-            "id": recording.get("call_id") or call_id,
-            "call_id": call_id,
-            "url": recording.get("url"),
-            "duration_seconds": duration_seconds,
-        }
-    else:
-        recording_payload = {}
-    if primary is not None:
-        work_order = {
-            **dict(primary),
-            "external_ticket_id": primary.get("ticket_id"),
-            "agent_name": agent_name,
-            "channel": channel,
-        }
-        work_order_detail: dict[str, Any] = {
-            "interaction": interaction,
-            "primary_ticket": dict(primary),
-        }
-    else:
-        work_order = {
-            **interaction,
-            "external_ticket_id": job.interaction_id,
-            "agent_name": agent_name,
-            "channel": channel,
-        }
-        work_order_detail = {"interaction": interaction}
-    related_tickets = [
-        {
-            "number": ticket.get("ticket_id"),
-            "short_description": ticket.get("short_description") or "",
-            "ai_summary": "",
-            "detail": dict(ticket),
-        }
-        for ticket in tickets
-    ]
-    return {
-        "schema_version": "4.0",
-        "result_id": job.result_id,
-        "job_id": job.job_id,
-        "batch_id": job.batch_id,
-        "interaction_id": job.interaction_id,
-        "call_id": call_id,
-        "status": "completed",
-        "is_mock": False,
-        "summary": summary,
-        "transcript_segments": [],
-        "recording": recording_payload,
-        "related_tickets": related_tickets,
-        "work_order": work_order,
-        "work_order_detail": work_order_detail,
-        "call_record": {
-            "external_call_id": (recording.get("call_id") or call_id) if recording else call_id,
-            "agent_name": agent_name,
-            "channel": channel,
-            "duration_seconds": duration_seconds,
-        },
-        "improvement_advice": "",
-        "scoring": {
-            "knowledge_consistency": {
-                "status": "insufficient",
-                "summary": "端到端穿线占位：未接入知识一致性检查",
-            },
-            "ticket_consistency": {
-                "status": "consistent",
-                "summary": "端到端穿线占位：未接入工单一致性检查",
-            },
-            "risks": [],
-            "total_score": state.total_score,
-            "ai_score": state.total_score,
-            "final_grade": state.final_grade,
-            "dimension_scores": dict(state.dimension_scores),
-            "status": state.scoring_status,
-        },
-        "consistency_checks": [],
-        "rule_release_id": state.release_id,
-        "score_owner": "ai",
-        "scoring_model": "category_rule",
-        "rule_results": state.rule_results,
-        "category_results": state.category_results,
-    }
 
 
 async def _save_report(job: VoiceQcJobSnapshot, payload: dict[str, Any]) -> str:
@@ -957,14 +562,19 @@ async def _step_aggregate(state: _RunState, seq: int) -> None:
         seq: 步骤序号。
     """
     async with _track_step(state.job, STEP_AGGREGATE, seq) as outcome:
-        state.category_results = _category_results(state)
-        _apply_scoring(state)
-        state.summary = _summary_of(state)
-        await _save_result(state)
+        assessment = assemble(
+            state.job,
+            state.rule_results,
+            catalog=state.catalog,
+            rule_snapshot=state.rule_snapshot,
+            release_id=state.release_id,
+        )
+        state.assessment = assessment
+        await _save_result(state, assessment)
         outcome["output"] = {
-            "total_score": state.total_score,
-            "scoring_status": state.scoring_status,
-            "final_grade": state.final_grade,
+            "total_score": assessment.total_score,
+            "scoring_status": assessment.scoring_status,
+            "final_grade": assessment.final_grade,
         }
 
 
@@ -977,9 +587,17 @@ async def _step_build_report(state: _RunState, seq: int) -> None:
     """
     job = state.job
     async with _track_step(job, STEP_BUILD_REPORT, seq) as outcome:
-        payload = _report_payload(state)
-        report_id = await _save_report(job, payload)
-        state.report_payload = payload
+        assessment = state.assessment
+        if assessment is None:
+            assessment = assemble(
+                job,
+                state.rule_results,
+                catalog=state.catalog,
+                rule_snapshot=state.rule_snapshot,
+                release_id=state.release_id,
+            )
+            state.assessment = assessment
+        report_id = await _save_report(job, assessment.report)
         outcome["output"] = {"report_id": report_id, "ticket_count": len(job.tickets or [])}
 
 
@@ -992,11 +610,12 @@ async def _step_dispatch_callback(state: _RunState, seq: int) -> None:
     """
     job = state.job
     async with _track_step(job, STEP_DISPATCH_CALLBACK, seq) as outcome:
+        assessment = state.assessment
         body = {
             **_callback_identity(job),
             "status": VOICE_QC_JOB_SUCCEEDED,
             "progress": 100,
-            "result": state.report_payload,
+            "result": assessment.report if assessment is not None else {},
         }
         callback_status, response_code = await _dispatch_terminal_callback(
             job, body, kind=CALLBACK_KIND_SUCCEEDED
@@ -1103,12 +722,17 @@ async def _plan_resume(
     if index >= 5:
         state.rule_results = _judge_output_results(by_step.get(STEP_JUDGE_RULES)) or []
     if index >= 6:
-        state.category_results = _category_results(state)
-        _apply_scoring(state)
-        state.summary = _summary_of(state)
+        state.assessment = assemble(
+            job,
+            state.rule_results,
+            catalog=state.catalog,
+            rule_snapshot=state.rule_snapshot,
+            release_id=state.release_id,
+        )
     if index >= 7:
         payload = await _load_report_payload(job.job_id)
-        state.report_payload = dict(payload) if payload is not None else {}
+        if payload is not None and state.assessment is not None:
+            state.assessment = replace(state.assessment, report=dict(payload))
     return index
 
 

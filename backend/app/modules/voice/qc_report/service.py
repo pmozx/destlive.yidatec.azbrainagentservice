@@ -16,6 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.base_schema import PageResultSchema
 from app.core.query import PageRequest, Query
+from app.modules.voice.qc_job.rule_scoring import NOT_SCORED_GRADE, is_not_scored
 
 from .crud import VoiceQcReportCRUD
 from .model import VoiceQcReportModel
@@ -25,8 +26,6 @@ from .schema import (
     VoiceQcReportQueryParam,
 )
 
-#: 无有效评分的固定等级文案（Q-34）
-NOT_SCORED_GRADE = "无有效评分"
 #: 绩效口径文案（页面直接展示，不自行判断）
 PERFORMANCE_COUNTED = "计入绩效"
 PERFORMANCE_EXCLUDED = "不计绩效"
@@ -156,7 +155,7 @@ class VoiceQcReportService:
         if raw_total is None:
             raw_total = summary.get("total_score")
         total_score = float(raw_total) if raw_total is not None else None
-        not_scored = scoring_status == "not_scored" or final_grade == NOT_SCORED_GRADE
+        not_scored = is_not_scored(scoring_status, final_grade)
         if not_scored:
             total_score = None
             final_grade = NOT_SCORED_GRADE

@@ -13,7 +13,6 @@
 
 import asyncio
 import json
-from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -23,6 +22,7 @@ from app.core.agents import SceneAssets
 from app.core.agents.profiles import purpose_timeout
 from app.core.clients import get_llm_client
 from app.core.logger import logger
+from app.modules.voice.qc_job.rule_scoring import primary_ticket, round_score
 from app.modules.voice.qc_job.service import VoiceQcJobSnapshot
 
 #: 规则判定技术失败的 v3 码值与固定对外文案（错误码映射_v0.3.json）
@@ -63,11 +63,6 @@ class RuleJudgement(BaseModel):
     evidence: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def _round2(value: float) -> float:
-    """两位小数四舍五入（Decimal ROUND_HALF_UP，避免二进制浮点舍入漂移）。"""
-    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-
-
 def _as_number(value: Any, fallback: float | None) -> float | None:
     """取数值（拒绝 bool）；缺失或非数值回落给定默认。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -79,17 +74,6 @@ def _max_score(rule: dict[str, Any]) -> float:
     """规则满分：缺省按 100 分计（冻结规则字段必填，兜底只为异常快照不炸）。"""
     value = _as_number(rule.get("max_score"), None)
     return value if value is not None else 100.0
-
-
-def _primary_ticket(job: VoiceQcJobSnapshot) -> dict[str, Any] | None:
-    """取主子单：优先 is_primary=True，否则首条；无子单返回 None。"""
-    tickets = job.tickets or []
-    if not tickets:
-        return None
-    for ticket in tickets:
-        if isinstance(ticket, dict) and ticket.get("is_primary") is True:
-            return ticket
-    return tickets[0] if isinstance(tickets[0], dict) else None
 
 
 def _lookup_path(root: Any, parts: list[str]) -> Any:
@@ -135,7 +119,7 @@ def _resolve_field(job: VoiceQcJobSnapshot, field: str) -> Any:
     parts = [part for part in text.split(".") if part != ""]
     if not parts:
         return _MISSING
-    primary = _primary_ticket(job)
+    primary = primary_ticket(job.tickets or [])
     interaction = job.interaction or {}
     if job.recording:
         recording: dict[str, Any] = job.recording
@@ -507,19 +491,19 @@ def _build_result(
             **base,
             "raw_score": 0.0,
             "awarded_score": 0.0,
-            "deduction": _round2(max_score),
+            "deduction": round_score(max_score),
             "passed": False,
             "reason": reason or RULE_MISSING_DEFAULT_REASON,
             "evidence": [],
             "status": RULE_STATUS_MISSING,
         }
-    raw = _round2(float(raw_score or 0.0))
-    awarded = _round2(raw * max_score / 100)
+    raw = round_score(float(raw_score or 0.0))
+    awarded = round_score(raw * max_score / 100)
     return {
         **base,
         "raw_score": raw,
         "awarded_score": awarded,
-        "deduction": _round2(max_score - awarded),
+        "deduction": round_score(max_score - awarded),
         "passed": raw >= pass_threshold,
         "reason": reason or RULE_SCORED_DEFAULT_REASON,
         "evidence": evidence,

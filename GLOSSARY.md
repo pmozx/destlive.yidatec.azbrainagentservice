@@ -146,6 +146,8 @@
 
 **规则级状态（rule status）与 `scoring_policy`** —— v3 起报告 `rule_results[].status` 正式启用（**推翻二轮「本轮不启用状态字段」的口径**），枚举三值 `scored` / `missing` / `not_applicable`：`scored` 带数值、`missing` 计 0 分入分母、`not_applicable` 剔除分母且其 `raw_score`/`awarded_score`/`deduction`/`passed` 显式 `null`、由 `reason` 说明不适用（技术失败不得包装成成功规则，故报告侧无 `failed`）。06 试跑的 `RuleTestResult.status` 仍是四值（多一个 `failed`），与报告侧不对称（Q-38）。整单启用该剔除口径由 01 入参 `scoring_policy=exclude_not_applicable_v1` 冻结（v3 新增；缺省沿用 v2 旧口径、不得自行补值，Q-39）。`category_results[].status` / `scoring.status` 见上条「无有效评分」。
 
+**规则评分与报告装配（rule scoring）** —— 把逐规则三态判定汇成一次评定全部产物（分项结果、总分 / 等级、`summary` 与 `Report`）的**纯计算** module，落在 `app/modules/voice/qc_job/rule_scoring.py`，无 IO、同一输入可重算。唯一入口 `assemble(job, rule_results, *, catalog, rule_snapshot, release_id)` 返回 `Assessment`；`exclude_not_applicable_v1` 与旧口径的分母 / 权重差异、等级阈值（90 / 70）、无有效评分（Q-34）与无子单（Q-27）的展示口径只在这里写一份，`runner.py` 只负责调用并把产物落库（首轮与续跑共用同一条路径）。`round_score` / `primary_ticket` / `is_not_scored` / `NOT_SCORED_GRADE` 同时被 `rule_judge` 与 `qc_report` 复用：两位小数四舍五入、主子单选取、「无有效评分」判定不再各写一份。
+
 **时间口径（Beijing wall-clock）** —— 语音质检契约里「北京时间本地字符串」字段的解释与序列化规则（C-07 二轮裁决）：严格要求双方服务器时钟同步；不带时区后缀的本地时间串一律按 **UTC+08:00 墙钟**解释；**出站不额外拼接 `+08:00`**（禁止 `astimezone().isoformat()` 一类自动带偏移），以保持与入参字面一致。**仅适用语音质检**；AI 预测系统的预测时间口径相反（DC-04 裁决为明确例外），见下文「旅程预测」分区的「预测时间口径」。
 
 **单通报告（qc_report）** —— 管理台四层报告体系的「单通」层：以 Interaction 为主键的一份质检结果**展示形状**（`sbp_ai_voice_qc_report`）。它与判定结果 `qc_result`（契约形状）的字段冗余是刻意的——展示形状跟管理台口径走（无子单按 Interaction 构造工单摘要；无有效评分的分数为 null 且不计绩效），契约形状跟 v3 回调走，两者演进解耦、不合并。
