@@ -45,8 +45,8 @@ from app.modules_api.voice.qc import service as qc_api_service_module
 from tests.support import call, requires_db
 
 QC_BATCH_PATH = "/v1/voice/qc/jobs:batch"
-CALLBACK_URL = "https://gsi.example.com/gsi-api/internal/ai/qc-callback"
-CATALOG_URL = "https://gsi.example.com/gsi-api/internal/ai/qc-rules"
+CALLBACK_URL = "https://gsi.example.com/gsi-test-api/internal/ai/qc-callback"
+CATALOG_URL = "https://gsi.example.com/gsi-test-api/internal/ai/qc-rules"
 RULE_CATALOG_UNAVAILABLE_MESSAGE = "规则目录暂不可用，请稍后重试"
 REJECT_TICKET_DATA_INCONSISTENT = (
     "TICKET_DATA_INCONSISTENT：多子单的处理人、业务团队或 release_id 不一致，无法合并质检"
@@ -482,7 +482,7 @@ def _stub_gsi_contract(
 
     monkeypatch.setattr(settings, "GSI_CONTRACT_SHARED_SECRET", "unit-test-gsi-secret")
     monkeypatch.setattr(settings, "GSI_CONTRACT_CLIENT_ID", "ai-service")
-    monkeypatch.setattr(settings, "GSI_CONTRACT_BASE_URL", "https://gsi.example.com/gsi-api")
+    monkeypatch.setattr(settings, "GSI_CONTRACT_BASE_URL", "https://gsi.example.com/gsi-test-api")
     monkeypatch.setattr(
         gsi_contract,
         "build_http_client",
