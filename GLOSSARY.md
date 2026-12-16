@@ -30,6 +30,8 @@
 
 **结果结构（result structure）** —— 契约 #15 超时查询里 `result` 的四种形态：生成回执、会话回执、删除回执、清空回执。`operation` 单独定不了类型（#13 清空也记 `mutation`），类型由必填字段区分，再由 `model_validator` 钉住 `operation` ↔ 类型，以及它与 `status` / `result_visible` 的合法组合。
 
+**契约守卫（contract guard）** —— `/v1` 请求进入路由前的两道关：验签流程在 `app/modules_api/base/signature.py`（`verify_request`：五头验签 → nonce 原子登记 → 审计留痕逐步回填，传输中立、不依赖 FastAPI），幂等生命周期在 `app/modules_api/base/idempotency.py`（`IdempotencyGuard`：受理时抽键算摘要并预约 → 成功登记回执 / 失败释放）。`deps.py` 只做 FastAPI 接线：取出请求上的原始字节与正文、把留痕回调接到 `request.state`、把依赖退出时的收尾挂到路由上；测试替身与传输变化只动接线，不改两道关的流程。
+
 **请求结果台账（request ledger）** —— `sbp_ai_system_request_log`：一行一次可回查的生成/写操作，管「超时后查询最终结果」，与幂等台账（管「重试返回首次结果」）分工。状态 `running → succeeded / failed / cancelled / expired`；过期后 #15 返回 `RESULT_EXPIRED` 而不是 404。流式请求同样入账：首帧前失败记 `failed`、客户端断开后仍继续生成到 `succeeded`、超 5 分钟无人取回执则回收；台账只存回执投影不存正文（DR-08），正文由消息表回填。
 
 **流式协议版本（stream protocol version）** —— SSE 帧口径的版本号，当前为 `2`，契约 #16 与管理端流式端点共用。`meta` 声明版本；`stage` 三阶段 `retrieving → retrieved（带候选命中数）→ generating`；`delta.seq` 单调递增并同时作为 SSE `id:`；`citations` 在 `done` 前只发一次，只含正文实际引用的条目；`done` 是 #14 响应字段加 `used_citation_indexes` 与 `protocol_version`。帧构造只在 `chat/sse.py` 一处，两端只是传入不同的 `done` 载荷；断线策略不同（契约续跑、管理端即弃）。

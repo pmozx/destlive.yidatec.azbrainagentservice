@@ -1,4 +1,4 @@
-"""正式 `/v1` 的验签适配层：算法在 `app/core/security_signature.py`，这里只做口径翻译。
+"""正式 `/v1` 的验签 module：算法在 `app/core/security_signature.py`，这里做口径翻译与一次请求的完整验证。
 
 契约口径（手册 §四「公共请求头与签名」）——签名原文 7 行、LF 连接、**末尾无换行**：
 
@@ -15,34 +15,51 @@
 本模块与公共安全层的关系（POC 下线后仍成立）：
 1. **算法同一份**：原文拼装、时间窗、nonce 格式、`authorization` 跨度都在
    `app/core/security_signature.py`，本模块不持有拷贝；
-2. 本模块只做**口径翻译**：验签失败统一 401 `UNAUTHORIZED`，共享密钥未配置归 503
+2. **口径翻译**：验签失败统一 401 `UNAUTHORIZED`，共享密钥未配置归 503
    `AUTHORIZATION_UNAVAILABLE`（失败关闭），话术不回显期望值；
-3. nonce 的原子登记要落库，放在 `nonce.py`；审计留痕放在 `deps.py`；
+3. **一次请求的验证流程**在 ``verify_request``：五头验签 → nonce 原子登记（`nonce.py`）→
+   审计留痕逐步回填，不依赖 FastAPI / `Request`；留痕的落点由调用方传 ``flush`` 回调，
+   `deps.py` 只负责把回调接到 `request.state`；
 4. 验签必须拿**原始字节**算摘要，不能先解析 JSON 再序列化（键序、空格、中文转义都会变），
    所以验签在依赖里、在 Pydantic 之前执行。
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from app.config.setting import settings
+from app.core.logger import logger
+from app.core.rich_print import pretty_log
 from app.core.security_signature import (
+    HEADER_CLIENT_ID,
+    HEADER_NONCE,
+    HEADER_TIMESTAMP,
     AuthorizationCheckError,
     AuthorizationFailure,
     SignatureCheckError,
     SignatureFailure,
     VerifiedSignature,
+    body_digest,
     check_authorization_window,
     check_signature,
+    headers_present,
+    now_ms,
     parse_signature_headers as _parse_signature_headers,
+    timestamp_deviation_ms,
 )
 
+from .audit import NONCE_FIRST_USE, NONCE_REUSED, SIGNATURE_FAILED, SIGNATURE_PASSED, SecurityRecord
 from .errors import AUTHORIZATION_UNAVAILABLE, INVALID_REQUEST, SCOPE_REQUIRED, UNAUTHORIZED, ContractApiError
+from .nonce import nonce_store
 
 __all__ = [
+    "SecurityTrace",
     "SignatureMaterial",
+    "VerifiedRequest",
+    "body_meta",
     "parse_signature_headers",
     "verify_authorization",
+    "verify_request",
     "verify_signature",
 ]
 
@@ -58,6 +75,39 @@ class SignatureMaterial:
     signature_digest: str
     headers_present: tuple[str, ...]
 
+
+@dataclass(frozen=True)
+class SecurityTrace:
+    """写进审计的验签上下文：客户端标识、请求 ID 与逐步填充的校验记录。"""
+
+    client_id: str | None
+    request_id: str | None
+    record: SecurityRecord
+
+
+@dataclass(frozen=True)
+class VerifiedRequest:
+    """一次请求验签通过的结果：验签材料与审计回填依据。"""
+
+    material: SignatureMaterial
+    request_id: str | None
+    user_id: str | None
+
+
+def body_meta(payload: object) -> tuple[str | None, str | None]:
+    """从已解析的正文取 (request_id, user_id)：用于审计回带与操作人回填，取不到不影响主流程。
+
+    Args:
+        payload: 已解析的正文，非对象形状时两项都取不到。
+    """
+    if not isinstance(payload, dict):
+        return None, None
+    request_id = payload.get("request_id")
+    user_id = payload.get("user_id")
+    return (
+        str(request_id) if request_id not in (None, "") else None,
+        str(user_id) if user_id not in (None, "") else None,
+    )
 
 def _as_contract_error(exc: SignatureCheckError) -> ContractApiError:
     """验签失败归口：密钥未配置是「服务不可用」，其余一律 401 `UNAUTHORIZED`。"""
@@ -115,6 +165,113 @@ def verify_signature(
         signature_digest=verified.signature_hex[:8] + verified.signature_hex[-4:],
         headers_present=verified.headers_present,
     )
+
+
+async def verify_request(
+    headers: Mapping[str, str],
+    *,
+    method: str,
+    path: str,
+    query: str,
+    body: bytes,
+    payload: object,
+    flush: Callable[[SecurityTrace], None],
+    check_nonce: Callable[..., Awaitable[bool]] | None = None,
+    current_ms: int | None = None,
+) -> VerifiedRequest:
+    """校验一次请求的五头签名、共享密钥与 nonce 防重放，逐步回填审计记录。
+
+    留痕按失败点逐步回填：每次 ``SecurityRecord`` 变化后立即调用 ``flush``，
+    被拒请求也能看出是缺头、时钟越窗、签名不符还是 nonce 重放。
+
+    Args:
+        headers: 原始请求头。
+        method: 大写 HTTP 方法，参与签名原文拼装。
+        path: 原始请求路径（含契约前缀）。
+        query: 未解码的查询字符串，无查询串时为空串。
+        body: 原始请求体字节；摘要取原始字节，不能先解析再序列化。
+        payload: 已解析的正文，只用于取 request_id / user_id 回填审计。
+        flush: 每次留痕变化时的回写回调，保证失败点之前的进度不丢。
+        check_nonce: nonce 原子登记器；不传时用模块单例 ``nonce_store.register``。
+        current_ms: 本次请求的判定时刻（Unix 毫秒）；不传时取当前时间。
+
+    Returns:
+        VerifiedRequest: 验签材料与审计回填依据；失败抛 ``ContractApiError``。
+    """
+    request_id, user_id = body_meta(payload)
+    current = now_ms() if current_ms is None else current_ms
+    record = SecurityRecord(
+        headers_present=list(headers_present(headers)),
+        timestamp_deviation_ms=timestamp_deviation_ms(headers, header_name=HEADER_TIMESTAMP, current_ms=current),
+    )
+    header_client = (headers.get(HEADER_CLIENT_ID) or "").strip() or None
+    trace = SecurityTrace(client_id=header_client, request_id=request_id, record=record)
+
+    flush(trace)
+
+    if not settings.CONTRACT_V1_SHARED_SECRET.strip():
+        # 缺密钥时绝不能放行：放行等于把 HMAC 鉴权关掉，且不会有任何异常提示
+        record.failure_code = AUTHORIZATION_UNAVAILABLE
+        flush(trace)
+        raise ContractApiError(AUTHORIZATION_UNAVAILABLE, "服务端未配置 HMAC 共享密钥，暂不可用。")
+
+    try:
+        material = verify_signature(
+            headers,
+            method=method,
+            path=path,
+            query=query,
+            body=body,
+            current_ms=current,
+        )
+    except ContractApiError as exc:
+        record.signature_result = SIGNATURE_FAILED
+        record.failure_code = exc.code
+        flush(trace)
+        if settings.DEBUG:
+            # 联调取证：签名对不上只能靠「原始字节」定位——客户端拿同一摘要自查发的是不是同一份数据
+            # （多行 JSON 被工具重排、末尾换行、BOM 都会变摘要）。只打摘要与长度，不落密钥与正文。
+            logger.warning(
+                "验签失败 {}：path={} query='{}' body_len={} body_sha256={} timestamp={} nonce={} deviation_ms={}",
+                exc.code,
+                path,
+                query,
+                len(body),
+                body_digest(body),
+                headers.get(HEADER_TIMESTAMP),
+                headers.get(HEADER_NONCE),
+                record.timestamp_deviation_ms,
+            )
+            logger.warning(f"请求体原文: \n{pretty_log(body)}")
+        raise
+
+    record.signature_result = SIGNATURE_PASSED
+    record.signature_digest = material.signature_digest
+    record.timestamp_deviation_ms = material.timestamp_deviation_ms
+    flush(trace)
+
+    register = nonce_store.register if check_nonce is None else check_nonce
+    try:
+        first_use = await register(
+            client_id=material.client_id,
+            nonce=material.nonce,
+            request_id=request_id,
+            current_ms=current,
+        )
+    except ContractApiError as exc:
+        record.failure_code = exc.code
+        flush(trace)
+        raise
+
+    if not first_use:
+        record.nonce_state = NONCE_REUSED
+        record.failure_code = UNAUTHORIZED
+        flush(trace)
+        raise ContractApiError(UNAUTHORIZED, "nonce 已使用（疑似重放请求），请重新生成。", request_id=request_id)
+
+    record.nonce_state = NONCE_FIRST_USE
+    flush(trace)
+    return VerifiedRequest(material=material, request_id=request_id, user_id=user_id)
 
 
 def verify_authorization(

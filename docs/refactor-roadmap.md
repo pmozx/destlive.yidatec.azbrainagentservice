@@ -32,6 +32,7 @@
 | FAQ | 大文档 FAQ 抽取：段级并发、预算归位到模型行、续跑按段号集合 | Strong | ✅ **已完成** | `.scratch/large-doc-faq-extraction/spec.md` |
 | C11 | 语音质检计分与报告装配：从 `runner.py` 提成纯计算 module `rule_scoring` | Strong | ✅ **已完成** | `backend/app/modules/voice/qc_job/rule_scoring.py` |
 | C12 | 一轮问答编排：`completion` 与 `completion_stream` 的骨架收进纯编排 module `turn` | Worth exploring | ✅ **已完成** | `backend/app/modules/kb/chat/turn.py` |
+| C13 | 契约守卫拆缝：验签流程与幂等生命周期各归 `signature.py` / `idempotency.py`，`deps.py` 只留 FastAPI 接线 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/base/signature.py` / `idempotency.py` |
 
 ---
 

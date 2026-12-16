@@ -1,10 +1,10 @@
-"""幂等依赖的业务存活校验（``deps._reserve_with_verify``）回归测试。
+"""幂等预约的业务存活校验（``idempotency.reserve_with_verify``）回归测试。
 
 背景：幂等台账保留 90 天，业务行却可能被清库/迁库带走。此前 #01 会一直回放首次 202，
 而 #02 永远 404；这里钉住「校验不通过就作废台账、按首次请求重新受理」。
 """
 
-from app.modules_api.base import deps
+from app.modules_api.base import deps, idempotency
 from app.modules_api.base.idempotency import Reservation
 
 _BIZ_ID = "parse-doc-100001"
@@ -37,8 +37,8 @@ def _patch(monkeypatch, reservations: list[Reservation]) -> list[str]:
     async def fake_release(**_kwargs: object) -> None:
         events.append("release")
 
-    monkeypatch.setattr(deps, "reserve", fake_reserve)
-    monkeypatch.setattr(deps, "release", fake_release)
+    monkeypatch.setattr(idempotency, "reserve", fake_reserve)
+    monkeypatch.setattr(idempotency, "release", fake_release)
     return events
 
 
@@ -49,7 +49,7 @@ async def test_replay_kept_when_business_row_alive(monkeypatch) -> None:
     async def alive(_biz_id: str) -> bool:
         return True
 
-    reservation = await deps._reserve_with_verify(
+    reservation = await idempotency.reserve_with_verify(
         scope="job", biz_id=_BIZ_ID, digest=_DIGEST, verify_existing=alive
     )
     assert reservation.is_replay
@@ -63,7 +63,7 @@ async def test_replay_dropped_when_business_row_missing(monkeypatch) -> None:
     async def missing(_biz_id: str) -> bool:
         return False
 
-    reservation = await deps._reserve_with_verify(
+    reservation = await idempotency.reserve_with_verify(
         scope="job", biz_id=_BIZ_ID, digest=_DIGEST, verify_existing=missing
     )
     assert not reservation.is_replay
@@ -74,7 +74,7 @@ async def test_replay_dropped_when_business_row_missing(monkeypatch) -> None:
 async def test_no_verify_keeps_legacy_behaviour(monkeypatch) -> None:
     """未传校验的业务域（request / event）保持原语义：直接回放。"""
     events = _patch(monkeypatch, [_replay()])
-    reservation = await deps._reserve_with_verify(
+    reservation = await idempotency.reserve_with_verify(
         scope="job", biz_id=_BIZ_ID, digest=_DIGEST, verify_existing=None
     )
     assert reservation.is_replay

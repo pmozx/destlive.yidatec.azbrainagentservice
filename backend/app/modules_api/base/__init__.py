@@ -5,11 +5,11 @@
 | 模块 | 职责 | 任务 |
 | --- | --- | --- |
 | `errors.py` | 契约错误码全量表 + 错误体路由类（继承审计路由类） | T1.2 |
-| `signature.py` | 验签口径翻译：算法在 `app/core/security_signature.py`，本模块只把失败翻成大写的契约码 | T1.1 |
+| `signature.py` | 验签口径翻译 + `verify_request`（五头验签 → nonce 登记 → 审计留痕逐步回填），算法在 `app/core/security_signature.py`，不依赖 FastAPI | T1.1 |
 | `nonce.py` | nonce 原子登记（`sbp_ai_system_nonce`，跨实例共享 + TTL） | T1.1 |
-| `idempotency.py` | 三类幂等台账（job / request / event）、异正文 409、墓碑 | T1.3 |
+| `idempotency.py` | 三类幂等台账（job / request / event）、异正文 409、墓碑，与写请求幂等生命周期 `IdempotencyGuard` | T1.3 |
 | `audit.py` | `security_check` JSONB 结构装载（签名只存摘要） | T1.4 |
-| `deps.py` | 验签依赖、授权时效、幂等预约依赖、启动自检 | T1.1 / T1.3 |
+| `deps.py` | FastAPI 接线：验签依赖、授权时效、幂等预约依赖、启动自检 | T1.1 / T1.3 |
 | `common.py` | 统一路由构造、错误响应声明 | T1.5 |
 | `schema.py` | 通用请求体（`request_id` / `tenant_id` / `user_id`） | T1.5 |
 | `test_utils/` | 签名头生成 / 知识整包摘要计算辅助路由（受 `CONTRACT_TEST_ENABLE` 控制） | — |
