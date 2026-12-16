@@ -21,7 +21,7 @@
 
 ## Consequences
 
-- **首次应用**：语音质检域（voice）按 v3 契约重建的 7 张表按本判据落位——`qc_job` / `qc_result` / `qc_report` / `finding` / `review` 是 5 层，`qc_step` / `qc_callback_ledger` 是 3 层；无 1 层（voice 无跨域只读需求）。详见 `00-document/11-服务大脑-语音质检相关资料/03-技术方案与实现设计/02-业务模块说明.md`。
+- **首次应用**：语音质检域（voice）按 v3 契约重建的 7 张表按本判据落位——`qc_job` / `qc_result` / `qc_report` / `finding` / `review` 是 5 层，`qc_step` / `qc_callback_ledger` 是 3 层；无 1 层（voice 无跨域只读需求）。详见 `00-document/11-服务大脑-语音质检相关资料/03-技术方案与实现设计/02-业务模块说明.md`。后续回调台账新增管理台只读接口，按下方「判据升级」将 `qc_callback_ledger` 就地升为 5 层，现为 6 张五层 + 1 张三层。
 - **不追溯**：本 ADR 不要求已经落地的 kb / system / gsi 域立刻重构。kb 域 `parse_step` 现况是 3 层（`model.py` + `schema.py` + `step.py`，controller 在 `parse_job` 里），符合本判据；system 域台账表（`sbp_ai_system_nonce` / `sbp_ai_system_idempotency` / `sbp_ai_system_request_log`）是内部支撑但当前落 `modules/system/` 的独立子目录，本 ADR 之后新表按判据落位、既有表保留。
 - **判据升级**：一个「内部支撑」表若后续新增对外接口（例如运维页要查 `qc_callback_ledger` 的重试历史），**就地升 5 层**，不需要新 ADR；反向降级同理（对外接口下线，controller/service 删除即可）。目录层数是**当下角色**的结果，不是一次定终身。
 - **与 ADR-0002 的关系**：ADR-0002 管 CRUD 基座（`ReadOnlyCRUD` / `CRUDBase` / `SbpReadCRUD`）的实现单点，本 ADR 管**资源顶层目录**该放几层文件。两者正交：本 ADR 决定「有没有 crud.py」，ADR-0002 决定「crud.py 继承哪个基座」。

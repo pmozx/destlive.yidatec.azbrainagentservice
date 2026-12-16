@@ -1,4 +1,4 @@
-"""`/v1/voice/qc` 契约接口的请求 / 响应 Schema（qc01 批量提交 + qc02 状态查询 + qc06 单规则试跑）。"""
+"""`/v1/qc` 契约接口的请求 / 响应 Schema（qc01 批量提交 + qc02 状态查询 + qc06 单规则试跑）。"""
 
 from typing import Any, Literal
 

@@ -28,7 +28,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         ChatRouter,
     ],
     "voice": [
-        # 语音质检域（/v1/voice）：qc01 批量提交 + qc02 状态查询；qc06 在后续票据接入
+        # 语音质检域（/v1/qc）：qc01 批量提交 + qc02 状态查询 + qc06 单规则试跑，路径严格对齐 v3 契约
         VoiceQcRouter,
     ],
 }

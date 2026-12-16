@@ -25,6 +25,7 @@ from app import create_app
 from app.core.database import async_session_factory
 from app.modules.voice.bootstrap import ensure_tables
 from app.modules.voice.finding.model import VoiceFindingModel
+from app.modules.voice.qc_callback_ledger.model import VoiceQcCallbackLedgerModel
 from app.modules.voice.qc_job.model import VoiceQcJobModel
 from app.modules.voice.qc_report.model import VoiceQcReportModel
 from app.modules.voice.qc_result.model import VoiceQcResultModel
@@ -35,6 +36,8 @@ from tests.support import call, requires_db
 VOICE_ADMIN_PATHS: dict[str, set[str]] = {
     "/api/v1/voice/qc-reports/list": {"get"},
     "/api/v1/voice/qc-reports/detail/{report_id}": {"get"},
+    "/api/v1/voice/callback-ledgers/list": {"get"},
+    "/api/v1/voice/callback-ledgers/detail/{ledger_id}": {"get"},
     "/api/v1/voice/findings/list": {"get"},
     "/api/v1/voice/findings/detail/{finding_id}": {"get"},
     "/api/v1/voice/findings/create": {"post"},
@@ -53,6 +56,17 @@ def test_admin_routes_are_registered() -> None:
         assert path in paths, f"缺少路由：{path}"
         assert methods <= set(paths[path]), f"{path} 的方法不全：{paths[path]}"
     assert all(path.startswith("/api/v1/voice/") for path in VOICE_ADMIN_PATHS)
+    # 回调台账只读：全部台账路由只有 GET，不新增写操作
+    callback_paths = {
+        path: methods
+        for path, methods in paths.items()
+        if path.startswith("/api/v1/voice/callback-ledgers")
+    }
+    assert set(callback_paths) == {
+        "/api/v1/voice/callback-ledgers/list",
+        "/api/v1/voice/callback-ledgers/detail/{ledger_id}",
+    }
+    assert all(set(methods) == {"get"} for methods in callback_paths.values())
 
 
 @requires_db
@@ -761,3 +775,176 @@ async def test_review_original_snapshot_and_separation_of_duties() -> None:
             )
             await session.execute(delete(VoiceQcResultModel).where(VoiceQcResultModel.result_id == result_id))
             await session.execute(delete(VoiceQcJobModel).where(VoiceQcJobModel.job_id == job_id))
+
+
+@requires_db
+async def test_callback_ledger_list_filters_detail_and_404() -> None:
+    """回调台账：筛选分页、详情含请求体/响应与同 job attempt 序列、不存在的行 404。"""
+    await ensure_tables()
+    tag = uuid.uuid4().hex[:10]
+    job_a = f"job-cb-a-{tag}"
+    job_b = f"job-cb-b-{tag}"
+    target_a = f"https://gsi.example.com/callback-{tag}/a"
+    target_b = f"https://other.example.com/cb-{tag}"
+    async with async_session_factory() as session, session.begin():
+        session.add_all(
+            [
+                VoiceQcCallbackLedgerModel(
+                    job_id=job_a,
+                    attempt=1,
+                    callback_kind="accepted",
+                    status="succeeded",
+                    target_url=target_a,
+                    request_payload={"code": 200, "data": {"accepted": 1}},
+                    response_code=200,
+                    response_body={"code": 200, "message": "success"},
+                    started_time=datetime(2026, 6, 1, 2, 0, tzinfo=UTC),  # 北京时间 2026-06-01 10:00
+                    finished_time=datetime(2026, 6, 1, 2, 0, 1, tzinfo=UTC),
+                ),
+                VoiceQcCallbackLedgerModel(
+                    job_id=job_a,
+                    attempt=2,
+                    callback_kind="succeeded",
+                    status="failed",
+                    target_url=target_a,
+                    request_payload={"code": 200, "data": {"accepted": 1, "rejected": []}},
+                    response_code=200,
+                    response_body={"code": 401, "message": "invalid signature"},
+                    error_message="业务码 401：invalid signature",
+                    started_time=datetime(2026, 6, 2, 2, 0, tzinfo=UTC),  # 北京时间 2026-06-02 10:00
+                    finished_time=datetime(2026, 6, 2, 2, 0, 2, tzinfo=UTC),
+                ),
+                VoiceQcCallbackLedgerModel(
+                    job_id=job_a,
+                    attempt=3,
+                    callback_kind="succeeded",
+                    status="succeeded",
+                    target_url=target_a,
+                    request_payload={"code": 200, "data": {"accepted": 1, "rejected": []}},
+                    response_code=200,
+                    response_body={"code": 200, "message": "success"},
+                    started_time=datetime(2026, 6, 2, 3, 0, tzinfo=UTC),  # 北京时间 2026-06-02 11:00
+                    finished_time=datetime(2026, 6, 2, 3, 0, 1, tzinfo=UTC),
+                ),
+                VoiceQcCallbackLedgerModel(
+                    job_id=job_b,
+                    attempt=1,
+                    callback_kind="accepted",
+                    status="exhausted",
+                    target_url=target_b,
+                    request_payload={"code": 200, "data": {"accepted": 1}},
+                    response_code=502,
+                    response_text="<html>Bad Gateway</html>",
+                    error_message="HTTP 502：Bad Gateway",
+                    started_time=datetime(2026, 6, 3, 2, 0, tzinfo=UTC),  # 北京时间 2026-06-03 10:00
+                    finished_time=datetime(2026, 6, 3, 2, 0, 3, tzinfo=UTC),
+                ),
+            ]
+        )
+
+    try:
+        async with async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(VoiceQcCallbackLedgerModel).where(
+                        VoiceQcCallbackLedgerModel.job_id.in_([job_a, job_b])
+                    )
+                )
+            ).scalars().all()
+        by_key = {(row.job_id, row.attempt): row.id for row in rows}
+        assert len(by_key) == 4
+
+        # ── 列表：job 筛选 + 按开始时间倒序 + 分页 ───────────────────────
+        page1 = await call("GET", f"/api/v1/voice/callback-ledgers/list?job_id={job_a}&page_size=2")
+        assert page1.status_code == 200, page1.text
+        page_data = page1.json()["data"]
+        assert page_data["total"] == 3
+        assert page_data["has_next"] is True
+        assert [item["attempt"] for item in page_data["items"]] == [3, 2]
+        assert "request_payload" not in page_data["items"][0]
+        assert "response_body" not in page_data["items"][0]
+        assert page_data["items"][0]["status"] == "succeeded"
+        assert page_data["items"][1]["error_message"] == "业务码 401：invalid signature"
+
+        page2 = await call(
+            "GET", f"/api/v1/voice/callback-ledgers/list?job_id={job_a}&page_no=2&page_size=2"
+        )
+        assert page2.status_code == 200
+        page2_data = page2.json()["data"]
+        assert page2_data["has_next"] is False
+        assert [item["attempt"] for item in page2_data["items"]] == [1]
+        assert page2_data["items"][0]["started_time"] == "2026-06-01 10:00:00"
+
+        # ── 筛选：回调类型 / 状态 / 目标 URL 模糊 / 开始时间范围 ─────────
+        by_kind = await call(
+            "GET",
+            f"/api/v1/voice/callback-ledgers/list?job_id={job_a}&callback_kind=accepted",
+        )
+        assert by_kind.status_code == 200
+        assert [item["attempt"] for item in by_kind.json()["data"]["items"]] == [1]
+
+        by_status = await call(
+            "GET", f"/api/v1/voice/callback-ledgers/list?job_id={job_a}&status=failed"
+        )
+        assert by_status.status_code == 200
+        assert [item["attempt"] for item in by_status.json()["data"]["items"]] == [2]
+
+        by_url = await call(
+            "GET", f"/api/v1/voice/callback-ledgers/list?target_url=cb-{tag}&page_size=50"
+        )
+        assert by_url.status_code == 200
+        assert [item["id"] for item in by_url.json()["data"]["items"]] == [by_key[(job_b, 1)]]
+
+        ranged = await call(
+            "GET",
+            f"/api/v1/voice/callback-ledgers/list?target_url=callback-{tag}"
+            "&started_time=2026-06-02%2000:00:00&started_time=2026-06-02%2023:59:59",
+        )
+        assert ranged.status_code == 200, ranged.text
+        assert [item["attempt"] for item in ranged.json()["data"]["items"]] == [3, 2]
+
+        # ── 详情：请求体 / 响应体 / 状态码 / 错误信息 + 同 job 全部 attempt ──
+        detail_a1 = await call("GET", f"/api/v1/voice/callback-ledgers/detail/{by_key[(job_a, 1)]}")
+        assert detail_a1.status_code == 200, detail_a1.text
+        data_a1 = detail_a1.json()["data"]
+        assert data_a1["job_id"] == job_a
+        assert data_a1["attempt"] == 1
+        assert data_a1["callback_kind"] == "accepted"
+        assert data_a1["status"] == "succeeded"
+        assert data_a1["target_url"] == target_a
+        assert data_a1["request_payload"] == {"code": 200, "data": {"accepted": 1}}
+        assert data_a1["response_code"] == 200
+        assert data_a1["response_body"] == {"code": 200, "message": "success"}
+        assert data_a1["response_text"] is None
+        assert data_a1["error_message"] is None
+        assert data_a1["started_time"] == "2026-06-01 10:00:00"
+        assert data_a1["finished_time"] == "2026-06-01 10:00:01"
+        assert [item["attempt"] for item in data_a1["attempts"]] == [1, 2, 3]
+        assert [item["status"] for item in data_a1["attempts"]] == [
+            "succeeded",
+            "failed",
+            "succeeded",
+        ]
+        assert data_a1["attempts"][1]["error_message"] == "业务码 401：invalid signature"
+        assert "request_payload" not in data_a1["attempts"][0]
+
+        detail_b1 = await call("GET", f"/api/v1/voice/callback-ledgers/detail/{by_key[(job_b, 1)]}")
+        assert detail_b1.status_code == 200, detail_b1.text
+        data_b1 = detail_b1.json()["data"]
+        assert data_b1["status"] == "exhausted"
+        assert data_b1["response_body"] is None
+        assert data_b1["response_text"] == "<html>Bad Gateway</html>"
+        assert data_b1["error_message"] == "HTTP 502：Bad Gateway"
+        assert [item["attempt"] for item in data_b1["attempts"]] == [1]
+
+        # ── 详情：不存在的行 404 ──────────────────────────────────────
+        missing = await call("GET", "/api/v1/voice/callback-ledgers/detail/2147483647")
+        assert missing.status_code == 404
+        assert "不存在" in missing.json()["msg"]
+    finally:
+        async with async_session_factory() as session, session.begin():
+            await session.execute(
+                delete(VoiceQcCallbackLedgerModel).where(
+                    VoiceQcCallbackLedgerModel.job_id.in_([job_a, job_b])
+                )
+            )

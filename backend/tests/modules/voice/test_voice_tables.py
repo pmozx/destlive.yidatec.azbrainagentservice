@@ -2,7 +2,7 @@
 
 只读 SQLAlchemy metadata 与 PostgreSQL 方言 DDL 编译，不连真实数据库：
 表名 / 前缀 / 依赖顺序、关键 UNIQUE / CHECK / 索引（含部分索引）、可空性、JSONB 列，
-以及 ADR-0012 的目录分层（5 张五层 + 2 张三层）。
+以及 ADR-0012 的目录分层（6 张五层 + 1 张三层）。
 """
 
 from pathlib import Path
@@ -18,10 +18,11 @@ import app.modules.voice.bootstrap as voice_bootstrap
 #: 语音质检域目录（用于目录分层断言）
 VOICE_DIR = Path(voice_bootstrap.__file__).resolve().parent
 
-#: ADR-0012：对外资源五层（controller / service / crud / schema / model）
-FIVE_LAYER_RESOURCES = ("qc_job", "qc_result", "qc_report", "finding", "review")
+#: ADR-0012：对外资源五层（controller / service / crud / schema / model）；
+#: qc_callback_ledger 因新增管理台只读接口按判据升级由三层升五层
+FIVE_LAYER_RESOURCES = ("qc_job", "qc_result", "qc_report", "qc_callback_ledger", "finding", "review")
 #: ADR-0012：内部支撑三层（crud / schema / model），不得建空壳 service / controller
-THREE_LAYER_RESOURCES = ("qc_step", "qc_callback_ledger")
+THREE_LAYER_RESOURCES = ("qc_step",)
 
 
 def _tables_by_name() -> dict[str, Table]:
@@ -332,7 +333,7 @@ def test_postgresql_ddl_compiles_for_all_tables_and_indexes() -> None:
 
 
 def test_resource_directories_follow_adr_0012_layering() -> None:
-    """5 张五层资源有 controller / service；2 张三层资源不得建空壳 service / controller。"""
+    """6 张五层资源有 controller / service；1 张三层资源不得建空壳 service / controller。"""
     for resource in FIVE_LAYER_RESOURCES:
         directory = VOICE_DIR / resource
         for filename in ("__init__.py", "model.py", "schema.py", "crud.py", "service.py", "controller.py"):

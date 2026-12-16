@@ -63,5 +63,18 @@
     "enabled": true,
     "is_default": false,
     "sort": 40
+  },
+  {
+    "agent_key": "qc-report-summary",
+    "agent_name": "报告摘要",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "qc_report_summary",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "语音质检报告摘要：骨架 qc_report_summary，一次结构化调用生成整单摘要、改进建议、逐单摘要、风险与工单范围一致性明细；模型或场景不可用时降级确定性模板；不装配成图，经 AgentRuntime.scene 取用。",
+    "enabled": true,
+    "is_default": false,
+    "sort": 50
   }
 ]

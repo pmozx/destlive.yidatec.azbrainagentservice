@@ -24,6 +24,7 @@ from app.core.agents import (
     SCENE_KB_ANSWER,
     SCENE_PARSE_FAQ,
     SCENE_PARSE_SUGGEST,
+    SCENE_QC_REPORT_SUMMARY,
     SCENE_QC_RULE_JUDGE,
     SCENES,
 )
@@ -35,7 +36,13 @@ PATCH_SQL = "patch_prompt_template_scenes.sql"
 
 #: 只有问答走图；其余场景不建图，也不占 checkpointer
 GRAPH_SCENES = {SCENE_KB_ANSWER}
-NON_GRAPH_SCENES = {SCENE_PARSE_FAQ, SCENE_PARSE_SUGGEST, SCENE_GRADE_JUDGE, SCENE_QC_RULE_JUDGE}
+NON_GRAPH_SCENES = {
+    SCENE_PARSE_FAQ,
+    SCENE_PARSE_SUGGEST,
+    SCENE_GRADE_JUDGE,
+    SCENE_QC_RULE_JUDGE,
+    SCENE_QC_REPORT_SUMMARY,
+}
 
 
 def _rows(file_name: str) -> list[dict[str, Any]]:
@@ -45,7 +52,14 @@ def _rows(file_name: str) -> list[dict[str, Any]]:
 
 def test_scene_table_covers_the_known_scenes() -> None:
     """登记表就这几个键，每个映射到一个已知用途，且只有问答装配成图。"""
-    assert set(SCENES) == {SCENE_KB_ANSWER, SCENE_PARSE_FAQ, SCENE_PARSE_SUGGEST, SCENE_GRADE_JUDGE, SCENE_QC_RULE_JUDGE}
+    assert set(SCENES) == {
+        SCENE_KB_ANSWER,
+        SCENE_PARSE_FAQ,
+        SCENE_PARSE_SUGGEST,
+        SCENE_GRADE_JUDGE,
+        SCENE_QC_RULE_JUDGE,
+        SCENE_QC_REPORT_SUMMARY,
+    }
     for key, spec in SCENES.items():
         assert spec.key == key
         assert spec.purpose in PURPOSES, f"{key} 的用途 {spec.purpose} 没有超时与槽位定义"

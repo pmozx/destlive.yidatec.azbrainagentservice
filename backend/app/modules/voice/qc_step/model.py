@@ -37,8 +37,10 @@ VOICE_QC_STEPS: tuple[str, ...] = (
     STEP_DISPATCH_CALLBACK,
 )
 
-#: 失败即中断任务的步骤；``fetch_recording`` / ``asr`` 缺录音可跳过，不中断
-FATAL_STEPS: frozenset[str] = frozenset({STEP_GET_RULE_CATALOG, STEP_SELECT_RELEASE, STEP_JUDGE_RULES})
+#: 失败即中断任务的步骤；``fetch_recording`` / ``asr`` 缺录音走 skip 不抛，不影响
+FATAL_STEPS: frozenset[str] = frozenset(
+    {STEP_FETCH_RECORDING, STEP_ASR, STEP_GET_RULE_CATALOG, STEP_SELECT_RELEASE, STEP_JUDGE_RULES}
+)
 
 
 class VoiceQcStepModel(ModelMixin):

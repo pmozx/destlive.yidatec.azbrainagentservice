@@ -36,6 +36,7 @@ from .profiles import (
     PURPOSE_KB_ANSWER,
     PURPOSE_PARSE_FAQ,
     PURPOSE_PARSE_SUGGESTED,
+    PURPOSE_QC_REPORT_SUMMARY,
     PURPOSE_QC_RULE_JUDGE,
 )
 
@@ -48,6 +49,7 @@ SCENE_PARSE_FAQ = "parse-faq"
 SCENE_PARSE_SUGGEST = "parse-suggest"
 SCENE_GRADE_JUDGE = "kb-grade-judge"
 SCENE_QC_RULE_JUDGE = "qc-rule-judge"
+SCENE_QC_REPORT_SUMMARY = "qc-report-summary"
 
 #: 契约 ``model_key`` 的「未指定」写法：该字段已废弃，只有这个取值不带任何语义
 DEFAULT_MODEL_KEY = "default"
@@ -76,6 +78,12 @@ SCENES: Mapping[str, SceneSpec] = MappingProxyType(
         ),
         SCENE_QC_RULE_JUDGE: SceneSpec(
             key=SCENE_QC_RULE_JUDGE, purpose=PURPOSE_QC_RULE_JUDGE, graph=False, label="规则判定"
+        ),
+        SCENE_QC_REPORT_SUMMARY: SceneSpec(
+            key=SCENE_QC_REPORT_SUMMARY,
+            purpose=PURPOSE_QC_REPORT_SUMMARY,
+            graph=False,
+            label="报告摘要",
         ),
     }
 )
@@ -171,6 +179,7 @@ __all__ = [
     "SCENE_KB_ANSWER",
     "SCENE_PARSE_FAQ",
     "SCENE_PARSE_SUGGEST",
+    "SCENE_QC_REPORT_SUMMARY",
     "SCENE_QC_RULE_JUDGE",
     "SceneAssets",
     "SceneSpec",

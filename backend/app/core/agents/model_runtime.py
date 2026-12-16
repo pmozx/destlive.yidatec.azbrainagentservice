@@ -4,8 +4,8 @@
 
 1. **装配快照**：把当前对话行的「可构造性」摊开——哪些模型可用、哪几行失败、默认是哪个。
    失败只跳过该行并记 error，同批其它行照常可用（配置表是运维手填的，一行写错不该让问答宕机）。
-   嵌入 / 重排序的默认行也进报告：只做静态体检（地址为空即不可构造），缺默认行的类型单独列出——
-   这两类没有 env 兜底，缺行或不可构造时客户端工厂直接 503（ADR-0009）。
+   嵌入 / 重排序 / 语音识别的默认行也进报告：只做静态体检（地址为空即不可构造），缺默认行的类型
+   单独列出——这几类没有 env 兜底，缺行或不可构造时客户端工厂直接 503（ADR-0009）。
 2. **取用**：业务按用途拿档案，本层按档案给实例；配置行已判死的那条直接给可读原因，
    不再重试一次再报一个「上游 502」。
 3. **关闭**：让构造层收掉所有 httpx 连接池。
@@ -33,17 +33,17 @@ from .registry import SERVICE_MODEL_TYPES, ModelConfigRow, get_model_config_regi
 
 #: 对话行的取数动作（测试注入替身用）：返回当前启用 + 排序后的对话行
 RowsProvider = Callable[[], Awaitable[Sequence[ModelConfigRow]]]
-#: 嵌入 / 重排序默认行的取数动作（测试注入替身用）：缺默认行的类型不出现在结果里
+#: 嵌入 / 重排序 / 语音识别默认行的取数动作（测试注入替身用）：缺默认行的类型不出现在结果里
 ServiceRowsProvider = Callable[[], Awaitable[Sequence[ModelConfigRow]]]
 
 #: 服务类型中文名：装配报告与客户端 503 文案共用
-SERVICE_TYPE_LABELS: dict[str, str] = {"embedding": "向量化", "rerank": "重排序"}
+SERVICE_TYPE_LABELS: dict[str, str] = {"embedding": "向量化", "rerank": "重排序", "asr": "语音识别"}
 
 
 def service_verdict(row: ModelConfigRow) -> str:
-    """嵌入 / 重排序默认行的静态体检：地址为空即不可构造。
+    """嵌入 / 重排序 / 语音识别默认行的静态体检：地址为空即不可构造。
 
-    这两类客户端没有「槽位当模型名」这条路，地址空就只能失败；放在装配期判死，调用方拿到的
+    这几类客户端没有「槽位当模型名」这条路，地址空就只能失败；放在装配期判死，调用方拿到的
     是一句指向配置行的原因，而不是一个连接阶段才爆出来的 ``httpx.InvalidURL``。
 
     Args:
@@ -65,7 +65,7 @@ class ModelAssemblyReport:
     model_keys: tuple[str, ...] = ()
     failures: dict[str, str] = field(default_factory=dict)
     default_key: str | None = None
-    #: 没有启用且 ``is_default`` 行的服务类型（embedding / rerank）：该类型调用直接 503
+    #: 没有启用且 ``is_default`` 行的服务类型（embedding / rerank / asr）：该类型调用直接 503
     missing_defaults: tuple[str, ...] = ()
     loaded_at: datetime | None = None
 
@@ -235,7 +235,7 @@ async def _load_chat_rows() -> Sequence[ModelConfigRow]:
 
 
 async def _load_service_rows() -> Sequence[ModelConfigRow]:
-    """默认服务取数：嵌入 / 重排序各自的默认行（与对话行读同一份快照）。"""
+    """默认服务取数：嵌入 / 重排序 / 语音识别各自的默认行（与对话行读同一份快照）。"""
     registry = get_model_config_registry()
     await registry.ensure_loaded()
     return registry.service_rows()

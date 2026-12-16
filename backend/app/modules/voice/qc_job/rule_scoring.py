@@ -6,7 +6,7 @@
 ``round_score`` / ``primary_ticket`` / ``is_not_scored`` 口径。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -46,6 +46,11 @@ CATEGORY_REASON_RULE_FAILED = "部分规则未通过"
 CATEGORY_REASON_ALL_MISSING = "本分类规则缺少必要业务依据"
 CATEGORY_REASON_ALL_NOT_APPLICABLE = "本分类所有规则不适用"
 
+#: 知识一致性固定口径：未接授权知识检索，恒为 insufficient，不产 knowledge 范围明细
+KNOWLEDGE_CONSISTENCY_SUMMARY = "未接入授权知识检索，无法核对知识一致性"
+#: 工单一致性在摘要生成前的占位口径（模型摘要填充后覆盖）
+TICKET_CONSISTENCY_PENDING_SUMMARY = "尚未生成工单一致性分析"
+
 
 @dataclass(frozen=True)
 class Assessment:
@@ -59,6 +64,18 @@ class Assessment:
     final_grade: str
     summary: dict[str, Any]
     report: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ReportSummaryContent:
+    """报告摘要内容：模型结构化结果或确定性降级产物，由 ``apply_report_summary`` 填进报告。"""
+
+    ai_summary: str
+    improvement_advice: str = ""
+    ticket_summaries: tuple[tuple[str, str], ...] = ()
+    risks: tuple[dict[str, Any], ...] = ()
+    ticket_consistency: dict[str, Any] = field(default_factory=dict)
+    consistency_checks: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -161,6 +178,66 @@ def assemble(
         summary=summary,
         report=report,
     )
+
+
+def apply_report_summary(assessment: Assessment, content: ReportSummaryContent) -> Assessment:
+    """把摘要内容填进评定产物的 summary 与 Report（纯计算，不修改原对象、不发起 IO）。
+
+    知识一致性固定 ``insufficient``，``consistency_checks`` 只保留 ticket 范围并强制
+    ``source=ai``，不产 knowledge 范围条目。
+
+    Args:
+        assessment: ``assemble`` 产出的评定（摘要相关字段为占位）。
+        content: 模型生成或确定性降级的摘要内容。
+
+    Returns:
+        Assessment: 填充了摘要、建议、逐单摘要、风险与一致性的新评定对象。
+    """
+    summary = dict(assessment.summary)
+    summary["ai_summary"] = content.ai_summary
+
+    report = dict(assessment.report)
+    report["summary"] = summary
+    report["improvement_advice"] = content.improvement_advice
+
+    ticket_summaries = {str(number): text for number, text in content.ticket_summaries}
+    related_tickets: list[dict[str, Any]] = []
+    for item in report.get("related_tickets") or []:
+        if not isinstance(item, dict):
+            continue
+        ticket_item = dict(item)
+        text = ticket_summaries.get(str(ticket_item.get("number") or ""))
+        if text:
+            ticket_item["ai_summary"] = text
+        related_tickets.append(ticket_item)
+    report["related_tickets"] = related_tickets
+
+    scoring = dict(report.get("scoring") or {})
+    scoring["knowledge_consistency"] = {
+        "status": "insufficient",
+        "summary": KNOWLEDGE_CONSISTENCY_SUMMARY,
+    }
+    ticket_consistency = content.ticket_consistency or {}
+    scoring["ticket_consistency"] = {
+        "status": str(ticket_consistency.get("status") or "insufficient"),
+        "summary": str(ticket_consistency.get("summary") or ""),
+    }
+    scoring["risks"] = [dict(item) for item in content.risks if isinstance(item, dict)]
+    report["scoring"] = scoring
+
+    consistency_checks: list[dict[str, Any]] = []
+    for item in content.consistency_checks:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("scope") or "ticket").strip().lower() != "ticket":
+            continue
+        check = dict(item)
+        check["scope"] = "ticket"
+        check["source"] = "ai"
+        consistency_checks.append(check)
+    report["consistency_checks"] = consistency_checks
+
+    return replace(assessment, summary=summary, report=report)
 
 
 def _exclude_not_applicable(job: VoiceQcJobSnapshot) -> bool:
@@ -517,11 +594,11 @@ def _build_report(
         "scoring": {
             "knowledge_consistency": {
                 "status": "insufficient",
-                "summary": "端到端穿线占位：未接入知识一致性检查",
+                "summary": KNOWLEDGE_CONSISTENCY_SUMMARY,
             },
             "ticket_consistency": {
-                "status": "consistent",
-                "summary": "端到端穿线占位：未接入工单一致性检查",
+                "status": "insufficient",
+                "summary": TICKET_CONSISTENCY_PENDING_SUMMARY,
             },
             "risks": [],
             "total_score": total_score,

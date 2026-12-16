@@ -29,18 +29,26 @@ from app.core.security_signature import build_signed_headers
 QC_RULES_PATH = "/internal/ai/qc-rules"
 QC_CALLBACK_PATH = "/internal/ai/qc-callback"
 
+#: 出站成功业务码：HTTP 2xx 且 JSON 对象外层 code 命中其一才算成功
+BUSINESS_SUCCESS_CODES: tuple[int, ...] = (200, 0)
+
 
 @dataclass(frozen=True, slots=True)
 class GsiContractResponse:
-    """一次出站调用的结果投影：状态码、解析后的 JSON 对象（非对象或非 JSON 为 ``None``）与原文。"""
+    """一次出站调用的结果投影：状态码、解析后的 JSON 对象与业务码。"""
 
     status_code: int
     body: dict[str, Any] | None
     text: str
+    business_code: int | None = None
 
 
 class GsiContractError(Exception):
-    """出站契约调用失败：``code`` 是稳定分类，``retryable`` 供调用方决定是否补偿。"""
+    """出站契约调用失败：``code`` 是稳定分类，``retryable`` 供调用方决定是否补偿。
+
+    ``business_code`` 是 JSON 外层业务码（非 JSON 或缺失时为 ``None``），``summary`` 是
+    从 JSON 的 message/msg 或响应原文截出的文案摘要（台账 ``error_message`` 取用前脱敏）。
+    """
 
     def __init__(
         self,
@@ -50,6 +58,9 @@ class GsiContractError(Exception):
         retryable: bool = False,
         status_code: int | None = None,
         response_text: str = "",
+        business_code: int | None = None,
+        summary: str = "",
+        response_body: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -57,6 +68,9 @@ class GsiContractError(Exception):
         self.retryable = retryable
         self.status_code = status_code
         self.response_text = response_text
+        self.business_code = business_code
+        self.summary = summary
+        self.response_body = response_body
 
 
 def build_http_client(url: str) -> httpx.AsyncClient:
@@ -93,6 +107,47 @@ def _base_url() -> str:
     return base_url
 
 
+def _business_code_of(body: dict[str, Any] | None) -> int | None:
+    """取 JSON 对象外层的整型业务码；缺失或类型不对返回 None。"""
+    if not isinstance(body, dict):
+        return None
+    code = body.get("code")
+    if isinstance(code, bool) or not isinstance(code, int):
+        return None
+    return code
+
+
+def _text_summary(body: dict[str, Any] | None, text: str, limit: int = 200) -> str:
+    """失败文案摘要：优先 JSON 的 message/msg，否则截断响应原文。
+
+    Args:
+        body: 已解析的 JSON 对象；非对象时为 None。
+        text: 响应原文。
+        limit: 摘要最大字符数。
+
+    Returns:
+        str: 单行文案摘要。
+    """
+    if isinstance(body, dict):
+        for key in ("message", "msg"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:limit]
+    return (text or "").strip()[:limit]
+
+
+def _retryable_business_code(code: int | None) -> bool:
+    """业务码可重试口径：429 或 5xx。
+
+    Args:
+        code: JSON 外层业务码；None 表示缺失。
+
+    Returns:
+        bool: 是否可重试。
+    """
+    return code is not None and (code == 429 or code >= 500)
+
+
 async def _send(
     method: str,
     url: str,
@@ -100,7 +155,23 @@ async def _send(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> GsiContractResponse:
-    """签名并发送一次出站请求；失败统一翻译成 :class:`GsiContractError`，不重试。"""
+    """签名并发送一次出站请求；失败统一翻译成 :class:`GsiContractError`，不重试。
+
+    成功判定为 HTTP 2xx + JSON 对象 + 外层 ``code ∈ {200, 0}``；业务码 429/5xx 或 HTTP
+    429/5xx 可重试，非 JSON 的 2xx 按可重试失败，其余业务码不可重试。
+
+    Args:
+        method: HTTP 方法（GET / POST）。
+        url: 目标地址。
+        body: 已序列化的请求正文字节。
+        client: 可注入的异步客户端；为空时按地址临时建一个并在返回前关闭。
+
+    Returns:
+        GsiContractResponse: 成功响应投影（含业务码）。
+
+    Raises:
+        GsiContractError: HTTP 非 2xx、非 JSON、业务码非成功或网络/超时失败。
+    """
     secret = _require_secret()
     parts = urlsplit(url)
     headers = build_signed_headers(
@@ -143,15 +214,56 @@ async def _send(
         if isinstance(raw, dict):
             parsed = raw
 
+    business_code = _business_code_of(parsed)
+    summary = _text_summary(parsed, text)
     if response.status_code < 200 or response.status_code >= 300:
+        retryable = (
+            response.status_code >= 500
+            or response.status_code == 429
+            or _retryable_business_code(business_code)
+        )
+        detail = f"业务码 {business_code}：{summary}" if business_code is not None else summary
         raise GsiContractError(
             f"GSI_HTTP_{response.status_code}",
-            f"GSI 契约调用失败：HTTP {response.status_code}（{url}）：{text[:200]}",
-            retryable=response.status_code >= 500 or response.status_code == 429,
+            f"GSI 契约调用失败：HTTP {response.status_code}（{url}）：{detail}",
+            retryable=retryable,
             status_code=response.status_code,
             response_text=text,
+            business_code=business_code,
+            summary=summary,
+            response_body=parsed,
         )
-    return GsiContractResponse(status_code=response.status_code, body=parsed, text=text)
+    if parsed is None:
+        raise GsiContractError(
+            "GSI_RESPONSE_INVALID",
+            f"GSI 契约响应不是 JSON 对象：HTTP {response.status_code}（{url}）：{text[:200]}",
+            retryable=True,
+            status_code=response.status_code,
+            response_text=text,
+            summary=summary,
+        )
+    if business_code not in BUSINESS_SUCCESS_CODES:
+        error_code = (
+            f"GSI_BUSINESS_{business_code}"
+            if business_code is not None
+            else "GSI_BUSINESS_CODE_INVALID"
+        )
+        raise GsiContractError(
+            error_code,
+            f"GSI 契约返回业务失败：HTTP {response.status_code} code={business_code}（{url}）：{summary}",
+            retryable=_retryable_business_code(business_code),
+            status_code=response.status_code,
+            response_text=text,
+            business_code=business_code,
+            summary=summary,
+            response_body=parsed,
+        )
+    return GsiContractResponse(
+        status_code=response.status_code,
+        body=parsed,
+        text=text,
+        business_code=business_code,
+    )
 
 
 async def get_qc_rules(*, client: httpx.AsyncClient | None = None) -> GsiContractResponse:
@@ -189,6 +301,7 @@ async def post_qc_callback(
 
 
 __all__ = [
+    "BUSINESS_SUCCESS_CODES",
     "QC_CALLBACK_PATH",
     "QC_RULES_PATH",
     "GsiContractError",

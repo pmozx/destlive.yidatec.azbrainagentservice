@@ -30,6 +30,7 @@ PURPOSE_GRADE_JUDGE = "kb_grade_judge"
 PURPOSE_PARSE_FAQ = "parse_faq"
 PURPOSE_PARSE_SUGGESTED = "parse_suggested"
 PURPOSE_QC_RULE_JUDGE = "qc_rule_judge"
+PURPOSE_QC_REPORT_SUMMARY = "qc_report_summary"
 
 #: 全部用途（错误提示与配置自检共用，避免两处清单不一致）
 PURPOSES = (
@@ -38,6 +39,7 @@ PURPOSES = (
     PURPOSE_PARSE_FAQ,
     PURPOSE_PARSE_SUGGESTED,
     PURPOSE_QC_RULE_JUDGE,
+    PURPOSE_QC_REPORT_SUMMARY,
 )
 
 #: ``default_config_json`` 允许出现的键：``init_chat_model`` 透传给 ``ChatOpenAI`` 的
@@ -124,6 +126,8 @@ def purpose_timeout(purpose: str) -> float | None:
         return settings.PARSE_SUGGEST_TIMEOUT
     if purpose == PURPOSE_QC_RULE_JUDGE:
         return settings.QC_RULE_JUDGE_TIMEOUT
+    if purpose == PURPOSE_QC_REPORT_SUMMARY:
+        return settings.QC_REPORT_SUMMARY_TIMEOUT
     raise ValueError(f"未知的模型用途：{purpose}（可选：{', '.join(PURPOSES)}）")
 
 
@@ -251,6 +255,7 @@ __all__ = [
     "PURPOSE_KB_ANSWER",
     "PURPOSE_PARSE_FAQ",
     "PURPOSE_PARSE_SUGGESTED",
+    "PURPOSE_QC_REPORT_SUMMARY",
     "PURPOSE_QC_RULE_JUDGE",
     "ModelProfile",
     "build_profile",

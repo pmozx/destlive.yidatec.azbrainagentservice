@@ -1,4 +1,4 @@
-"""出站客户端集合：聊天模型 / 向量化 / 重排序 / 文件下载 / 对象存储。
+"""出站客户端集合：聊天模型 / 向量化 / 重排序 / 语音识别 / 文件下载 / 对象存储。
 
 放在 core 层是因为知识库（向量化）与 AI 问答（检索生成）两个业务域都要用，
 放任一业务域内都会迫使其反向依赖，违反「业务域之间不互相 import」的约定。
@@ -13,8 +13,8 @@ HTTP 类客户端统一的超时/重试/错误归一链见 ``base.BaseHttpClient
 ``S3Client`` 是 boto3 的同步封装，单例在 ``s3.py`` 内维护（无需连接池，也不参与关停）；
 调用方用 ``asyncio.to_thread`` 包住上传/下载这类会走网络的调用。
 
-嵌入 / 重排序客户端的连接方式只来自配置表的默认行（ADR-0009）：没有默认行、或该行不可构造时
-工厂直接 503，不回落 env；对话客户端无状态，连接参数每次由档案带进来。
+嵌入 / 重排序 / 语音识别客户端的连接方式只来自配置表的默认行（ADR-0009）：没有默认行、
+或该行不可构造时工厂直接 503，不回落 env；对话客户端无状态，连接参数每次由档案带进来。
 """
 
 from collections.abc import Callable
@@ -25,6 +25,7 @@ from fastapi import status
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 
+from .asr import AsrClient, AsrError, AsrResult, create_asr_client
 from .base import BaseHttpClient
 from .embedding import EmbeddingClient, embedding_provider
 from .llm import LlmClient
@@ -36,6 +37,9 @@ if TYPE_CHECKING:  # 仅作类型：运行时导入会把 registry 的包级环�
     from app.core.agents.registry import ModelConfigRow
 
 __all__ = [
+    "AsrClient",
+    "AsrError",
+    "AsrResult",
     "BaseHttpClient",
     "EmbeddingClient",
     "LlmClient",
@@ -47,6 +51,8 @@ __all__ = [
     "S3Client",
     "S3ClientError",
     "close_clients",
+    "create_asr_client",
+    "get_asr_client",
     "get_embedding_client",
     "get_llm_client",
     "get_rerank_client",
@@ -76,7 +82,7 @@ def _model_config_row(model_type: str, label: str) -> "ModelConfigRow":
     「core.clients → core.agents.registry → modules → core」串成包级环。
 
     Args:
-        model_type: 模型类型（embedding / rerank）。
+        model_type: 模型类型（embedding / rerank / asr）。
         label: 服务中文名，进 503 文案。
 
     Returns:
@@ -155,6 +161,22 @@ def _create_rerank_client() -> RerankClient:
     )
 
 
+def _create_asr_client() -> AsrClient:
+    """语音识别客户端：按配置表默认 asr 行构造；缺行、行不可构造或 provider 无适配时抛 503。"""
+    from app.modules.system.model_config.model import MODEL_TYPE_ASR
+
+    row = _model_config_row(MODEL_TYPE_ASR, "语音识别")
+    logger.info("语音识别客户端使用配置表默认行：key={} model={} base_url={}", row.key, row.model_name or row.key, row.base_url)
+    return create_asr_client(
+        base_url=row.base_url,
+        provider=row.provider,
+        api_key=row.api_key,
+        model=row.model_name or row.key,
+        timeout=_float_or_none(row.defaults.get("timeout")),
+        max_retries=_positive_int(row.defaults.get("max_retries")),
+    )
+
+
 def get_embedding_client() -> EmbeddingClient:
     """进程级向量化客户端（复用 httpx 连接池；配置表变更后由写路径重置单例）。
 
@@ -162,6 +184,15 @@ def get_embedding_client() -> EmbeddingClient:
         CustomException: 没有默认嵌入行或该行不可构造（503）。
     """
     return _get_or_create("embedding", _create_embedding_client)
+
+
+def get_asr_client() -> AsrClient:
+    """进程级语音识别客户端（复用 httpx 连接池；配置表变更后由写路径重置单例）。
+
+    Raises:
+        CustomException: 没有默认 asr 行、该行不可构造或 provider 暂无适配（503）。
+    """
+    return _get_or_create("asr", _create_asr_client)
 
 
 def get_llm_client() -> LlmClient:
@@ -179,12 +210,12 @@ def get_rerank_client() -> RerankClient:
 
 
 async def reset_model_clients() -> None:
-    """写配置后重建嵌入 / 重排序单例（连接方式存在实例上，不重建等于改了地址没生效）。
+    """写配置后重建嵌入 / 重排序 / 语音识别单例（连接方式存在实例上，不重建等于改了地址没生效）。
 
     对话客户端不在重置范围：``LlmClient`` 无状态，连接参数每次由 ``profile`` 带进来，
     配置快照过期后下一个请求自然用到新配置。
     """
-    for name in ("embedding", "rerank"):
+    for name in ("embedding", "rerank", "asr"):
         client = _registry.pop(name, None)
         if client is None:
             continue

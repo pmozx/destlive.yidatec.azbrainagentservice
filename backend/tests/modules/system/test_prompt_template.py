@@ -185,6 +185,7 @@ def test_seed_templates_are_renderable_and_registered() -> None:
         "parse_suggested_meta",
         "kb_grade_judge",
         "qc_rule_judge",
+        "qc_report_summary",
     }
 
     rendered: dict[str, str] = {}
@@ -214,4 +215,10 @@ def test_seed_templates_are_renderable_and_registered() -> None:
     assert "注明缺失字段" in qc_rule_judge, "无证据口径默认值要写进发布版"
     assert "不得猜测补全" in qc_rule_judge
     assert "中文" in qc_rule_judge
+    qc_report_summary = rendered["qc_report_summary"]
+    assert "ai_summary" in qc_report_summary and "ticket_consistency" in qc_report_summary
+    assert "improvement_advice" in qc_report_summary and "consistency_checks" in qc_report_summary
+    assert "不要输出 knowledge 范围条目" in qc_report_summary
+    assert "不得检索或臆造授权知识库" in qc_report_summary
+    assert "中文" in qc_report_summary
     assert SystemPromptTemplateModel in InitializeData.prepare_init_models

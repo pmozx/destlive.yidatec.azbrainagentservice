@@ -27,6 +27,7 @@ from app.modules.system.model_config.controller import SystemModelConfigRouter
 from app.modules.system.prompt_template.controller import SystemPromptTemplateRouter
 from app.modules.system.storage.controller import StorageRouter
 from app.modules.voice.finding.controller import VoiceFindingRouter
+from app.modules.voice.qc_callback_ledger.controller import VoiceQcCallbackLedgerRouter
 from app.modules.voice.qc_report.controller import VoiceQcReportRouter
 from app.modules.voice.review.controller import VoiceReviewRouter
 from app.modules_gsi.faq.faq_publication.controller import SbpFaqPublicationRouter
@@ -63,6 +64,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
     ],
     "/voice": [
         VoiceQcReportRouter,
+        VoiceQcCallbackLedgerRouter,
         VoiceFindingRouter,
         VoiceReviewRouter,
     ],

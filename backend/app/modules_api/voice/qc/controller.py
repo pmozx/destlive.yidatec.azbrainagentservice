@@ -39,7 +39,7 @@ from .service import (
 )
 
 VoiceQcRouter = make_contract_router(
-    prefix="/voice", tags=["契约 /v1 语音质检（qc01 / qc02 / qc06）"]
+    prefix="/qc", tags=["契约 /v1 语音质检（qc01 / qc02 / qc06）"]
 )
 
 #: qc02 未知任务的固定业务响应体（HTTP 仍为 200，走契约业务码而非错误体）
@@ -88,7 +88,7 @@ qc_rule_test_idempotent = idempotent_guard(
 
 
 @VoiceQcRouter.post(
-    "/qc/jobs:batch",
+    "/jobs/batch",
     status_code=status.HTTP_200_OK,
     summary="qc01 批量提交语音质检任务",
     response_model=QcBatchReceipt,
@@ -111,7 +111,7 @@ async def submit_qc_batch(
 
 
 @VoiceQcRouter.post(
-    "/qc/rules:test",
+    "/rules/test",
     status_code=status.HTTP_200_OK,
     summary="qc06 单规则同步试跑",
     response_model=QcRuleTestResponse,
@@ -137,7 +137,7 @@ async def test_qc_rule_endpoint(
 
 
 @VoiceQcRouter.get(
-    "/qc/jobs/{job_id}",
+    "/jobs/{job_id}",
     summary="qc02 查询语音质检任务状态",
     response_model=QcJobStatusResponse,
     response_model_exclude_none=True,

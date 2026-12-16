@@ -1,5 +1,6 @@
 """qc01 批量受理、qc02 状态查询与 qc06 单规则试跑编排：试跑复用同一判定实现但不落 voice 表。"""
 
+from dataclasses import replace
 from typing import Any
 
 from pydantic import JsonValue
@@ -13,6 +14,11 @@ from app.modules.voice.qc_job.model import (
     VOICE_QC_JOB_FAILED,
     VOICE_QC_JOB_QUEUED,
     VOICE_QC_JOB_SUCCEEDED,
+)
+from app.modules.voice.qc_job.recording import (
+    AUDIO_DOWNLOAD_FAILED,
+    RecordingError,
+    download_and_transcribe,
 )
 from app.modules.voice.qc_job.rule_judge import (
     RULE_JUDGE_FAILED_MESSAGE,
@@ -51,6 +57,9 @@ KNOWN_MATCHED_BY = frozenset({"assigned_id_to_username", "interaction_close_time
 _QC_VOLATILE_RECORDING_FIELDS = ("url", "oss_url")
 
 JOB_SERVICE = VoiceQcJobService()
+
+#: 06 试跑里唯一视为可读的录音态；其余状态沿用既有口径，不下载、不转写
+_RULE_TEST_READY_RECORDING_STATUS = "ready"
 
 
 def qc_idempotency_payload(payload: JsonValue) -> JsonValue:
@@ -288,7 +297,7 @@ async def query_qc_job_status(job_id: str) -> QcJobStatusData | None:
 
 
 def _build_rule_test_snapshot(payload: QcRuleTestRequest) -> VoiceQcJobSnapshot:
-    """把试跑请求投影成与正式链路同形状的内存快照（不落库、无转写）。"""
+    """把试跑请求投影成与正式链路同形状的内存快照（不落库，转写由试跑编排按需补齐）。"""
     test_input = payload.input
     interaction = test_input.interaction.model_dump(mode="json")
     tickets = [ticket.model_dump(mode="json") for ticket in test_input.tickets]
@@ -363,16 +372,72 @@ def _project_rule_test_result(result: dict[str, Any]) -> QcRuleTestResult:
     )
 
 
+def _needs_rule_test_transcription(job: VoiceQcJobSnapshot) -> bool:
+    """判断 06 试跑是否需要先同步下载录音并转写。
+
+    仅当请求带录音、录音态为 ``ready`` 且快照尚无转写文本时执行；无录音或
+    pending/downloading/failed/no_recording 等空录音态沿用既有口径跳过下载与转写。
+
+    Args:
+        job: 由试跑请求投影出的内存任务快照。
+
+    Returns:
+        bool: 是否走与正式链路相同的下载 → ASR 路径。
+    """
+    recording = job.recording
+    if not recording or (job.transcript or "").strip():
+        return False
+    status = str(recording.get("status") or "").strip().lower()
+    return status == _RULE_TEST_READY_RECORDING_STATUS
+
+
+def _rule_test_recording_failure(code: str) -> QcRuleTestResult:
+    """把录音/转写错误码投影成 06 四态 ``failed``，reason 固定为「码值：文案」。"""
+    return QcRuleTestResult(status="failed", reason=RecordingError(code).formatted, evidence=[])
+
+
+async def _fill_rule_test_transcript(
+    job: VoiceQcJobSnapshot,
+) -> tuple[VoiceQcJobSnapshot, QcRuleTestResult | None]:
+    """按需同步下载录音并转写：成功把转写补进快照，失败投影为四态 ``failed``。
+
+    临时文件由 ``download_and_transcribe`` 在结束（含失败）时清理；意外异常同样
+    投影为录音下载失败，避免同步试跑把接口拖垮。
+
+    Args:
+        job: 试跑内存快照（recording 为请求录音引用字典）。
+
+    Returns:
+        tuple[VoiceQcJobSnapshot, QcRuleTestResult | None]:
+            转写补齐后的快照（跳过时原样返回）+ 失败投影（成功或跳过时为 None）。
+    """
+    if not _needs_rule_test_transcription(job):
+        return job, None
+    try:
+        transcript = await download_and_transcribe(job.recording or {})
+    except RecordingError as exc:
+        logger.info("qc06 试跑录音下载或转写失败：job_id={} error={}", job.job_id, exc.code)
+        return job, _rule_test_recording_failure(exc.code)
+    except Exception as exc:  # noqa: BLE001 同步试跑任何意外失败都只投影 failed，不拖垮接口
+        logger.warning("qc06 试跑录音处理异常：job_id={} error={}", job.job_id, exc)
+        return job, _rule_test_recording_failure(AUDIO_DOWNLOAD_FAILED)
+    return replace(job, transcript=transcript), None
+
+
 async def test_qc_rule(payload: QcRuleTestRequest) -> QcRuleTestResult:
-    """qc06 单规则同步试跑：复用 qc-rule-judge 场景与 rule_judge 判定，不落任何 voice 表。
+    """qc06 单规则同步试跑：带可读录音时先同步转写，再复用 qc-rule-judge 判定，不落任何 voice 表。
 
     Args:
         payload: 已通过契约校验的试跑请求（单条规则配置 + 单通样本）。
 
     Returns:
-        QcRuleTestResult: 四态结果；模型调用技术失败投影为 failed，场景不可用沿用 503 上抛。
+        QcRuleTestResult: 四态结果；录音下载/转写失败与模型调用技术失败都投影为 failed，
+            场景不可用沿用 503 上抛。
     """
     job = _build_rule_test_snapshot(payload)
+    job, recording_failure = await _fill_rule_test_transcript(job)
+    if recording_failure is not None:
+        return recording_failure
     rule = _build_rule_test_rule(payload)
     assets = await get_agent_runtime().scene(SCENE_QC_RULE_JUDGE)
     language = str((job.options or {}).get("language") or "zh-CN")

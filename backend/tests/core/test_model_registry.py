@@ -257,11 +257,17 @@ async def test_unavailable_table_raises_without_retry_storm(monkeypatch: pytest.
 
 def test_chat_type_constant_matches_model() -> None:
     """registry 在 core 层不能反向 import modules，只能靠这条测试钉住两边常量一致。"""
-    from app.modules.system.model_config.model import MODEL_TYPE_CHAT, MODEL_TYPE_EMBEDDING, MODEL_TYPE_RERANK
+    from app.modules.system.model_config.model import (
+        MODEL_TYPE_ASR,
+        MODEL_TYPE_CHAT,
+        MODEL_TYPE_EMBEDDING,
+        MODEL_TYPE_RERANK,
+    )
 
     assert registry_module.CHAT_MODEL_TYPE == MODEL_TYPE_CHAT
     assert registry_module.EMBEDDING_MODEL_TYPE == MODEL_TYPE_EMBEDDING
     assert registry_module.RERANK_MODEL_TYPE == MODEL_TYPE_RERANK
+    assert registry_module.ASR_MODEL_TYPE == MODEL_TYPE_ASR
 
 
 async def test_default_row_is_scoped_by_type(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,6 +287,7 @@ async def test_default_row_is_scoped_by_type(monkeypatch: pytest.MonkeyPatch) ->
     assert registry.default_row("chat").key == "chat-default"
     assert registry.default_row("embedding").key == "embed-default"
     assert registry.default_row("rerank") is None
+    assert registry.default_row("asr") is None
     assert [row.key for row in registry.service_rows()] == ["embed-default"], "缺默认行的类型不进 service_rows"
 
 

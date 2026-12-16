@@ -165,6 +165,12 @@ export const constantRoutes = [
         component: () => import('@/views/module_voice/review/index.vue'),
         meta: { title: '复核申诉', icon: 'Stamp' },
       },
+      {
+        path: 'callback-ledger',
+        name: 'VoiceCallbackLedger',
+        component: () => import('@/views/module_voice/callbackLedger/index.vue'),
+        meta: { title: '回调台账', icon: 'Tickets' },
+      },
     ],
   },
   {

@@ -44,6 +44,7 @@ class VoiceQcJobSnapshot:
     rule_release_id: str | None
     rule_set_snapshot: dict[str, Any] | None
     scoring_policy: str | None
+    created_time: datetime | None = None
 
 
 #: 看门狗判超时后的任务级失败码与固定对外文案（v3 码表）
@@ -322,4 +323,5 @@ class VoiceQcJobService:
             rule_release_id=row.rule_release_id,
             rule_set_snapshot=dict(row.rule_set_snapshot) if row.rule_set_snapshot is not None else None,
             scoring_policy=row.scoring_policy,
+            created_time=row.created_time,
         )

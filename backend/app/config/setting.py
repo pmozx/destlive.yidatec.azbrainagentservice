@@ -277,6 +277,28 @@ class Settings(BaseSettings):
         default=30.0,
         description="拉取 file_url 的读超时（秒）：大文件走慢链路时调大，超时按地址不可读回 400",
     )
+    VOICE_QC_MAX_RECORDING_BYTES: int = Field(
+        default=200 * 1024 * 1024,
+        description=(
+            "语音质检录音体积上限（字节，默认 200MB）：声明大小与实拉字节任一超限都按 "
+            "AUDIO_TOO_LARGE 失败，不把超大录音落盘或送 ASR"
+        ),
+    )
+    VOICE_QC_MAX_RECORDING_SECONDS: int = Field(
+        default=7200,
+        description=(
+            "语音质检录音时长上限（秒，默认 2 小时）：任务录音 duration_sec 超过该值时"
+            "在下载前直接按 AUDIO_TOO_LARGE 失败"
+        ),
+    )
+    QC_ASR_CONCURRENCY: int = Field(
+        default=2,
+        ge=1,
+        description=(
+            "语音质检录音处理进程内并发闸门（默认 2）：下载与语音转写共用，控制同时在途的"
+            "录音拉取与 ASR 调用数量"
+        ),
+    )
 
     # ---- 解析页图预览（#02 result.pages，T2.4）----
     # 仅 PDF 能被本地光栅化；Office/图片等仍返回 []，不伪造图像 URL。
@@ -509,6 +531,9 @@ class Settings(BaseSettings):
         default=5.0, description="qc04 规则目录进程内共享快照有效期（秒）；<=0 表示每次拉取"
     )
     QC_RULE_JUDGE_TIMEOUT: float = Field(default=60.0, description="语音质检规则判定场景的整体预算（秒）")
+    QC_REPORT_SUMMARY_TIMEOUT: float = Field(
+        default=60.0, description="语音质检报告摘要场景的整体预算（秒）"
+    )
 
     @model_validator(mode="after")
     def _require_database_password(self) -> "Settings":

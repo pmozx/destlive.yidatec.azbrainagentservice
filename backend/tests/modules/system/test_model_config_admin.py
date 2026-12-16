@@ -20,6 +20,7 @@ from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
 from app import create_app
+from app.core.clients.asr import AsrResult
 from app.core.exceptions import CustomException
 from app.core.query import Query
 from app.modules.system.model_config import service as service_module
@@ -180,6 +181,27 @@ class _FakeRerankClient:
         self.query = query
         self.documents = list(documents)
         return [SimpleNamespace(score=0.875)]
+
+
+class _FakeAsrClient:
+    """替身语音识别客户端：记录构造参数与转写入参，返回固定文本。"""
+
+    last: Any = None
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+        _FakeAsrClient.last = self
+
+    async def transcribe(
+        self, audio: Any, *, filename: str | None = None, content_type: str | None = None
+    ) -> AsrResult:
+        self.calls.append({"audio": audio, "filename": filename, "content_type": content_type})
+        return AsrResult(text=" 你好世界 ")
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 @pytest.fixture
@@ -604,7 +626,7 @@ async def test_asr_row_rejects_chat_only_keys() -> None:
 async def test_asr_probe_reports_transcript_length(
     fake_crud: _FakeCRUD, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """语音识别测试：发一次转写请求，成功时回报返回字数，并把模型名与超时传下去。"""
+    """语音识别测试：复用统一 ASR 客户端发一次探测，成功时回报返回字数，并传模型名与超时。"""
     fake_crud.rows[1] = _model(
         model_type="asr",
         model_config_name="语音识别模型",
@@ -615,21 +637,21 @@ async def test_asr_probe_reports_transcript_length(
         api_key="sk-abcdefghijkl",
         default_config_json={"timeout": 120, "max_retries": 2},
     )
-    calls: list[tuple[Any, str, float]] = []
-
-    async def fake_transcribe(row: Any, model_name: str, timeout: float) -> dict[str, Any]:
-        calls.append((row, model_name, timeout))
-        return {"text": " 你好世界 "}
-
-    monkeypatch.setattr(service_module, "_request_asr_transcription", fake_transcribe)
+    monkeypatch.setattr(service_module, "create_asr_client", _FakeAsrClient)
 
     result = await SystemModelConfigService(db=object()).test_connection(id=1)
 
+    client = _FakeAsrClient.last
     assert result.ok is True
     assert result.model == "XingChenAGI/XingChenASR-V3.2-Ultra"
     assert "4 字" in result.reply
-    assert calls[0][1] == "XingChenAGI/XingChenASR-V3.2-Ultra"
-    assert calls[0][2] == 120.0
+    assert client.kwargs["model"] == "XingChenAGI/XingChenASR-V3.2-Ultra"
+    assert client.kwargs["base_url"] == "https://api.siliconflow.cn/v1"
+    assert client.kwargs["timeout"] == 120.0
+    assert client.kwargs["max_retries"] == 0, "连通性测试只发一次，不重试"
+    assert client.calls[0]["filename"] == "probe.wav"
+    assert client.calls[0]["content_type"] == "audio/wav"
+    assert client.closed is True, "探测用的临时客户端必须关掉"
 
 
 async def test_asr_probe_reports_missing_base_url_as_readable_error(fake_crud: _FakeCRUD) -> None:

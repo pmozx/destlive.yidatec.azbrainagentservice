@@ -2,7 +2,7 @@
 
 三条接缝各就各位，断言只打外部可见形状与落库行：
 
-- **S1**：自签五头在进程内打 ``POST /v1/voice/qc/jobs:batch``（验签 / 幂等 / 后台流水线全走真实现）；
+- **S1**：自签五头在进程内打 ``POST /v1/qc/jobs/batch``（验签 / 幂等 / 后台流水线全走真实现）；
 - **S2**：``gsi_contract.build_http_client`` 换成 ``httpx.MockTransport``，记录出站请求（含签名头），
   分流 qc04 规则目录（GET）与 qc03 回调（POST）；
 - **S3**：``qc-rule-judge`` 场景换成夹具发布版，记录取场景与 ``{{language}}`` 渲染入参。
@@ -21,8 +21,16 @@ import pytest
 
 from app.config.setting import settings
 from app.core import router_class
-from app.core.agents import PURPOSE_QC_RULE_JUDGE, SceneAssets, build_profile
+from app.core.agents import (
+    PURPOSE_QC_REPORT_SUMMARY,
+    PURPOSE_QC_RULE_JUDGE,
+    SCENE_QC_REPORT_SUMMARY,
+    SceneAssets,
+    build_profile,
+)
 from app.core.clients import gsi_contract
+from app.core.clients.asr import AsrResult
+from app.core.clients.download import DownloadError, DownloadInfo
 from app.core.logger import logger
 from app.core.security_signature import (
     HEADER_CLIENT_ID,
@@ -35,6 +43,8 @@ from app.core.security_signature import (
     build_signed_headers,
     now_ms,
 )
+from app.modules.voice.qc_job import recording as recording_module
+from app.modules.voice.qc_job import report_summary as report_summary_module
 from app.modules.voice.qc_job import rule_catalog as rule_catalog_module
 from app.modules.voice.qc_job import rule_judge as rule_judge_module
 from app.modules.voice.qc_job import runner as runner_module
@@ -44,7 +54,7 @@ from app.modules_api.voice.qc import service as qc_api_service_module
 
 from tests.support import call, requires_db
 
-QC_BATCH_PATH = "/v1/voice/qc/jobs:batch"
+QC_BATCH_PATH = "/v1/qc/jobs/batch"
 CALLBACK_URL = "https://gsi.example.com/gsi-test-api/internal/ai/qc-callback"
 CATALOG_URL = "https://gsi.example.com/gsi-test-api/internal/ai/qc-rules"
 RULE_CATALOG_UNAVAILABLE_MESSAGE = "规则目录暂不可用，请稍后重试"
@@ -55,10 +65,10 @@ REJECT_INTERACTION_CLOSE_TIME_MISSING = (
     "INTERACTION_CLOSE_TIME_MISSING：无子单且 interaction.close_time 缺失，无法选版"
 )
 QC01_SUMMARY = "qc01 批量提交语音质检任务"
-#: 有录音时八步状态（录音拉取 succeeded、ASR 无转写 skipped）
+#: 有录音时八步全部成功（录音拉取与 ASR 转写都真实执行）
 STEP_STATUSES_WITH_RECORDING = [
     "succeeded",
-    "skipped",
+    "succeeded",
     "succeeded",
     "succeeded",
     "succeeded",
@@ -508,6 +518,7 @@ class _SceneEvents(list):
     def __init__(self) -> None:
         super().__init__()
         self.llm_calls: list[dict[str, Any]] = []
+        self.summary_calls: list[dict[str, Any]] = []
 
 
 DEFAULT_LLM_JUDGEMENT: dict[str, Any] = {
@@ -517,34 +528,177 @@ DEFAULT_LLM_JUDGEMENT: dict[str, Any] = {
     "evidence": [],
 }
 
+#: 报告摘要模型替身的默认结构化草稿（单子单 + 一条 ticket 范围一致性检查）
+DEFAULT_REPORT_SUMMARY_DRAFT: dict[str, Any] = {
+    "ai_summary": "本通问题已解决，座席确认网络恢复并致谢。",
+    "improvement_advice": "结束前确认用户可正常使用并记录恢复时间。",
+    "related_tickets": [
+        {"number": "INC-DEMO-001", "ai_summary": "用户 VPN 连接异常，重建连接后恢复。"}
+    ],
+    "risks": [],
+    "ticket_consistency": {"status": "consistent", "summary": "工单记录与通话处理过程一致"},
+    "consistency_checks": [
+        {
+            "id": "check-demo",
+            "name": "解决方案一致性",
+            "score": 100.0,
+            "result": "一致",
+            "remark": "工单处理记录与解决方案一致",
+            "scope": "ticket",
+        }
+    ],
+}
+
+#: 默认草稿经 ``generate_report_summary`` 归一化后写进报告的检查条目
+DEFAULT_REPORT_SUMMARY_CHECK: dict[str, Any] = {
+    "id": "check-demo",
+    "name": "解决方案一致性",
+    "score": 100.0,
+    "result": "一致",
+    "remark": "工单处理记录与解决方案一致",
+    "scope": "ticket",
+    "source": "ai",
+}
+
+
+#: 夹具 MP3 字节：``ID3`` 文件头命中录音魔数白名单
+FIXTURE_MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 16
+DEFAULT_TRANSCRIPT = "通话转写内容"
+
+
+class _FakeAsrClient:
+    """替身语音识别客户端：记录调用并按配置返回固定文本或抛异常。"""
+
+    def __init__(self, *, transcript: str = DEFAULT_TRANSCRIPT, error: Exception | None = None) -> None:
+        self.transcript = transcript
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def transcribe(
+        self, audio: Any, *, filename: str | None = None, content_type: str | None = None
+    ) -> AsrResult:
+        """记录本次转写入参并返回预置文本（或抛预置异常）。"""
+        self.calls.append({"audio": audio, "filename": filename, "content_type": content_type})
+        if self.error is not None:
+            raise self.error
+        return AsrResult(text=self.transcript)
+
+    async def aclose(self) -> None:
+        """标记客户端已关闭（流水线不负责关停单例）。"""
+        self.closed = True
+
+
+def _stub_recording(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    transcript: str = DEFAULT_TRANSCRIPT,
+    download_error: Exception | None = None,
+    asr_error: Exception | None = None,
+    content_type: str = "audio/mpeg",
+    payload: bytes = FIXTURE_MP3_BYTES,
+) -> _FakeAsrClient:
+    """录音下载与 ASR 桩：下载写合法 MP3 临时文件，转写返回固定文本，可按用例注入失败。"""
+    client = _FakeAsrClient(transcript=transcript, error=asr_error)
+
+    async def _fake_download_to_file(
+        url: str, *, max_bytes: int, dest_path: Path, timeout: float | None = None
+    ) -> DownloadInfo:
+        """写出夹具 MP3 字节并返回实拉字节数与 Content-Type。"""
+        if download_error is not None:
+            raise download_error
+        dest_path.write_bytes(payload)
+        return DownloadInfo(size_bytes=len(payload), content_type=content_type)
+
+    monkeypatch.setattr(recording_module, "download_to_file", _fake_download_to_file)
+    monkeypatch.setattr(recording_module, "get_asr_client", lambda: client)
+    return client
+
+
+def _recording_download_spy(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    payload: bytes = FIXTURE_MP3_BYTES,
+    error: Exception | None = None,
+) -> list[Path]:
+    """替换录音下载：记录临时文件落盘路径并写入夹具字节，或按用例直接抛错。"""
+    paths: list[Path] = []
+
+    async def _download(
+        url: str, *, max_bytes: int, dest_path: Path, timeout: float | None = None
+    ) -> DownloadInfo:
+        """记录临时文件路径：无错误时写入 MP3 字节并返回元信息。"""
+        paths.append(dest_path)
+        if error is not None:
+            raise error
+        dest_path.write_bytes(payload)
+        return DownloadInfo(size_bytes=len(payload), content_type="audio/mpeg")
+
+    monkeypatch.setattr(recording_module, "download_to_file", _download)
+    return paths
+
 
 def _stub_qc_scene(
     monkeypatch: pytest.MonkeyPatch,
     *,
     judgements: list[Any] | None = None,
+    summaries: list[Any] | None = None,
+    summary_scene_error: Exception | None = None,
+    summary_render_error: Exception | None = None,
     template_version: int = 2,
+    transcript: str = DEFAULT_TRANSCRIPT,
 ) -> _SceneEvents:
-    """S3：把 qc-rule-judge 场景与模型调用都换成夹具，记录取场景 / 渲染变量 / 模型入参。"""
+    """S3：把 qc-rule-judge / qc-report-summary 场景、模型调用与录音下载/ASR 都换成夹具。"""
     events = _SceneEvents()
+    events.asr_client = _stub_recording(monkeypatch, transcript=transcript)
     pending = list(judgements or [])
+    summary_pending = list(summaries or [])
 
     class _SpyTemplate:
-        """模板替身：只记录每轮传入的变量覆盖，正文给可识别短文本。"""
+        """模板替身：记录每轮传入的变量覆盖，正文给可识别短文本或按用例抛错。"""
 
-        name = "qc-rule-judge"
-        version = template_version
+        def __init__(
+            self,
+            *,
+            name: str = "qc-rule-judge",
+            version: int = template_version,
+            body: str = "规则判定骨架",
+            error: Exception | None = None,
+        ) -> None:
+            self.name = name
+            self.version = version
+            self.body = body
+            self.error = error
 
         def render(self, overrides: dict[str, Any] | None = None) -> str:
-            """记录本轮覆盖变量并返回骨架短文本。"""
+            """记录本轮覆盖变量并返回骨架短文本（或按用例抛错）。"""
             events.append({"render": dict(overrides or {})})
-            return "规则判定骨架"
+            if self.error is not None:
+                raise self.error
+            return self.body
 
     class _Runtime:
-        """运行时替身：只对 qc-rule-judge 出夹具资产。"""
+        """运行时替身：qc-rule-judge 与 qc-report-summary 出夹具资产，摘要场景可按用例抛错。"""
 
         async def scene(self, scene_key: str) -> SceneAssets:
-            """记录取用的场景键并返回夹具资产。"""
+            """记录取用的场景键并返回对应场景的夹具资产。"""
             events.append({"scene": scene_key})
+            if scene_key == SCENE_QC_REPORT_SUMMARY:
+                if summary_scene_error is not None:
+                    raise summary_scene_error
+                return SceneAssets(
+                    key=scene_key,
+                    purpose=PURPOSE_QC_REPORT_SUMMARY,
+                    graph=False,
+                    template=_SpyTemplate(
+                        name=SCENE_QC_REPORT_SUMMARY,
+                        version=1,
+                        body="报告摘要骨架",
+                        error=summary_render_error,
+                    ),
+                    profile=build_profile(PURPOSE_QC_REPORT_SUMMARY, key="default", model="default"),
+                    model_key="default",
+                )
             return SceneAssets(
                 key=scene_key,
                 purpose=PURPOSE_QC_RULE_JUDGE,
@@ -555,19 +709,30 @@ def _stub_qc_scene(
             )
 
     class _FakeStructuredModel:
-        """结构化模型替身：记录 schema 与消息，按队列返回判定或抛异常。"""
+        """结构化模型替身：记录 schema 与消息，按队列返回判定/摘要或抛异常。"""
 
         def __init__(self, schema: Any) -> None:
             self.schema = schema
 
         async def ainvoke(self, messages: list[Any]) -> Any:
-            """把本次调用入参记入 llm_calls 并取出下一个预置判定。"""
-            events.llm_calls.append({"schema": self.schema, "messages": messages})
-            item = pending.pop(0) if pending else DEFAULT_LLM_JUDGEMENT
+            """按 schema 分流：规则判定入 llm_calls，报告摘要入 summary_calls，各取预置结果。"""
+            if self.schema is report_summary_module.ReportSummaryDraft:
+                events.summary_calls.append({"schema": self.schema, "messages": messages})
+                item = (
+                    summary_pending.pop(0)
+                    if summary_pending
+                    else copy.deepcopy(DEFAULT_REPORT_SUMMARY_DRAFT)
+                )
+            else:
+                events.llm_calls.append({"schema": self.schema, "messages": messages})
+                item = pending.pop(0) if pending else DEFAULT_LLM_JUDGEMENT
             if isinstance(item, Exception):
                 raise item
             if callable(item):
-                return item(messages)
+                outcome = item(messages)
+                if asyncio.iscoroutine(outcome):
+                    return await outcome
+                return outcome
             return item
 
     class _FakeChatModel:
@@ -585,6 +750,7 @@ def _stub_qc_scene(
             return _FakeChatModel()
 
     monkeypatch.setattr(rule_judge_module, "get_llm_client", lambda: _FakeLlmClient())
+    monkeypatch.setattr(report_summary_module, "get_llm_client", lambda: _FakeLlmClient())
     monkeypatch.setattr(runner_module, "get_agent_runtime", lambda: _Runtime())
     monkeypatch.setattr(qc_api_service_module, "get_agent_runtime", lambda: _Runtime())
     return events
@@ -685,6 +851,7 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert job.attempt == 1
         assert job.finished_time is not None
         assert job.error_code is None and job.error_message is None
+        assert job.transcript == DEFAULT_TRANSCRIPT
         assert job.rule_release_id == "categories:1"
         snapshot = job.rule_set_snapshot
         assert snapshot["schema_version"] == "4.0"
@@ -740,16 +907,18 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert [step.seq for step in steps] == list(range(1, len(VOICE_QC_STEPS) + 1))
         assert all(step.attempt == 1 for step in steps)
         assert all(step.finished_time is not None for step in steps)
-        assert [step.status for step in steps] == [
-            "succeeded",
-            "skipped",
-            "succeeded",
-            "succeeded",
-            "succeeded",
-            "succeeded",
-            "succeeded",
-            "succeeded",
-        ]
+        assert [step.status for step in steps] == STEP_STATUSES_WITH_RECORDING
+        assert steps[0].output == {
+            "call_id": "call-demo",
+            "format": "mp3",
+            "duration_sec": 60,
+            "size_bytes": len(FIXTURE_MP3_BYTES),
+            "storage_type": "obs",
+        }
+        assert steps[1].output == {
+            "transcript_chars": len(DEFAULT_TRANSCRIPT),
+            "source": "asr",
+        }
         assert steps[2].output == {
             "generated_at": "2026-11-25T15:00:00",
             "source": "qc04",
@@ -799,7 +968,7 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert result.summary["team_name"] == "示例团队"
         assert result.summary["channel"] == "Phone"
         assert result.summary["ticket_type"] == "Incident"
-        assert result.summary["ai_summary"] == ""
+        assert result.summary["ai_summary"] == DEFAULT_REPORT_SUMMARY_DRAFT["ai_summary"]
         assert result.summary["interaction_id"] == "IMS-DEMO-001"
         assert result.summary["total_score"] == 100.0
         assert result.summary["final_grade"] == "优秀"
@@ -846,8 +1015,8 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert report_payload["score_owner"] == "ai"
         assert report_payload["scoring_model"] == "category_rule"
         assert report_payload["transcript_segments"] == []
-        assert report_payload["consistency_checks"] == []
-        assert report_payload["improvement_advice"] == ""
+        assert report_payload["consistency_checks"] == [DEFAULT_REPORT_SUMMARY_CHECK]
+        assert report_payload["improvement_advice"] == DEFAULT_REPORT_SUMMARY_DRAFT["improvement_advice"]
         scoring = report_payload["scoring"]
         assert scoring["status"] == "scored"
         assert scoring["total_score"] == 100.0
@@ -858,6 +1027,14 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert report_payload["category_results"] == result.category_results
         assert report_payload["rule_results"] == result.rule_results
         assert report_payload["related_tickets"][0]["number"] == "INC-DEMO-001"
+        assert report_payload["related_tickets"][0]["ai_summary"] == (
+            DEFAULT_REPORT_SUMMARY_DRAFT["related_tickets"][0]["ai_summary"]
+        )
+        assert scoring["knowledge_consistency"] == {
+            "status": "insufficient",
+            "summary": "未接入授权知识检索，无法核对知识一致性",
+        }
+        assert scoring["ticket_consistency"] == DEFAULT_REPORT_SUMMARY_DRAFT["ticket_consistency"]
 
         # 回调台账：accepted / running / succeeded 三行（attempt 每 job 全局递增），终行含全量请求正文与响应投影
         ledgers = rows["ledgers"]
@@ -926,10 +1103,32 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert len(sent_headers[HEADER_SIGNATURE.lower()]) == 64
         assert sent_headers["content-type"] == "application/json"
 
-        # S3：规则判定走场景注入缝，按 options.language 重渲染模板
-        assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
+        # S3：规则判定与报告摘要走场景注入缝，按 options.language 重渲染模板
+        assert events == [
+            {"scene": "qc-rule-judge"},
+            {"render": {"language": "zh-CN"}},
+            {"scene": "qc-report-summary"},
+            {"render": {"language": "zh-CN"}},
+        ]
+        assert len(events.summary_calls) == 1
         assert len(events.llm_calls) == 2
         custom_call, ai_call = events.llm_calls
+        summary_call = events.summary_calls[0]
+        assert summary_call["schema"] is report_summary_module.ReportSummaryDraft
+        assert summary_call["messages"][0].content == "报告摘要骨架"
+        summary_payload = json.loads(summary_call["messages"][1].content)
+        assert set(summary_payload) == {
+            "interaction",
+            "tickets",
+            "transcript",
+            "recording",
+            "rule_results",
+            "scoring",
+        }
+        assert summary_payload["interaction"]["ticket_id"] == "IMS-DEMO-001"
+        assert summary_payload["transcript"] == DEFAULT_TRANSCRIPT
+        assert summary_payload["rule_results"][0]["name"] == "固定规则示例"
+        assert summary_payload["scoring"]["status"] == "scored"
         assert custom_call["schema"] is rule_judge_module.RuleJudgement
         assert custom_call["messages"][0].content == "规则判定骨架"
         custom_payload = json.loads(custom_call["messages"][1].content)
@@ -969,7 +1168,7 @@ async def test_qc01_replay_returns_first_receipt_and_conflict_rejects_changed_bo
         assert len(rows["ledgers"]) == 3
         assert len(_catalog_requests(outbound)) == 1
         assert len(_callback_requests(outbound)) == 3
-        assert len(events) == 2
+        assert len(events) == 4
 
         changed = _qc_batch_payload(job_id)
         changed["jobs"][0]["input"]["tickets"][0]["short_description"] = "VPN 连接抖动"
@@ -1145,7 +1344,7 @@ async def test_qc01_partial_rejection_keeps_good_jobs_and_replays_rejected_first
             good_job_1,
             good_job_2,
         ]
-        assert len(events) == 4
+        assert len(events) == 8
 
         replayed = await _post_qc(body)
         assert replayed.status_code == 200
@@ -1156,7 +1355,7 @@ async def test_qc01_partial_rejection_keeps_good_jobs_and_replays_rejected_first
             good_job_1,
             good_job_2,
         ]
-        assert len(events) == 4
+        assert len(events) == 8
         for job_id in (good_job_1, good_job_2):
             rows = await _fetch_qc_rows(job_id)
             assert len(rows["steps"]) == len(VOICE_QC_STEPS)
@@ -1233,7 +1432,7 @@ async def test_qc01_no_recording_job_is_accepted_and_skips_recording_steps(monke
         steps = rows["steps"]
         assert [step.status for step in steps] == STEP_STATUSES_WITHOUT_RECORDING
         assert steps[0].error_message == "无可用录音（recording 为空），跳过录音拉取。"
-        assert steps[1].error_message == "无可用转写文本（ASR 接入在后续票据），跳过转写。"
+        assert steps[1].error_message == "无可用录音与转写文本，跳过转写。"
 
         report = rows["report"]
         assert report is not None
@@ -1335,7 +1534,7 @@ async def test_qc01_idempotency_digest_ignores_recording_urls_and_json_layout(mo
         assert len(rows["ledgers"]) == 3
         assert len(_catalog_requests(outbound)) == 1
         assert len(_callback_requests(outbound)) == 3
-        assert len(events) == 2
+        assert len(events) == 4
 
         changed = _qc_batch_payload(job_id)
         changed["jobs"][0]["input"]["recording"]["duration_sec"] = 61
@@ -1347,7 +1546,7 @@ async def test_qc01_idempotency_digest_ignores_recording_urls_and_json_layout(mo
         assert job_id in error["message"]
         assert len(_catalog_requests(outbound)) == 1
         assert len(_callback_requests(outbound)) == 3
-        assert len(events) == 2
+        assert len(events) == 4
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -1778,7 +1977,7 @@ async def test_qc04_catalog_repeated_failures_fail_job_without_fallback(monkeypa
         assert job.rule_set_snapshot is None
         steps = rows["steps"]
         assert [step.step for step in steps] == ["fetch_recording", "asr", "get_rule_catalog"]
-        assert [step.status for step in steps] == ["succeeded", "skipped", "failed"]
+        assert [step.status for step in steps] == ["succeeded", "succeeded", "failed"]
         assert steps[2].error_code == "RULE_CATALOG_UNAVAILABLE"
         assert steps[2].error_message == RULE_CATALOG_UNAVAILABLE_MESSAGE
         assert rows["result"] is None
@@ -1915,7 +2114,7 @@ async def test_qc04_selects_release_by_ticket_or_interaction_close_time(monkeypa
             report = rows["report"]
             assert report is not None
             assert report.payload["rule_release_id"] == "categories:1"
-        assert len(_catalog_requests(outbound)) == 1
+        assert len(_catalog_requests(outbound)) == 2
         assert len(_callback_requests(outbound)) == 6
     finally:
         await _cleanup_qc_jobs([ticket_job, no_ticket_job])
@@ -2093,7 +2292,7 @@ async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monke
             "get_rule_catalog",
             "select_release",
         ]
-        assert [step.status for step in steps] == ["succeeded", "skipped", "succeeded", "failed"]
+        assert [step.status for step in steps] == ["succeeded", "succeeded", "succeeded", "failed"]
         assert steps[3].error_code == "RULE_RELEASE_NOT_FOUND"
         assert steps[3].error_message == "预选规则版本不存在：categories:999"
         assert rows["result"] is None
@@ -2219,7 +2418,12 @@ async def test_qc04_frozen_snapshot_is_reused_without_catalog_call(monkeypatch) 
             ("running", "succeeded", 2),
             ("succeeded", "succeeded", 3),
         ]
-        assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
+        assert events == [
+            {"scene": "qc-rule-judge"},
+            {"render": {"language": "zh-CN"}},
+            {"scene": "qc-report-summary"},
+            {"render": {"language": "zh-CN"}},
+        ]
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -2375,7 +2579,13 @@ async def test_qc05_all_not_applicable_job_is_not_scored_with_null_scores(monkey
         assert ledgers[-1].request_payload["result"]["scoring"]["status"] == "not_scored"
         assert len(_callback_requests(outbound)) == 3
         assert len(events.llm_calls) == 0
-        assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
+        assert len(events.summary_calls) == 1
+        assert events == [
+            {"scene": "qc-rule-judge"},
+            {"render": {"language": "zh-CN"}},
+            {"scene": "qc-report-summary"},
+            {"render": {"language": "zh-CN"}},
+        ]
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -2960,7 +3170,7 @@ async def test_qc05_llm_technical_failure_fails_job_without_masking_as_missing(m
             ]
             assert [step.status for step in steps] == [
                 "succeeded",
-                "skipped",
+                "succeeded",
                 "succeeded",
                 "succeeded",
                 "failed",
@@ -3194,7 +3404,7 @@ async def test_qc06_terminal_callback_exhausted_marks_final_ledger_and_stops(mon
             "response_code": 503,
         }
 
-        path = f"/v1/voice/qc/jobs/{job_id}"
+        path = f"/v1/qc/jobs/{job_id}"
         status_response = await call("GET", path, headers=_signed_headers("GET", path))
         assert status_response.status_code == 200
         assert "x-idempotent-replay" not in status_response.headers
@@ -3350,13 +3560,13 @@ async def test_qc06_golden_no_ticket_callback_shape_and_time_format(monkeypatch)
         assert summary["interaction_id"] == "IMS-DEMO-002"
         assert summary["total_score"] == 80.0
         assert summary["final_grade"] == "一般"
-        assert summary["ai_summary"] == ""
+        assert summary["ai_summary"] == DEFAULT_REPORT_SUMMARY_DRAFT["ai_summary"]
 
         assert result["work_order"] == golden_result["work_order"]
         assert result["work_order_detail"] == {"interaction": task_input["interaction"]}
         assert result["related_tickets"] == []
         assert result["transcript_segments"] == []
-        assert result["consistency_checks"] == []
+        assert result["consistency_checks"] == [DEFAULT_REPORT_SUMMARY_CHECK]
         assert result["recording"] == {
             "id": "call-demo-2",
             "call_id": "call-demo-2",
@@ -3369,7 +3579,7 @@ async def test_qc06_golden_no_ticket_callback_shape_and_time_format(monkeypatch)
             "channel": "Phone",
             "duration_seconds": 45,
         }
-        assert result["improvement_advice"] == ""
+        assert result["improvement_advice"] == DEFAULT_REPORT_SUMMARY_DRAFT["improvement_advice"]
         assert result["rule_results"] == golden_result["rule_results"]
         assert len(result["category_results"]) == 1
         category_result = result["category_results"][0]
@@ -3390,6 +3600,8 @@ async def test_qc06_golden_no_ticket_callback_shape_and_time_format(monkeypatch)
         assert scoring["dimension_scores"] == {"服务规范": 80.0}
         assert scoring["risks"] == []
         assert scoring["status"] == "scored"
+        assert scoring["knowledge_consistency"]["status"] == "insufficient"
+        assert scoring["ticket_consistency"] == DEFAULT_REPORT_SUMMARY_DRAFT["ticket_consistency"]
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -3398,7 +3610,7 @@ async def test_qc06_golden_no_ticket_callback_shape_and_time_format(monkeypatch)
 async def test_qc02_unknown_job_returns_business_40401() -> None:
     """S1：未知 job_id 回契约业务码 40401（HTTP 200，非裸 404）。"""
     missing_job = f"qc-missing-{uuid.uuid4().hex[:12]}"
-    path = f"/v1/voice/qc/jobs/{missing_job}"
+    path = f"/v1/qc/jobs/{missing_job}"
     response = await call("GET", path, headers=_signed_headers("GET", path))
     assert response.status_code == 200
     assert "x-idempotent-replay" not in response.headers
@@ -3450,7 +3662,7 @@ async def test_qc02_branches_queued_running_failed_succeeded(monkeypatch) -> Non
 
         async def _get(job_id: str) -> httpx.Response:
             """S1：带签名执行 qc02 查询。"""
-            path = f"/v1/voice/qc/jobs/{job_id}"
+            path = f"/v1/qc/jobs/{job_id}"
             return await call("GET", path, headers=_signed_headers("GET", path))
 
         queued_response = await _get(queued_job)
@@ -3535,7 +3747,7 @@ async def test_qc02_idempotency_event_scope_and_request_id_fallback(monkeypatch)
     event_id = f"evt-{uuid.uuid4().hex[:12]}"
     request_id = f"req-{uuid.uuid4().hex[:12]}"
     missing_event = f"evt-{uuid.uuid4().hex[:12]}"
-    path = f"/v1/voice/qc/jobs/{job_id}"
+    path = f"/v1/qc/jobs/{job_id}"
     try:
         response = await _post_qc(_body(_qc_batch_payload(job_id)))
         assert response.status_code == 200
@@ -3577,7 +3789,7 @@ async def test_qc02_idempotency_event_scope_and_request_id_fallback(monkeypatch)
         assert replayed_request.headers.get("x-idempotent-replay") == "true"
         assert replayed_request.json() == first_request.json()
 
-        other_path = f"/v1/voice/qc/jobs/{job_id}-other"
+        other_path = f"/v1/qc/jobs/{job_id}-other"
         conflict = await call(
             "GET",
             f"{other_path}?{event_query}",
@@ -3586,7 +3798,7 @@ async def test_qc02_idempotency_event_scope_and_request_id_fallback(monkeypatch)
         assert conflict.status_code == 409
         assert conflict.json()["error"]["code"] == contract_errors.IDEMPOTENCY_CONFLICT
 
-        missing_path = f"/v1/voice/qc/jobs/qc-missing-{uuid.uuid4().hex[:12]}"
+        missing_path = f"/v1/qc/jobs/qc-missing-{uuid.uuid4().hex[:12]}"
         missing_query = f"event_id={missing_event}"
         first_missing = await call(
             "GET",
@@ -3656,6 +3868,7 @@ async def _preset_qc_job(
     status: str = "running",
     attempt: int = 1,
     options: dict[str, Any] | None = None,
+    transcript: str | None = None,
     rule_release_id: str | None = None,
     rule_set_snapshot: dict[str, Any] | None = None,
 ) -> None:
@@ -3674,6 +3887,7 @@ async def _preset_qc_job(
             .values(
                 status=status,
                 attempt=attempt,
+                transcript=transcript,
                 rule_release_id=rule_release_id,
                 rule_set_snapshot=copy.deepcopy(rule_set_snapshot),
             )
@@ -3784,7 +3998,7 @@ async def _trigger_qc_startup_recovery() -> None:
 
 async def _get_qc_status(job_id: str) -> httpx.Response:
     """S1：带签名执行 qc02 状态查询。"""
-    path = f"/v1/voice/qc/jobs/{job_id}"
+    path = f"/v1/qc/jobs/{job_id}"
     return await call("GET", path, headers=_signed_headers("GET", path))
 
 
@@ -3806,11 +4020,13 @@ async def test_qc07_resume_skips_completed_steps_and_runs_from_breakpoint(monkey
         outbound.clear()
         events.clear()
         events.llm_calls.clear()
+        events.summary_calls.clear()
 
         await _preset_qc_job(
             resume_id,
             status="running",
             attempt=1,
+            transcript=baseline_job.transcript,
             rule_release_id=baseline_job.rule_release_id,
             rule_set_snapshot=baseline_job.rule_set_snapshot,
         )
@@ -3849,8 +4065,12 @@ async def test_qc07_resume_skips_completed_steps_and_runs_from_breakpoint(monkey
         terminal = _callback_requests(outbound, status="succeeded", job_id=resume_id)
         assert len(terminal) == 1
         assert len(outbound) == 1
-        assert events == []
+        assert events == [
+            {"scene": "qc-report-summary"},
+            {"render": {"language": "zh-CN"}},
+        ]
         assert events.llm_calls == []
+        assert len(events.summary_calls) == 1
         assert _ledger_kinds(rows) == [("succeeded", "succeeded", 1)]
 
         base_result = baseline_rows["result"]
@@ -3892,6 +4112,7 @@ async def test_qc07_resume_all_steps_done_only_completes_without_duplicate_work(
             resume_id,
             status="running",
             attempt=1,
+            transcript=baseline_job.transcript,
             rule_release_id=baseline_job.rule_release_id,
             rule_set_snapshot=baseline_job.rule_set_snapshot,
         )
@@ -4006,11 +4227,13 @@ async def test_qc07_concurrent_startup_recovery_claims_job_once(monkeypatch) -> 
         outbound.clear()
         events.clear()
         events.llm_calls.clear()
+        events.summary_calls.clear()
 
         await _preset_qc_job(
             resume_id,
             status="running",
             attempt=1,
+            transcript=baseline_job.transcript,
             rule_release_id=baseline_job.rule_release_id,
             rule_set_snapshot=baseline_job.rule_set_snapshot,
         )
@@ -4060,12 +4283,14 @@ async def test_qc07_resume_preserves_test_only_flag_and_behavior(monkeypatch) ->
         outbound.clear()
         events.clear()
         events.llm_calls.clear()
+        events.summary_calls.clear()
 
         await _preset_qc_job(
             resume_id,
             status="running",
             attempt=1,
             options=options,
+            transcript=baseline_job.transcript,
             rule_release_id=baseline_job.rule_release_id,
             rule_set_snapshot=baseline_job.rule_set_snapshot,
         )
@@ -4117,7 +4342,7 @@ async def test_qc07_nonfatal_step_failure_is_skipped_and_job_still_succeeds(monk
         assert [step.step for step in steps] == list(VOICE_QC_STEPS)
         assert [step.status for step in steps] == [
             "succeeded",
-            "skipped",
+            "succeeded",
             "succeeded",
             "succeeded",
             "succeeded",
@@ -4142,7 +4367,7 @@ async def test_qc07_nonfatal_step_failure_is_skipped_and_job_still_succeeds(monk
         await _cleanup_qc_jobs([job_id])
 
 
-QC_RULE_TEST_PATH = "/v1/voice/qc/rules:test"
+QC_RULE_TEST_PATH = "/v1/qc/rules/test"
 QC06_INTERACTION_ID = "IMS-DEMO-001"
 QC06_JOB_ID = f"qc06-{QC06_INTERACTION_ID}"
 
@@ -4566,7 +4791,7 @@ async def test_qc08_ai_rule_maps_missing_not_applicable_and_failed(monkeypatch) 
         assert llm_payload["rule"]["prompt"] == "检查点1"
         assert llm_payload["rule"]["dataScope"] == ["工单全部字段", "通话录音"]
         assert set(llm_payload["materials"]) == {"interaction", "tickets", "transcript", "recording"}
-        assert llm_payload["materials"]["transcript"] == ""
+        assert llm_payload["materials"]["transcript"] == DEFAULT_TRANSCRIPT
         assert llm_payload["materials"]["recording"] == {
             "call_id": "call-demo",
             "url": "https://storage.example.com/recording.mp3",
@@ -4610,6 +4835,7 @@ async def test_qc08_ai_rule_maps_missing_not_applicable_and_failed(monkeypatch) 
         }
 
         assert len(events.llm_calls) == 5
+        assert len(events.asr_client.calls) == 5
         assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
         assert outbound == []
     finally:
@@ -4779,3 +5005,591 @@ async def test_qc08_request_domain_idempotency_replay_and_conflict(monkeypatch) 
     finally:
         await _cleanup_rule_test_idempotency()
         await _cleanup_qc_jobs([QC06_JOB_ID], request_id)
+
+
+@requires_db
+async def test_qc08_rule_test_syncs_recording_and_transcribes_before_judge(monkeypatch) -> None:
+    """带 ready 录音且无转写：先同步下载并转写，转写注入判定材料，请求结束即删临时文件。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(
+        monkeypatch,
+        transcript="座席已核实并恢复VPN连接",
+        judgements=[
+            {
+                "status": "scored",
+                "raw_score": 90,
+                "reason": "通话确认问题解决",
+                "evidence": [
+                    {
+                        "source_type": "audio",
+                        "text": "座席确认恢复",
+                        "time_label": "00:10-00:20",
+                        "started_at_seconds": 10,
+                        "ended_at_seconds": 20,
+                        "transcript_text": "座席已核实并恢复VPN连接",
+                    }
+                ],
+            }
+        ],
+    )
+    temp_paths = _recording_download_spy(monkeypatch)
+    payload = _rule_test_payload(_ai_rule_config(prompt="检查通话是否确认解决"))
+    try:
+        response = await _post_rule_test(payload)
+        assert response.status_code == 200
+        assert response.json()["data"]["status"] == "scored"
+        assert response.json()["data"]["raw_score"] == 90.0
+        audio_evidence = response.json()["data"]["evidence"][0]
+        assert audio_evidence["audio_url"] == "https://storage.example.com/recording.mp3"
+        assert audio_evidence["transcript_text"] == "座席已核实并恢复VPN连接"
+
+        assert len(temp_paths) == 1
+        assert not temp_paths[0].exists()
+        assert len(events.asr_client.calls) == 1
+        asr_call = events.asr_client.calls[0]
+        assert asr_call["audio"] == temp_paths[0]
+        assert asr_call["filename"] == "recording.mp3"
+        assert asr_call["content_type"] == "audio/mpeg"
+
+        llm_payload = json.loads(events.llm_calls[0]["messages"][1].content)
+        assert llm_payload["materials"]["transcript"] == "座席已核实并恢复VPN连接"
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_reason"),
+    [
+        ("url_expired", "AUDIO_URL_EXPIRED：录音地址已失效，需重新下发地址后再质检"),
+        ("too_large", "AUDIO_TOO_LARGE：录音超过允许上限"),
+        ("download_failed", "AUDIO_DOWNLOAD_FAILED：录音下载失败：来源服务暂时不可用"),
+        ("asr_failed", "ASR_FAILED：录音转写失败：转写服务不可用"),
+        ("transcript_empty", "TRANSCRIPT_EMPTY：转写文本为空，无法执行规则判定"),
+        ("unexpected_error", "AUDIO_DOWNLOAD_FAILED：录音下载失败：来源服务暂时不可用"),
+    ],
+)
+@requires_db
+async def test_qc08_rule_test_projects_recording_failure(
+    monkeypatch, case: str, expected_reason: str
+) -> None:
+    """下载/转写失败与空转写都投影四态 failed，reason 以「码值：文案」开头，临时文件即删且不写 voice 表。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    if case == "url_expired":
+        temp_paths = _recording_download_spy(
+            monkeypatch, error=DownloadError("expired", status_code=404)
+        )
+    elif case == "too_large":
+        temp_paths = _recording_download_spy(
+            monkeypatch, error=DownloadError("too large", too_large=True)
+        )
+    elif case == "download_failed":
+        temp_paths = _recording_download_spy(monkeypatch, error=DownloadError("timeout"))
+    elif case == "unexpected_error":
+        temp_paths = _recording_download_spy(monkeypatch, error=RuntimeError("disk error"))
+    elif case == "asr_failed":
+        _stub_recording(monkeypatch, asr_error=RuntimeError("asr down"))
+        temp_paths = _recording_download_spy(monkeypatch)
+    else:
+        _stub_recording(monkeypatch, transcript="   ")
+        temp_paths = _recording_download_spy(monkeypatch)
+    payload = _rule_test_payload(_ai_rule_config(prompt=f"失败投影-{case}"))
+    try:
+        response = await _post_rule_test(payload)
+        assert response.status_code == 200
+        assert response.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {"status": "failed", "reason": expected_reason, "evidence": []},
+        }
+        assert events.llm_calls == []
+        assert len(temp_paths) == 1
+        assert not temp_paths[0].exists()
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc08_rule_test_without_usable_recording_skips_download_and_asr(monkeypatch) -> None:
+    """无录音或空录音态沿用既有口径：不下载不转写，直接按无转写判定并正常返回。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {"status": "scored", "raw_score": 88, "reason": "无录音也完成判定", "evidence": []},
+            {"status": "scored", "raw_score": 80, "reason": "失败态录音沿用无转写", "evidence": []},
+            {"status": "scored", "raw_score": 82, "reason": "无录音态沿用无转写", "evidence": []},
+        ],
+    )
+    temp_paths = _recording_download_spy(monkeypatch)
+    failed_recording = _rule_test_recording()
+    failed_recording["status"] = "failed"
+    empty_recording = _rule_test_recording()
+    empty_recording.update(
+        {"status": "no_recording", "oss_url": None, "udesk_url": None, "url": None}
+    )
+    payloads = [
+        _rule_test_payload(_ai_rule_config(prompt="无录音列表"), recordings=[]),
+        _rule_test_payload(_ai_rule_config(prompt="录音失败态"), recordings=[failed_recording]),
+        _rule_test_payload(_ai_rule_config(prompt="无录音态"), recordings=[empty_recording]),
+    ]
+    try:
+        for payload in payloads:
+            response = await _post_rule_test(payload)
+            assert response.status_code == 200
+            assert response.json()["data"]["status"] == "scored"
+        assert temp_paths == []
+        assert events.asr_client.calls == []
+        assert len(events.llm_calls) == 3
+        transcripts = [
+            json.loads(record["messages"][1].content)["materials"]["transcript"]
+            for record in events.llm_calls
+        ]
+        assert transcripts == ["", "", ""]
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc08_rule_test_ready_recording_without_url_fails_url_expired(monkeypatch) -> None:
+    """录音态 ready 但地址为空：不得编造转写，投影 failed 并以 AUDIO_URL_EXPIRED 开头。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    temp_paths = _recording_download_spy(monkeypatch)
+    recording = _rule_test_recording()
+    recording.update({"oss_url": None, "udesk_url": None, "url": None})
+    payload = _rule_test_payload(_ai_rule_config(prompt="录音地址为空"), recordings=[recording])
+    try:
+        response = await _post_rule_test(payload)
+        assert response.status_code == 200
+        assert response.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "status": "failed",
+                "reason": "AUDIO_URL_EXPIRED：录音地址已失效，需重新下发地址后再质检",
+                "evidence": [],
+            },
+        }
+        assert temp_paths == []
+        assert events.llm_calls == []
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc04_recording_download_failure_fails_job_with_contract_code(monkeypatch) -> None:
+    """录音下载映射为地址失效：第一步失败即止，任务落 AUDIO_URL_EXPIRED，只发 accepted/running/failed 回调。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    _stub_recording(monkeypatch, download_error=DownloadError("expired", status_code=404))
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "failed"
+        assert job.error_code == "AUDIO_URL_EXPIRED"
+        assert job.error_message == "录音地址已失效，需重新下发地址后再质检"
+        assert job.finished_time is not None
+        assert job.transcript is None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == [VOICE_QC_STEPS[0]]
+        assert steps[0].status == "failed"
+        assert steps[0].error_code == "AUDIO_URL_EXPIRED"
+        assert steps[0].error_message == "录音地址已失效，需重新下发地址后再质检"
+        assert steps[0].finished_time is not None
+        assert rows["result"] is None
+        assert rows["report"] is None
+        assert _catalog_requests(outbound) == []
+        assert _callback_requests(outbound, status="succeeded", job_id=job_id) == []
+        failed = _callback_requests(outbound, status="failed", job_id=job_id)
+        assert len(failed) == 1
+        assert failed[0]["body"]["error_code"] == "AUDIO_URL_EXPIRED"
+        assert failed[0]["body"]["error_message"] == "录音地址已失效，需重新下发地址后再质检"
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("failed", "succeeded", 3),
+        ]
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_asr_failure_fails_job_with_asr_failed(monkeypatch) -> None:
+    """ASR 调用失败：第一步落录音投影，第二步失败即止并落 ASR_FAILED，不产结果与报告。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    _stub_recording(monkeypatch, asr_error=RuntimeError("asr down"))
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "failed"
+        assert job.error_code == "ASR_FAILED"
+        assert job.error_message == "录音转写失败：转写服务不可用"
+        assert job.finished_time is not None
+        assert job.transcript is None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == list(VOICE_QC_STEPS[:2])
+        assert steps[0].status == "succeeded"
+        assert steps[0].output == {
+            "call_id": "call-demo",
+            "format": "mp3",
+            "duration_sec": 60,
+            "size_bytes": len(FIXTURE_MP3_BYTES),
+            "storage_type": "obs",
+        }
+        assert steps[1].status == "failed"
+        assert steps[1].error_code == "ASR_FAILED"
+        assert steps[1].error_message == "录音转写失败：转写服务不可用"
+        assert steps[1].finished_time is not None
+        assert rows["result"] is None
+        assert rows["report"] is None
+        assert _catalog_requests(outbound) == []
+        failed = _callback_requests(outbound, status="failed", job_id=job_id)
+        assert len(failed) == 1
+        assert failed[0]["body"]["error_code"] == "ASR_FAILED"
+        assert failed[0]["body"]["error_message"] == "录音转写失败：转写服务不可用"
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_empty_transcript_fails_job_with_transcript_empty(monkeypatch) -> None:
+    """ASR 返回空白文本：转写去空白后为空按 TRANSCRIPT_EMPTY 失败并落对应文案。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch, transcript="   ")
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "failed"
+        assert job.error_code == "TRANSCRIPT_EMPTY"
+        assert job.error_message == "转写文本为空，无法执行规则判定"
+        assert job.transcript is None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == list(VOICE_QC_STEPS[:2])
+        assert [step.status for step in steps] == ["succeeded", "failed"]
+        assert steps[1].error_code == "TRANSCRIPT_EMPTY"
+        assert steps[1].error_message == "转写文本为空，无法执行规则判定"
+        assert rows["result"] is None
+        assert rows["report"] is None
+        assert _catalog_requests(outbound) == []
+        failed = _callback_requests(outbound, status="failed", job_id=job_id)
+        assert len(failed) == 1
+        assert failed[0]["body"]["error_code"] == "TRANSCRIPT_EMPTY"
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_existing_transcript_skips_download_and_asr(monkeypatch) -> None:
+    """任务已有转写文本：跳过录音拉取（不下载）与 ASR 调用，后续步骤照常完成并成功收尾。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    asr_client = _FakeAsrClient(transcript="不应被调用")
+
+    async def _forbidden_download(*args: Any, **kwargs: Any) -> DownloadInfo:
+        """已有转写文本时任何下载调用都直接失败。"""
+        raise AssertionError("已有转写文本不应下载录音")
+
+    monkeypatch.setattr(recording_module, "download_to_file", _forbidden_download)
+    monkeypatch.setattr(recording_module, "get_asr_client", lambda: asr_client)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        await _preset_qc_job(job_id, transcript="已有转写内容")
+        await _trigger_qc_startup_recovery()
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.attempt == 2
+        assert job.transcript == "已有转写内容"
+        assert job.error_code is None and job.error_message is None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == list(VOICE_QC_STEPS)
+        assert [step.status for step in steps] == ["skipped", "succeeded"] + ["succeeded"] * 6
+        assert steps[0].error_code is None
+        assert steps[1].output == {"transcript_chars": len("已有转写内容")}
+        assert asr_client.calls == []
+        assert rows["result"] is not None
+        assert rows["report"] is not None
+        assert len(_catalog_requests(outbound)) == 1
+        assert len(_callback_requests(outbound, status="succeeded", job_id=job_id)) == 1
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc04_resume_without_transcript_redownloads_and_transcribes(monkeypatch) -> None:
+    """上一轮已完成录音拉取但没留下转写文本：续跑从第一步重下录音并重新转写（临时文件不跨轮次）。"""
+    from app.core.database import async_session_factory
+    from app.modules.voice.qc_step.model import VoiceQcStepModel
+
+    _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    asr_client = _stub_recording(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        await _preset_qc_job(job_id, status="running", attempt=1, transcript=None)
+        async with async_session_factory() as session, session.begin():
+            session.add(
+                VoiceQcStepModel(
+                    job_id=job_id,
+                    attempt=1,
+                    step=VOICE_QC_STEPS[0],
+                    seq=1,
+                    status="succeeded",
+                    output={"call_id": "call-demo", "format": "mp3"},
+                    started_time=datetime.now(UTC),
+                    finished_time=datetime.now(UTC),
+                )
+            )
+
+        await _trigger_qc_startup_recovery()
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.attempt == 2
+        assert job.transcript == DEFAULT_TRANSCRIPT
+        assert job.error_code is None and job.error_message is None
+        old_steps = [step for step in rows["steps"] if step.attempt == 1]
+        new_steps = [step for step in rows["steps"] if step.attempt == 2]
+        assert [step.step for step in old_steps] == [VOICE_QC_STEPS[0]]
+        assert [step.step for step in new_steps] == list(VOICE_QC_STEPS)
+        assert all(step.status == "succeeded" for step in new_steps)
+        assert new_steps[0].output["format"] == "mp3"
+        assert new_steps[0].output["size_bytes"] == len(FIXTURE_MP3_BYTES)
+        assert new_steps[1].output == {
+            "transcript_chars": len(DEFAULT_TRANSCRIPT),
+            "source": "asr",
+        }
+        assert len(asr_client.calls) == 1
+        assert asr_client.calls[0]["filename"] == "recording.mp3"
+        assert asr_client.calls[0]["content_type"] == "audio/mpeg"
+        assert rows["result"] is not None
+        assert rows["report"] is not None
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+async def _slow_summary(messages: list[Any]) -> Any:
+    """慢摘要替身：模拟模型超时（配合把用途预算压到毫秒级）。"""
+    await asyncio.sleep(0.05)
+    return copy.deepcopy(DEFAULT_REPORT_SUMMARY_DRAFT)
+
+
+@requires_db
+async def test_qc_report_summary_pipeline_fills_model_summary_into_report(monkeypatch) -> None:
+    """票 06：报告摘要场景一次结构化调用填充整单摘要、建议、逐单摘要、风险与工单一致性。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    draft = {
+        "ai_summary": "用户反馈 VPN 无法连接，座席重建会话后恢复，用户确认可正常访问内网。",
+        "improvement_advice": "建议回访确认连续 3 天连接正常。",
+        "related_tickets": [
+            {"number": "INC-DEMO-001", "ai_summary": "VPN 会话异常，重建会话后恢复。"},
+            {"number": "INC-NOT-EXIST", "ai_summary": "不存在的单号应被丢弃。"},
+        ],
+        "risks": [
+            {"name": "未记录复发情况", "type": "记录规范", "level": "medium"},
+            {"name": "", "type": "", "level": "low"},
+        ],
+        "ticket_consistency": {"status": "consistent", "summary": "工单记录与通话过程一致"},
+        "consistency_checks": [
+            {
+                "id": "check-ticket",
+                "name": "解决方案一致性",
+                "score": 98.5,
+                "result": "一致",
+                "remark": "解决方案与通话一致",
+                "scope": "ticket",
+            },
+            {
+                "id": "check-knowledge",
+                "name": "知识一致性",
+                "score": 80.0,
+                "result": "不一致",
+                "remark": "不应保留",
+                "scope": "knowledge",
+            },
+        ],
+    }
+    events = _stub_qc_scene(monkeypatch, summaries=[draft])
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        report = rows["report"]
+        assert report is not None
+        payload = report.payload
+
+        assert payload["summary"]["ai_summary"] == draft["ai_summary"]
+        assert payload["improvement_advice"] == draft["improvement_advice"]
+        assert len(payload["related_tickets"]) == 1
+        assert payload["related_tickets"][0]["number"] == "INC-DEMO-001"
+        assert payload["related_tickets"][0]["ai_summary"] == draft["related_tickets"][0]["ai_summary"]
+
+        scoring = payload["scoring"]
+        assert scoring["knowledge_consistency"] == {
+            "status": "insufficient",
+            "summary": "未接入授权知识检索，无法核对知识一致性",
+        }
+        assert scoring["ticket_consistency"] == draft["ticket_consistency"]
+        assert scoring["risks"] == [
+            {"name": "未记录复发情况", "type": "记录规范", "level": "medium"}
+        ]
+        assert payload["consistency_checks"] == [
+            {
+                "id": "check-ticket",
+                "name": "解决方案一致性",
+                "score": 98.5,
+                "result": "一致",
+                "remark": "解决方案与通话一致",
+                "scope": "ticket",
+                "source": "ai",
+            }
+        ]
+        assert all(item["scope"] == "ticket" for item in payload["consistency_checks"])
+
+        result = rows["result"]
+        assert result is not None
+        assert result.summary["ai_summary"] == draft["ai_summary"]
+
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "succeeded", 3),
+        ]
+        assert len(_callback_requests(outbound)) == 3
+        terminal = _callback_requests(outbound, status="succeeded")
+        assert len(terminal) == 1
+        assert terminal[0]["body"]["result"] == payload
+
+        assert len(events.summary_calls) == 1
+        assert events.summary_calls[0]["schema"] is report_summary_module.ReportSummaryDraft
+        assert events.summary_calls[0]["messages"][0].content == "报告摘要骨架"
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "scene_unavailable",
+        "render_error",
+        "model_error",
+        "timeout",
+        "invalid_shape",
+        "blank_summary",
+    ],
+)
+@requires_db
+async def test_qc_report_summary_pipeline_degrades_to_deterministic_template(
+    monkeypatch, case: str
+) -> None:
+    """票 06：摘要场景/模型/结构任一失败都降级确定性模板，任务照常成功并回调。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    stub_kwargs: dict[str, Any] = {
+        "judgements": [
+            {"status": "scored", "raw_score": 0, "reason": "工作记录缺少处理步骤", "evidence": []},
+            {"status": "missing", "reason": "缺少通话转写依据", "evidence": []},
+        ]
+    }
+    if case == "scene_unavailable":
+        stub_kwargs["summary_scene_error"] = RuntimeError("summary scene missing")
+    elif case == "render_error":
+        stub_kwargs["summary_render_error"] = RuntimeError("summary render broken")
+    elif case == "model_error":
+        stub_kwargs["summaries"] = [RuntimeError("summary model down")]
+    elif case == "timeout":
+        stub_kwargs["summaries"] = [_slow_summary]
+    elif case == "invalid_shape":
+        stub_kwargs["summaries"] = [{"ai_summary": "缺少必填字段的草稿"}]
+    else:
+        stub_kwargs["summaries"] = [{**DEFAULT_REPORT_SUMMARY_DRAFT, "ai_summary": "   "}]
+    events = _stub_qc_scene(monkeypatch, **stub_kwargs)
+    if case == "timeout":
+        monkeypatch.setattr(report_summary_module, "purpose_timeout", lambda purpose: 0.001)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.error_code is None
+        report = rows["report"]
+        assert report is not None
+        payload = report.payload
+
+        summary = payload["summary"]
+        assert summary["ai_summary"].strip()
+        assert "本通质检" in summary["ai_summary"]
+        advice = payload["improvement_advice"]
+        assert "未通过规则" in advice and "自主规则示例" in advice
+        assert "缺少依据规则" in advice and "AI自定义规则示例" in advice
+        assert payload["related_tickets"][0]["ai_summary"] == "VPN连接异常"
+
+        scoring = payload["scoring"]
+        assert scoring["knowledge_consistency"] == {
+            "status": "insufficient",
+            "summary": "未接入授权知识检索，无法核对知识一致性",
+        }
+        assert scoring["ticket_consistency"] == {
+            "status": "insufficient",
+            "summary": "模型摘要不可用，未生成工单一致性分析",
+        }
+        assert scoring["risks"] == []
+        assert payload["consistency_checks"] == []
+
+        result = rows["result"]
+        assert result is not None
+        assert result.summary["ai_summary"] == summary["ai_summary"]
+
+        assert _ledger_kinds(rows) == [
+            ("accepted", "succeeded", 1),
+            ("running", "succeeded", 2),
+            ("succeeded", "succeeded", 3),
+        ]
+        terminal = _callback_requests(outbound, status="succeeded")
+        assert len(terminal) == 1
+        assert terminal[0]["body"]["result"] == payload
+        if case in ("scene_unavailable", "render_error"):
+            assert events.summary_calls == []
+        else:
+            assert len(events.summary_calls) == 1
+    finally:
+        await _cleanup_qc_jobs([job_id])

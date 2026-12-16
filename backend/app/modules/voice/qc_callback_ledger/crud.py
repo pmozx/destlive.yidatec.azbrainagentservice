@@ -1,4 +1,4 @@
-"""出站回调台账数据层（三层：内部支撑，消费方 service 直接调用本 CRUD）。"""
+"""出站回调台账数据层（五层：对外资源，管理台只读接口经 service 调用本 CRUD）。"""
 
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession

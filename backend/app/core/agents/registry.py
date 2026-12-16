@@ -5,9 +5,8 @@
 一次取全、进程内按 ``model_config_key`` 索引，``LLM_CONFIG_CACHE_TTL`` 到点后重新拉一次；页面
 写完配置则调 :func:`invalidate_model_config_cache` 把快照置为过期（不必等 TTL）。
 
-快照包含全部类型的行（对话 / 嵌入 / 重排序 / 语音识别）：对话行用于取档案，嵌入与重排序行供
-``app.core.clients`` 的客户端工厂读默认行（同步工厂拿不到 await，只能读内存快照），语音识别行只存
-在快照里供后续 ASR 客户端按默认行取用。
+快照包含全部类型的行（对话 / 嵌入 / 重排序 / 语音识别）：对话行用于取档案，嵌入 / 重排序 /
+语音识别行供 ``app.core.clients`` 的客户端工厂读默认行（同步工厂拿不到 await，只能读内存快照）。
 :meth:`ModelConfigRegistry.find` 只认对话行——把一行 embedding 当成对话默认模型，问答会在
 第一个请求时变成「模型不存在」。
 
@@ -34,15 +33,15 @@ from app.core.logger import logger
 
 from .profiles import ModelProfile, build_profile
 
-#: 模型的类型标记（与 ``model_config.model.MODEL_TYPE_*`` 一致；当前 registry 只用前三个，
-#: 语音识别 asr 客户端尚未接入，不加入 SERVICE_MODEL_TYPES）：
+#: 模型的类型标记（与 ``model_config.model.MODEL_TYPE_*`` 一致）：
 #: registry 在 core 层，顶层反向 import modules 会把「core → modules → core」串成包级环，
 #: 因此这里只保留字符串；tests/core/test_model_registry.py 会断言二者一致。
 CHAT_MODEL_TYPE = "chat"
 EMBEDDING_MODEL_TYPE = "embedding"
 RERANK_MODEL_TYPE = "rerank"
+ASR_MODEL_TYPE = "asr"
 #: 客户端工厂按「该类型默认行」取连接方式的类型清单（对话行按场景键引用，不在内）
-SERVICE_MODEL_TYPES: tuple[str, ...] = (EMBEDDING_MODEL_TYPE, RERANK_MODEL_TYPE)
+SERVICE_MODEL_TYPES: tuple[str, ...] = (EMBEDDING_MODEL_TYPE, RERANK_MODEL_TYPE, ASR_MODEL_TYPE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +90,7 @@ class ModelConfigRegistry:
         return row if row is not None and row.model_type == CHAT_MODEL_TYPE else None
 
     def default_row(self, model_type: str = CHAT_MODEL_TYPE) -> ModelConfigRow | None:
-        """该类型里 ``is_default`` 的那一行（对话供管理端回显，嵌入/重排序供客户端工厂）。
+        """该类型里 ``is_default`` 的那一行（对话供管理端回显，嵌入/重排序/语音识别供客户端工厂）。
 
         Args:
             model_type: 配置行的 ``model_type``（chat / embedding / rerank / asr）。
@@ -105,7 +104,7 @@ class ModelConfigRegistry:
         return None
 
     def chat_rows(self) -> list[ModelConfigRow]:
-        """快照里的对话行（模型装配只体检对话行；嵌入 / 重排序行只做静态体检）。
+        """快照里的对话行（模型装配只体检对话行；嵌入 / 重排序 / 语音识别行只做静态体检）。
 
         Returns:
             list[ModelConfigRow]: 按读表顺序；调用方不要再过滤类型。
@@ -113,7 +112,7 @@ class ModelConfigRegistry:
         return [row for row in self._rows.values() if row.model_type == CHAT_MODEL_TYPE]
 
     def service_rows(self) -> list[ModelConfigRow]:
-        """嵌入 / 重排序各自的默认行（可能为空列表）：装配体检对它们只做「能否构造」的静态判定。"""
+        """嵌入 / 重排序 / 语音识别各自的默认行（可能为空列表）：装配体检对它们只做「能否构造」的静态判定。"""
         rows = [self.default_row(model_type) for model_type in SERVICE_MODEL_TYPES]
         return [row for row in rows if row is not None]
 
@@ -245,6 +244,7 @@ async def load_profile(purpose: str, *, key: str) -> ModelProfile:
 
 
 __all__ = [
+    "ASR_MODEL_TYPE",
     "CHAT_MODEL_TYPE",
     "EMBEDDING_MODEL_TYPE",
     "RERANK_MODEL_TYPE",

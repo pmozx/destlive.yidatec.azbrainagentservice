@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -16,7 +17,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from app.core.agents import SCENE_QC_RULE_JUDGE, get_agent_runtime
+from app.core.agents import SCENE_QC_REPORT_SUMMARY, SCENE_QC_RULE_JUDGE, get_agent_runtime
 from app.core.clients import gsi_contract
 from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
@@ -38,13 +39,28 @@ from app.modules.voice.qc_callback_ledger.model import (
 )
 from app.modules.voice.qc_callback_ledger.schema import VoiceQcCallbackLedgerCreateSchema
 from app.modules.voice.qc_job.model import VOICE_QC_JOB_FAILED, VOICE_QC_JOB_SUCCEEDED
+from app.modules.voice.qc_job.recording import (
+    DownloadedRecording,
+    RecordingError,
+    download_recording,
+    transcribe_recording,
+)
+from app.modules.voice.qc_job.report_summary import (
+    deterministic_report_summary,
+    generate_report_summary,
+)
 from app.modules.voice.qc_job.rule_catalog import (
     RuleCatalogError,
     build_rule_snapshot,
     fetch_rule_catalog,
 )
 from app.modules.voice.qc_job.rule_judge import RuleJudgeError, judge_rules
-from app.modules.voice.qc_job.rule_scoring import Assessment, assemble
+from app.modules.voice.qc_job.rule_scoring import (
+    Assessment,
+    ReportSummaryContent,
+    apply_report_summary,
+    assemble,
+)
 from app.modules.voice.qc_job.service import VoiceQcJobService, VoiceQcJobSnapshot
 from app.modules.voice.qc_report.crud import VoiceQcReportCRUD
 from app.modules.voice.qc_report.schema import VoiceQcReportCreateSchema
@@ -74,13 +90,18 @@ DEFAULT_FAILURE_CODE = "INTERNAL_ERROR"
 DEFAULT_FAILURE_MESSAGE = "服务内部错误，请稍后重试"
 #: 每步失败时的兜底任务级失败码（v3 码表）
 STEP_DEFAULT_FAILURES: dict[str, tuple[str, str]] = {
+    STEP_FETCH_RECORDING: ("AUDIO_DOWNLOAD_FAILED", "录音下载失败：来源服务暂时不可用"),
+    STEP_ASR: ("ASR_FAILED", "录音转写失败：转写服务不可用"),
     STEP_GET_RULE_CATALOG: ("RULE_CATALOG_UNAVAILABLE", "规则目录暂不可用，请稍后重试"),
     STEP_SELECT_RELEASE: ("RULE_RELEASE_NOT_FOUND", "预选规则版本不存在"),
     STEP_JUDGE_RULES: ("LLM_FAILED", "规则执行失败：模型服务不可用"),
 }
 
-#: 终态回调失败后的重试等待序列（秒）：初始发送后最多再重试 3 次
+#: 终态回调重试口径：初始 1 次 + 最多重试 3 次（10/60/300 秒）
 CALLBACK_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (10, 60, 300)
+
+#: 台账错误摘要里裸 URL 的脱敏模式（不回显录音地址等敏感链接）
+_URL_PATTERN = re.compile(r"https?://\S+")
 
 
 async def wait_callback_backoff(seconds: float) -> None:
@@ -113,6 +134,7 @@ class _RunState:
     release_id: str | None = None
     rule_results: list[dict[str, Any]] = field(default_factory=list)
     assessment: Assessment | None = None
+    recording: DownloadedRecording | None = None
 
 
 def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
@@ -133,6 +155,8 @@ def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
     if isinstance(exc, RuleCatalogError):
         return exc.code, exc.message
     if isinstance(exc, RuleJudgeError):
+        return exc.code, exc.message
+    if isinstance(exc, RecordingError):
         return exc.code, exc.message
     if isinstance(exc, CustomException):
         return default_code, exc.msg
@@ -343,16 +367,45 @@ async def _finish_ledger(
         )
 
 
+def _ledger_error_message(error: gsi_contract.GsiContractError) -> str:
+    """把出站失败归一为台账可读摘要：业务码 / HTTP 状态与文案摘要，URL 一律脱敏。
+
+    Args:
+        error: 出站契约失败异常。
+
+    Returns:
+        str: 写入台账 ``error_message`` 的摘要文本。
+    """
+    parts: list[str] = []
+    if error.business_code is not None:
+        parts.append(f"业务码 {error.business_code}")
+    if error.status_code is not None:
+        parts.append(f"HTTP {error.status_code}")
+    if not parts:
+        return " ".join(_URL_PATTERN.sub("[URL]", error.message.strip()).split())[:300]
+    summary = _URL_PATTERN.sub("[URL]", (error.summary or error.response_text or "").strip())
+    summary = " ".join(summary.split())[:200]
+    prefix = " / ".join(parts)
+    return f"{prefix}：{summary}" if summary else prefix
+
+
 async def _finish_ledger_failure(
     ledger_id: int, error: gsi_contract.GsiContractError, *, status: str
 ) -> None:
-    """回写一次失败的回调尝试（failed 或 exhausted）。"""
+    """回写一次失败的回调尝试（failed 或 exhausted）。
+
+    Args:
+        ledger_id: 台账行 ID。
+        error: 出站契约失败异常。
+        status: 终态（failed / exhausted）。
+    """
     await _finish_ledger(
         ledger_id,
         status=status,
         response_code=error.status_code,
+        response_body=error.response_body,
         response_text=error.response_text or None,
-        error_message=error.message,
+        error_message=_ledger_error_message(error),
     )
 
 
@@ -396,11 +449,19 @@ async def _dispatch_progress_callback(job: VoiceQcJobSnapshot, *, status: str) -
 async def _dispatch_terminal_callback(
     job: VoiceQcJobSnapshot, body: dict[str, Any], *, kind: str
 ) -> tuple[str, int | None]:
-    """发送终态回调并按 10/60/300 秒退避重试，返回（回调结果, 最后一次 HTTP 状态码）。
+    """发送终态回调（初始 1 次 + 最多重试 3 次，10/60/300 秒），返回（回调结果, 最后一次 HTTP 状态码）。
 
     body 由调用方构造一次，各次重试复用同一份对象：出站序列化确定性一致，仅签名头
     每次重新生成（新时间戳与新 nonce）。4xx 等不可重试错误立即停止记 ``failed``；
     可重试错误用尽重试预算后终行记 ``exhausted``。
+
+    Args:
+        job: 本轮任务快照。
+        body: 终态回调正文。
+        kind: 回调类型（succeeded / failed）。
+
+    Returns:
+        tuple[str, int | None]: 回调终态与最后一次 HTTP 状态码。
     """
     delays = CALLBACK_RETRY_BACKOFF_SECONDS
     last_error: gsi_contract.GsiContractError | None = None
@@ -440,7 +501,7 @@ async def _dispatch_terminal_callback(
 
 
 async def _step_fetch_recording(state: _RunState, seq: int) -> None:
-    """第一步：录音引用就位即视为拉取成功；无录音跳过但不中断任务。
+    """第一步：把任务录音流式下载到本地临时文件；无录音或已有转写文本时跳过。
 
     Args:
         state: 本轮执行状态。
@@ -452,18 +513,24 @@ async def _step_fetch_recording(state: _RunState, seq: int) -> None:
         if not recording:
             outcome.skip("无可用录音（recording 为空），跳过录音拉取。")
             return
+        if (job.transcript or "").strip():
+            outcome.skip("已有转写文本，跳过录音拉取。")
+            return
+        downloaded = await download_recording(recording)
+        state.recording = downloaded
         outcome.record(
             output={
                 "call_id": recording.get("call_id") or job.call_id,
-                "format": recording.get("format"),
+                "format": downloaded.format,
                 "duration_sec": recording.get("duration_sec"),
+                "size_bytes": downloaded.size_bytes,
                 "storage_type": recording.get("storage_type"),
             }
         )
 
 
 async def _step_asr(state: _RunState, seq: int) -> None:
-    """第二步：已有转写文本则记录字数；无转写跳过（ASR 接入在后续票据）。
+    """第二步：没有转写文本时用默认 ASR 客户端转写已下载录音并写入任务行；结束后删临时文件。
 
     Args:
         state: 本轮执行状态。
@@ -472,10 +539,35 @@ async def _step_asr(state: _RunState, seq: int) -> None:
     job = state.job
     async with _track_step(job, STEP_ASR, seq) as outcome:
         transcript = (job.transcript or "").strip()
-        if not transcript:
-            outcome.skip("无可用转写文本（ASR 接入在后续票据），跳过转写。")
+        if transcript:
+            _cleanup_recording(state)
+            outcome.record(output={"transcript_chars": len(transcript)})
             return
-        outcome.record(output={"transcript_chars": len(transcript)})
+        downloaded = state.recording
+        if downloaded is None:
+            outcome.skip("无可用录音与转写文本，跳过转写。")
+            return
+        try:
+            text = await transcribe_recording(downloaded)
+            updated = await JOB_SERVICE.update_fields(job.job_id, attempt=job.attempt, transcript=text)
+            if not updated:
+                raise _StepFailure(DEFAULT_FAILURE_CODE, DEFAULT_FAILURE_MESSAGE)
+            state.job = replace(job, transcript=text)
+        finally:
+            _cleanup_recording(state)
+        outcome.record(output={"transcript_chars": len(text), "source": "asr"})
+
+
+def _cleanup_recording(state: _RunState) -> None:
+    """删除本轮落盘的录音临时文件并清空状态引用；删除失败只告警。"""
+    downloaded = state.recording
+    if downloaded is None:
+        return
+    state.recording = None
+    try:
+        downloaded.path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("清理质检录音临时文件失败：path={} error={}", downloaded.path, exc)
 
 
 async def _step_get_rule_catalog(state: _RunState, seq: int) -> None:
@@ -498,7 +590,9 @@ async def _step_get_rule_catalog(state: _RunState, seq: int) -> None:
                 }
             )
             return
-        document = await fetch_rule_catalog()
+        # Q-05：单个 job_id 首次执行（尚无冻结快照）不复用受理前已存在的旧快照；
+        # 同批后执行任务可共享本批新拉取，避免对 GSI 造成目录风暴
+        document = await fetch_rule_catalog(min_fetched_at=job.created_time)
         state.catalog_document = document
         outcome.record(
             output={
@@ -612,8 +706,43 @@ async def _step_aggregate(state: _RunState, seq: int) -> None:
         )
 
 
+async def _report_summary_content(
+    job: VoiceQcJobSnapshot,
+    assessment: Assessment,
+    catalog: list[dict[str, Any]],
+) -> ReportSummaryContent:
+    """取 qc-report-summary 场景并生成摘要内容；场景或模板不可用时降级确定性模板。
+
+    Args:
+        job: 任务快照。
+        assessment: 当前评定产物。
+        catalog: 规则目录（取规则名生成降级建议）。
+
+    Returns:
+        ReportSummaryContent: 模型生成或确定性降级的摘要内容。
+    """
+    try:
+        assets = await get_agent_runtime().scene(SCENE_QC_REPORT_SUMMARY)
+        language = str((job.options or {}).get("language") or "zh-CN")
+        rendered = assets.template.render({"language": language})
+        logger.debug(
+            "报告摘要模板已渲染：job_id={} template={} chars={}",
+            job.job_id,
+            assets.label,
+            len(rendered),
+        )
+        return await generate_report_summary(
+            job, assessment, assets, rendered, catalog=catalog
+        )
+    except Exception as exc:  # noqa: BLE001 场景不可用/渲染失败降级，不阻断任务成功与回调
+        logger.warning(
+            "报告摘要场景不可用，降级确定性模板：job_id={} error={}", job.job_id, exc
+        )
+        return deterministic_report_summary(job, assessment, catalog=catalog)
+
+
 async def _step_build_report(state: _RunState, seq: int) -> None:
-    """第七步：装配 Report 对象并写 qc_report（最薄实现）。
+    """第七步：生成报告摘要并装配 Report 对象写 qc_report（摘要失败降级确定性模板）。
 
     Args:
         state: 本轮执行状态。
@@ -630,7 +759,10 @@ async def _step_build_report(state: _RunState, seq: int) -> None:
                 rule_snapshot=state.rule_snapshot,
                 release_id=state.release_id,
             )
-            state.assessment = assessment
+        content = await _report_summary_content(job, assessment, state.catalog)
+        assessment = apply_report_summary(assessment, content)
+        state.assessment = assessment
+        await _save_result(state, assessment)
         report_id = await _save_report(job, assessment.report)
         outcome.record(output={"report_id": report_id, "ticket_count": len(job.tickets or [])})
 
@@ -733,6 +865,10 @@ async def _plan_resume(
         VOICE_QC_STEPS, {row.step: row.status for row in previous_rows}
     )
     while index > 0:
+        if index >= 1 and job.recording and not (job.transcript or "").strip():
+            # 录音临时文件不跨轮次保留：只要有录音且尚无转写文本，就必须从拉取重做
+            index = 0
+            continue
         if index >= 3 and _frozen_snapshot_rules(job.rule_set_snapshot) is None:
             index = 2
             continue
@@ -793,48 +929,51 @@ async def run_qc_job(job_id: str, attempt: int = 1) -> None:
     is_resume = bool(previous_rows)
     current_step = VOICE_QC_STEPS[0]
     try:
-        start_index = await _plan_resume(job, state, previous_rows) if is_resume else 0
-        if not is_resume:
-            await _dispatch_progress_callback(job, status=CALLBACK_KIND_ACCEPTED)
-            await _dispatch_progress_callback(job, status=CALLBACK_KIND_RUNNING)
-        for seq, step in enumerate(VOICE_QC_STEPS[start_index:], start=start_index + 1):
-            current_step = step
-            try:
-                await _STEP_HANDLERS[step](state, seq)
-            except Exception as exc:
-                if step in FATAL_STEPS:
-                    raise
-                logger.warning(
-                    "qc 非致命步骤失败，跳过继续：job_id={} attempt={} step={} error={}",
-                    job_id,
-                    attempt,
-                    step,
-                    exc,
-                )
-    except Exception as exc:
-        error_code, error_message = _failure_of(exc, current_step)
-        logger.exception(
-            "qc 流水线失败：job_id={} attempt={} step={} code={}",
-            job_id,
-            attempt,
-            current_step,
-            error_code,
-        )
-        await JOB_SERVICE.fail(
-            job_id, attempt=attempt, error_code=error_code, error_message=error_message
-        )
-        await _dispatch_terminal_callback(
-            job,
-            {
-                **_callback_identity(job),
-                "status": VOICE_QC_JOB_FAILED,
-                "error_code": error_code,
-                "error_message": error_message,
-            },
-            kind=CALLBACK_KIND_FAILED,
-        )
-        return
-    await JOB_SERVICE.complete(job_id, attempt=attempt)
+        try:
+            start_index = await _plan_resume(job, state, previous_rows) if is_resume else 0
+            if not is_resume:
+                await _dispatch_progress_callback(job, status=CALLBACK_KIND_ACCEPTED)
+                await _dispatch_progress_callback(job, status=CALLBACK_KIND_RUNNING)
+            for seq, step in enumerate(VOICE_QC_STEPS[start_index:], start=start_index + 1):
+                current_step = step
+                try:
+                    await _STEP_HANDLERS[step](state, seq)
+                except Exception as exc:
+                    if step in FATAL_STEPS:
+                        raise
+                    logger.warning(
+                        "qc 非致命步骤失败，跳过继续：job_id={} attempt={} step={} error={}",
+                        job_id,
+                        attempt,
+                        step,
+                        exc,
+                    )
+        except Exception as exc:
+            error_code, error_message = _failure_of(exc, current_step)
+            logger.exception(
+                "qc 流水线失败：job_id={} attempt={} step={} code={}",
+                job_id,
+                attempt,
+                current_step,
+                error_code,
+            )
+            await JOB_SERVICE.fail(
+                job_id, attempt=attempt, error_code=error_code, error_message=error_message
+            )
+            await _dispatch_terminal_callback(
+                job,
+                {
+                    **_callback_identity(job),
+                    "status": VOICE_QC_JOB_FAILED,
+                    "error_code": error_code,
+                    "error_message": error_message,
+                },
+                kind=CALLBACK_KIND_FAILED,
+            )
+            return
+        await JOB_SERVICE.complete(job_id, attempt=attempt)
+    finally:
+        _cleanup_recording(state)
 
 
 async def resume_unfinished_jobs() -> int:

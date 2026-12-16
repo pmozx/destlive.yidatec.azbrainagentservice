@@ -7,8 +7,8 @@
 3. **默认键只指向真正建成的模型**：默认行自身失败时退到第一条可用行；
 4. **判死的行不再重试**：取用时直接给可读的 503 原因；管理侧连通性测试
    （``check_verdict=False``）不受此约束——它就是要真的试一次才知道通不通；
-5. **嵌入 / 重排序也判死**：默认行缺 ``base_url`` 进失败清单，缺默认行的类型进
-   ``missing_defaults``（ADR-0009：这两类没有 env 兜底）。
+5. **嵌入 / 重排序 / 语音识别也判死**：默认行缺 ``base_url`` 进失败清单，缺默认行的类型进
+   ``missing_defaults``（ADR-0009：这几类没有 env 兜底）。
 
 构造层与取数动作都是注入的替身，不触达数据库与厂商服务。
 """
@@ -122,6 +122,13 @@ async def test_report_lists_usable_models_and_default() -> None:
                 provider="openai",
                 base_url="http://service-brain-rerank:8001",
             ),
+            _service_row(
+                key="xingchen-asr",
+                name="XingChen ASR",
+                model_type="asr",
+                provider="openai",
+                base_url="https://api.siliconflow.cn/v1",
+            ),
         ],
     )
 
@@ -213,16 +220,22 @@ async def test_service_default_rows_are_checked_statically() -> None:
 
     assert "bge-m3-local" in report.failures
     assert "base_url" in report.failures["bge-m3-local"]
-    assert report.missing_defaults == ("rerank",), "没有默认行的类型要单独列出"
+    assert report.missing_defaults == ("rerank", "asr"), "没有默认行的类型要单独列出"
 
 
 async def test_service_rows_with_address_pass_the_check() -> None:
-    """两类默认行都填了地址时：不进失败清单，也不进缺默认行清单。"""
+    """三类默认行都填了地址时：不进失败清单，也不进缺默认行清单。"""
     runtime = _runtime(
         [],
         service_rows=[
             _service_row(),
             _service_row(key="bge-reranker-v2-m3", model_type="rerank", provider="local", base_url="http://rerank:8001"),
+            _service_row(
+                key="xingchen-asr",
+                model_type="asr",
+                provider="openai",
+                base_url="https://api.siliconflow.cn/v1",
+            ),
         ],
     )
 
@@ -230,6 +243,16 @@ async def test_service_rows_with_address_pass_the_check() -> None:
 
     assert report.failures == {}
     assert report.missing_defaults == ()
+
+
+async def test_asr_row_verdict_uses_service_label() -> None:
+    """语音识别默认行缺地址时：失败文案用中文服务名，指向配置行。"""
+    runtime = _runtime([], service_rows=[_service_row(key="xingchen-asr", model_type="asr", base_url="")])
+
+    report = await runtime.ensure_loaded()
+
+    assert report.missing_defaults == ("embedding", "rerank")
+    assert "语音识别服务 地址未配置" in report.failures["xingchen-asr"]
 
 
 async def test_aclose_releases_the_construction_layer() -> None:

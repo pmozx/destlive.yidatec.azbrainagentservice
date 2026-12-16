@@ -16,8 +16,8 @@
 
 空密钥的语义：更新时 ``api_key`` 传空串 = 沿用原值（页面只回显掩码，不能要求运维
 每次粘贴完整密钥）；新增时空串 = 无鉴权（本地 ollama / llama.cpp 常见）。模型连接信息没有
-env 回落（ADR-0009）：对话行没填地址，引用它的场景就装配失败；嵌入 / 重排序默认行没填
-地址，该服务直接 503。
+env 回落（ADR-0009）：对话行没填地址，引用它的场景就装配失败；嵌入 / 重排序 / 语音识别默认行
+没填地址，该服务直接 503。
 """
 
 import asyncio
@@ -26,7 +26,6 @@ import wave
 from time import perf_counter
 from typing import Any
 
-import httpx
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,8 +33,14 @@ from app.config.setting import settings
 from app.core.agents import PURPOSE_KB_ANSWER, build_profile
 from app.core.agents.registry import invalidate_model_config_cache
 from app.core.base_schema import PageResultSchema
-from app.core.clients import EmbeddingClient, RerankClient, get_llm_client, reset_model_clients
-from app.core.clients.base import trust_env_for_url
+from app.core.clients import (
+    AsrClient,
+    EmbeddingClient,
+    RerankClient,
+    create_asr_client,
+    get_llm_client,
+    reset_model_clients,
+)
 from app.core.clients.embedding import embedding_provider
 from app.core.clients.llm import empty_answer
 from app.core.exceptions import CustomException
@@ -331,9 +336,19 @@ class SystemModelConfigService:
         configured_timeout = _seconds(row.default_config_json.get("timeout"))
         timeout = configured_timeout if configured_timeout and configured_timeout > 0 else TEST_TIMEOUT_SECONDS
         started = perf_counter()
+        client: AsrClient | None = None
         try:
-            payload = await asyncio.wait_for(
-                _request_asr_transcription(row, label, timeout),
+            client = create_asr_client(
+                base_url=row.base_url,
+                provider=row.model_provider or "",
+                api_key=row.api_key or "",
+                model=label,
+                timeout=timeout,
+                # 测试只发一次：不重试，失败原因要快速、准确地暴露
+                max_retries=0,
+            )
+            result = await asyncio.wait_for(
+                client.transcribe(_probe_wav_bytes(), filename="probe.wav", content_type="audio/wav"),
                 timeout=TEST_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # noqa: BLE001 测试失败是结果，不是服务故障
@@ -342,9 +357,12 @@ class SystemModelConfigService:
             return SystemModelConfigTestOutSchema(
                 ok=False, model=label, latency_ms=elapsed, error=_readable_error(exc)
             )
+        finally:
+            if client is not None:
+                await client.aclose()
         elapsed = int((perf_counter() - started) * 1000)
         logger.info("语音识别模型连通性测试成功：key={} 耗时={}ms", row.model_config_key, elapsed)
-        transcript = str(payload.get("text") or "").strip()
+        transcript = (result.text or "").strip()
         return SystemModelConfigTestOutSchema(
             ok=True,
             model=label,
@@ -382,30 +400,6 @@ def _probe_wav_bytes() -> bytes:
         writer.setframerate(_ASR_PROBE_SAMPLE_RATE)
         writer.writeframes(b"\x00\x00" * frame_count)
     return buffer.getvalue()
-
-
-async def _request_asr_transcription(
-    row: SystemModelConfigModel, model_name: str, timeout: float
-) -> dict[str, Any]:
-    """按 OpenAI 兼容的 ``/audio/transcriptions`` 发一次 multipart 转写请求，返回解析后的 JSON。"""
-    base_url = (row.base_url or "").strip().rstrip("/")
-    if not base_url:
-        raise CustomException(msg="语音识别模型地址未配置：配置表 sbp_ai_system_model_config 对应行的 base_url 为空")
-    url = f"{base_url}/audio/transcriptions"
-    headers: dict[str, str] = {}
-    if row.api_key:
-        headers["Authorization"] = f"Bearer {row.api_key}"
-    files = {"file": ("probe.wav", _probe_wav_bytes(), "audio/wav")}
-    data = {"model": model_name}
-    async with httpx.AsyncClient(timeout=timeout, trust_env=trust_env_for_url(url)) as client:
-        response = await client.post(url, data=data, files=files, headers=headers)
-    if response.status_code >= 400:
-        raise CustomException(msg=f"语音转写调用失败（HTTP {response.status_code}）：{response.text[:200]}")
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise CustomException(msg=f"语音转写返回非 JSON 响应（{url}）：{response.text[:200]}") from exc
-    return payload if isinstance(payload, dict) else {"text": ""}
 
 
 def _readable_error(exc: Exception) -> str:

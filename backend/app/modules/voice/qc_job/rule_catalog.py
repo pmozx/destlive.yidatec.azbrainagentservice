@@ -5,7 +5,7 @@
 1. **不写库**：规则由 GSI 维护、AI 只拉不存，本模块不碰任何规则表；
    选版结果只返回 ``RuleSnapshot`` 供流水线一次性冻结进 ``qc_job.rule_set_snapshot``；
 2. **出站收口**：目录读取只经 ``app/core/clients/gsi_contract.py``（ADR-0013 不变量：
-   不写库、不自动重试、不缓存全局 client），本模块只负责 3 次拉取编排与目录解析；
+   不写库、不自动重试、不缓存全局 client），本模块只负责「初始 1 次 + 最多重试 3 次」拉取编排与目录解析；
 3. **共享窗口**：目录读取入口允许约 5 秒进程内共享快照（Q-05 裁决），窗口内的
    并发/连续任务复用同一份目录；``force_refresh=True`` 提供显式穿透强刷；
    连续拉取失败不回落旧快照，统一抛 ``RULE_CATALOG_UNAVAILABLE``。
@@ -36,6 +36,8 @@ _CATEGORIES_PREFIX = "categories:"
 _cache_lock = asyncio.Lock()
 _cached_document: dict[str, Any] | None = None
 _cached_at: float | None = None
+#: 共享快照的拉取时刻（墙钟）：用于判断快照是否早于任务受理、属于「可能已存在的旧快照」
+_cached_fetched_at: datetime | None = None
 
 
 class RuleCatalogError(Exception):
@@ -57,47 +59,60 @@ class _CatalogPayloadError(Exception):
 
 def reset_rule_catalog_cache() -> None:
     """清空进程内共享目录快照（测试隔离与进程内显式复位用）。"""
-    global _cache_lock, _cached_document, _cached_at
+    global _cache_lock, _cached_document, _cached_at, _cached_fetched_at
     _cache_lock = asyncio.Lock()
     _cached_document = None
     _cached_at = None
+    _cached_fetched_at = None
 
 
-def _snapshot_fresh(now: float) -> bool:
-    """判断进程内共享目录快照是否仍在有效窗口内。"""
+def _snapshot_fresh(now: float, *, min_fetched_at: datetime | None = None) -> bool:
+    """判断进程内共享目录快照是否可复用：TTL 有效，且快照拉取时刻不早于 ``min_fetched_at``。"""
     ttl = float(settings.QC_RULE_CATALOG_TTL)
     if _cached_document is None or _cached_at is None or ttl <= 0:
         return False
-    return (now - _cached_at) < ttl
+    if (now - _cached_at) >= ttl:
+        return False
+    if min_fetched_at is not None and _cached_fetched_at is not None:
+        # 快照早于任务受理：属于「可能已存在的旧快照」，不复用（同批后执行任务仍可共享同批新拉取）
+        return _cached_fetched_at >= min_fetched_at
+    return True
 
 
-async def fetch_rule_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
-    """读取 qc04 规则目录：窗口内复用进程内共享快照，失效或强刷时向 GSI 拉取。
+async def fetch_rule_catalog(
+    *, force_refresh: bool = False, min_fetched_at: datetime | None = None
+) -> dict[str, Any]:
+    """读取 qc04 规则目录：窗口内复用进程内共享快照，失效、早于受理或强刷时向 GSI 拉取。
 
-    任务首次执行（尚无冻结快照）必经本入口；窗口内的后续任务直接复用快照，
-    避免对 GSI 造成目录风暴。``force_refresh=True`` 绕过共享窗口强制拉取。
-    连续失败不回落旧快照，统一抛 ``RuleCatalogError("RULE_CATALOG_UNAVAILABLE")``。
+    任务首次执行（尚无冻结快照）必经本入口并传 ``min_fetched_at``（任务受理时刻）：
+    复用仅限拉取时刻不早于受理时刻的快照，同批后执行任务因此仍能共享同批拉取。
+    ``force_refresh=True`` 无条件绕过共享窗口强刷。连续失败不回落旧快照，
+    统一抛 ``RuleCatalogError("RULE_CATALOG_UNAVAILABLE")``。
 
     Args:
         force_refresh: 为 True 时绕过共享窗口强制向 GSI 拉取新目录。
+        min_fetched_at: 可复用的共享快照最早拉取时刻；传入任务受理时刻可避免复用旧快照。
 
     Returns:
         dict[str, Any]: 已通过基本结构校验的 RuleCatalog 数据（深拷贝，调用方可安全修改）。
     """
-    global _cached_document, _cached_at
+    global _cached_document, _cached_at, _cached_fetched_at
     now = time.monotonic()
-    if not force_refresh and _snapshot_fresh(now):
+    if not force_refresh and _snapshot_fresh(now, min_fetched_at=min_fetched_at):
         logger.debug(
             "qc04 目录复用进程内共享快照：age={:.3f}s",
             now - (_cached_at or now),
         )
         return copy.deepcopy(_cached_document)  # type: ignore[arg-type]
     async with _cache_lock:
-        if not force_refresh and _snapshot_fresh(time.monotonic()):
+        if not force_refresh and _snapshot_fresh(
+            time.monotonic(), min_fetched_at=min_fetched_at
+        ):
             return copy.deepcopy(_cached_document)  # type: ignore[arg-type]
         document = await _fetch_catalog_with_retries()
         _cached_document = document
         _cached_at = time.monotonic()
+        _cached_fetched_at = datetime.now(timezone.utc)
         return copy.deepcopy(document)
 
 
@@ -145,13 +160,23 @@ async def _fetch_catalog_with_retries() -> dict[str, Any]:
 
 
 def _parse_catalog_response(body: dict[str, Any] | None) -> dict[str, Any]:
-    """校验 qc04 外层响应并返回 RuleCatalog（data）。"""
+    """校验 qc04 外层响应并返回 RuleCatalog（data）；外层 code 兼容 200 与 0。
+
+    Args:
+        body: 出站客户端解析出的 JSON 对象；非对象或为 None 时按可重试失败。
+
+    Returns:
+        dict[str, Any]: data 部分（RuleCatalog）。
+
+    Raises:
+        _CatalogPayloadError: 外层响应码非成功码或 data 结构不合法。
+    """
     if not isinstance(body, dict):
         raise _CatalogPayloadError("响应不是 JSON 对象", retryable=True)
     code = body.get("code")
-    if code != 200:
+    if code not in (200, 0):
         retryable = isinstance(code, int) and not isinstance(code, bool) and (code >= 500 or code == 429)
-        raise _CatalogPayloadError(f"外层响应码非 200：{code}", retryable=retryable)
+        raise _CatalogPayloadError(f"外层响应码不在 {{200, 0}}：{code}", retryable=retryable)
     data = body.get("data")
     if not isinstance(data, dict):
         raise _CatalogPayloadError("data 不是对象", retryable=True)

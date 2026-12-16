@@ -168,6 +168,55 @@ export const VoiceReviewerRoleMeta = Object.freeze({
   [VoiceReviewerRole.ADMIN]: { label: '管理员', type: 'warning' },
 })
 
+/** 回调台账回调类型（后端 VOICE_QC_CALLBACK_KINDS，对应回调时的任务态） */
+export const VoiceCallbackKind = Object.freeze({
+  ACCEPTED: 'accepted',
+  RUNNING: 'running',
+  SUCCEEDED: 'succeeded',
+  FAILED: 'failed',
+  PARTIAL: 'partial',
+})
+
+export const VoiceCallbackKindMeta = Object.freeze({
+  [VoiceCallbackKind.ACCEPTED]: { label: '已受理', type: 'info' },
+  [VoiceCallbackKind.RUNNING]: { label: '处理中', type: 'warning' },
+  [VoiceCallbackKind.SUCCEEDED]: { label: '成功', type: 'success' },
+  [VoiceCallbackKind.FAILED]: { label: '失败', type: 'danger' },
+  [VoiceCallbackKind.PARTIAL]: { label: '部分成功', type: 'warning' },
+})
+
+/** 回调类型筛选项 */
+export const VoiceCallbackKindOptions = Object.freeze([
+  VoiceCallbackKind.ACCEPTED,
+  VoiceCallbackKind.RUNNING,
+  VoiceCallbackKind.SUCCEEDED,
+  VoiceCallbackKind.FAILED,
+  VoiceCallbackKind.PARTIAL,
+])
+
+/** 回调台账状态（后端 VOICE_QC_CALLBACK_STATUSES） */
+export const VoiceCallbackStatus = Object.freeze({
+  RUNNING: 'running',
+  SUCCEEDED: 'succeeded',
+  FAILED: 'failed',
+  EXHAUSTED: 'exhausted',
+})
+
+export const VoiceCallbackStatusMeta = Object.freeze({
+  [VoiceCallbackStatus.RUNNING]: { label: '进行中', type: 'warning' },
+  [VoiceCallbackStatus.SUCCEEDED]: { label: '成功', type: 'success' },
+  [VoiceCallbackStatus.FAILED]: { label: '失败', type: 'danger' },
+  [VoiceCallbackStatus.EXHAUSTED]: { label: '重试耗尽', type: 'danger' },
+})
+
+/** 回调台账状态筛选项 */
+export const VoiceCallbackStatusOptions = Object.freeze([
+  VoiceCallbackStatus.RUNNING,
+  VoiceCallbackStatus.SUCCEEDED,
+  VoiceCallbackStatus.FAILED,
+  VoiceCallbackStatus.EXHAUSTED,
+])
+
 /** 语音质检管理台本地存储键名 */
 export const VoiceStorageKey = Object.freeze({
   OPERATOR: 'agent_voice_operator',

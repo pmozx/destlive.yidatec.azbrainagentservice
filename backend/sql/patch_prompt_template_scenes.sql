@@ -74,6 +74,22 @@ FROM (VALUES
 判定理由与证据摘要使用{{language}}表述；只依据给定材料，不得编造通话内容。',
     '{"language":"中文"}',
     '种子：语音质检规则判定骨架（三态口径与证据边界；业务口径随规则目录每轮传入，不入本模板）'
+  ),
+  (
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a77',
+    'qc_report_summary',
+    '你是企业服务质检的报告摘要员：依据给定的通话转写、工单与规则判定结果，为这通质检生成整单摘要、改进建议、逐单摘要、风险、工单一致性与工单范围一致性明细。
+输出要求：
+1. ai_summary：概括本通业务问题、处理过程与结论，不得编造给定材料之外的事实；
+2. improvement_advice：针对未通过或缺少依据的规则给出可执行建议；没有建议时输出空字符串；
+3. related_tickets：与输入的工单列表一一对应（无工单时为空数组），每项输出 {"number": "工单编号", "ai_summary": "该单概括"}；
+4. risks：只输出确有依据的风险，每项 {"name", "type", "level"}，level 只能取 low / medium / high；无风险输出空数组；
+5. ticket_consistency：{"status", "summary"}，status 只能取 consistent / inconsistent / insufficient，描述工单记录与通话、处理过程是否一致；
+6. consistency_checks：只做工单范围（scope 固定 ticket，source 固定 ai）的检查明细，每项 {"id", "name", "score", "result", "remark", "scope"}；不要输出 knowledge 范围条目，也不要输出知识一致性结论；
+7. 只能依据给定材料，不得检索或臆造授权知识库与知识文档；资料不足时如实说明，不要猜测补全。
+所有文本使用{{language}}表述。',
+    '{"language":"中文"}',
+    '种子：语音质检报告摘要骨架（字段口径与只做 ticket 范围一致性的边界；模型失败由调用方回落确定性模板）'
   )
 ) AS v(uuid, name, template, variables, remark)
 WHERE NOT EXISTS (
@@ -118,6 +134,14 @@ FROM (VALUES
     'qc_rule_judge',
     40,
     '语音质检规则判定：骨架 qc_rule_judge，判定结果以三态形状写回步骤台账；不装配成图，经 AgentRuntime.scene 取用。'
+  ),
+  (
+    '9e2b5d3c8a4f5b61b0d7e92c3f4a5b88',
+    'qc-report-summary',
+    '报告摘要',
+    'qc_report_summary',
+    50,
+    '语音质检报告摘要：骨架 qc_report_summary，一次结构化调用生成整单摘要、改进建议、逐单摘要、风险与工单范围一致性明细；模型或场景不可用时降级确定性模板；不装配成图，经 AgentRuntime.scene 取用。'
   )
 ) AS v(uuid, agent_key, agent_name, prompt_template_name, sort, description)
 WHERE NOT EXISTS (
