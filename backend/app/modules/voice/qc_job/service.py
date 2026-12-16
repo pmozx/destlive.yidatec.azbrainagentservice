@@ -7,6 +7,7 @@ from typing import Any
 from app.config.setting import settings
 from app.core.database import async_session_factory
 from app.core.logger import logger
+from app.core.step_ledger import stalled_reason
 from app.modules.voice.qc_job.crud import VoiceQcJobCRUD
 from app.modules.voice.qc_job.model import (
     VOICE_QC_JOB_FAILED,
@@ -230,8 +231,7 @@ class VoiceQcJobService:
         for row in candidates:
             if row is None:
                 continue
-            minutes = limit / 60
-            reason = f"步骤「{row.step}」超过 {minutes:.0f} 分钟无任何进展，已判定为超时。"
+            reason = stalled_reason(row.step, limit, verdict="超时")
             now = datetime.now(UTC)
             async with async_session_factory() as session, session.begin():
                 finished = await VoiceQcStepCRUD(session).finish_if_attempt(

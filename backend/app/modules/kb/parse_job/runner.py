@@ -3,7 +3,8 @@
 为什么与解析能力分在两个文件：``pipeline.py`` 回答「一份文档怎么变成正文、切片、页图、
 建议」，本模块回答「一次任务怎么按步骤跑、每步落什么台账、重跑从哪一步接」。两侧只共享
 ``pipeline`` 里的函数：``parse_and_chunk`` 必须经模块属性取用——测试会替换
-``pipeline.parse_and_chunk``，值导入会让那次替换静默失效。
+``pipeline.parse_and_chunk``，值导入会让那次替换静默失效。步骤台账的生命周期顺序由
+``core.step_ledger`` 提供，这里只保留解析侧 adapter、失败码映射与进度回调。
 
 等价性约束（重构前是单个 260 行函数里的 7 个 ``if STEP_X in todo:`` 块）：
 
@@ -37,6 +38,7 @@ from app.core.logger import logger
 from app.core.rag import ChunkedDocument, chunk_params, split_text
 from app.core.rag.page_render import extract_page_map
 from app.core.rag.parsers import ParsedDocument
+from app.core.step_ledger import StepOutcome, step_run
 
 from ..parse_result.preview import preview_available
 from . import faq_extract, pipeline
@@ -52,14 +54,11 @@ from .step import (
     STEP_ARTIFACTS,
     STEP_CHUNK,
     STEP_EXTRACT,
-    STEP_FAILED,
     STEP_FAQ,
     STEP_PAGES,
     STEP_PERSIST,
     STEP_PREPROCESS,
     STEP_PROGRESS,
-    STEP_SKIPPED,
-    STEP_SUCCEEDED,
     STEP_SUGGEST,
 )
 
@@ -168,64 +167,42 @@ class ParseState:
         return state
 
 
-class _StepTracker:
-    """一步的执行句柄：``record`` 补 detail/output，``skip`` / ``degrade`` 说明没跑成的原因。
+class _ParseStepAdapter:
+    """解析侧步骤台账适配器：``start`` 返回行 id、``finish`` 按行 id 回写。"""
 
-    ``skip`` 是本步无需执行（非 PDF、对象存储未启用）；``degrade`` 是试过但失败，
-    且这一步不致命——两者都不抛，区别只在台账状态（skipped / failed）。
-    """
-
-    def __init__(self, step: str) -> None:
-        self.step = step
-        self._detail: dict[str, Any] = {}
-        self._output: dict[str, Any] | None = None
-        self._skip_reason: str | None = None
-        self._fail_reason: str | None = None
-
-    def record(
-        self,
-        *,
-        detail: dict[str, Any] | None = None,
-        output: dict[str, Any] | None = None,
-    ) -> None:
-        """补本步台账的明细与续跑快照。
+    async def begin(
+        self, *, job_id: str, attempt: int, step: str, seq: int | None = None
+    ) -> int:
+        """登记一步开始，经 ``pipeline.STEP_SERVICE`` 模块属性取用（测试会替换它）。
 
         Args:
-            detail: 台账投影里的明细字段；多次调用会合并。
-            output: 续跑快照；``None`` 表示本步没有可恢复的产物。
+            job_id: 解析任务 id。
+            attempt: 当前执行轮次。
+            step: 步骤名。
+            seq: 解析台账不记序号，忽略。
         """
-        if detail:
-            self._detail.update(detail)
-        if output is not None:
-            self._output = output
+        return await pipeline.STEP_SERVICE.start(
+            job_id=job_id, attempt=attempt, step=step
+        )
 
-    def skip(self, reason: str) -> None:
-        """标记本步无需执行。
+    async def finish(self, handle: int, outcome: StepOutcome) -> None:
+        """按行 id 回写一步终态、明细与续跑快照。
 
         Args:
-            reason: 落进台账的跳过原因。
+            handle: :meth:`begin` 返回的行 id。
+            outcome: 本步终态、明细、快照与失败原因。
         """
-        self._skip_reason = reason
+        await pipeline.STEP_SERVICE.finish(
+            handle,
+            status=outcome.status,
+            detail=outcome.detail,
+            output=outcome.output,
+            error_code=outcome.error_code,
+            error_message=outcome.error_message,
+        )
 
-    def degrade(self, reason: str) -> None:
-        """标记本步试过但失败，且不致命。
 
-        Args:
-            reason: 落进台账的降级原因。
-        """
-        self._fail_reason = reason
-
-    def outcome(self) -> tuple[str, str | None]:
-        """本步的终态与原因（失败优先于跳过）。"""
-        if self._fail_reason:
-            return STEP_FAILED, self._fail_reason
-        if self._skip_reason:
-            return STEP_SKIPPED, self._skip_reason
-        return STEP_SUCCEEDED, None
-
-    def payload(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """本步的台账明细与续跑快照。"""
-        return self._detail, self._output
+_STEP_ADAPTER = _ParseStepAdapter()
 
 
 def _error_code(exc: BaseException, step: str) -> str:
@@ -243,38 +220,27 @@ def _error_message(exc: BaseException) -> str:
 
 
 @asynccontextmanager
-async def _track_step(request: ParseRequest, step: str) -> AsyncIterator[_StepTracker]:
-    """跑一步并落台账：成功推进进度，失败写原因后原样抛出。
+async def _track_step(request: ParseRequest, step: str) -> AsyncIterator[StepOutcome]:
+    """跑一步并落台账：正常退出推进进度，失败写原因后原样抛出。
 
-    为什么用上下文管理器而不是逐步 try/except：失败原因必须「一定」落到台账上
-    （页面要能说清哪一步为什么失败），靠调用方自觉写必定有漏网的那一条。
+    生命周期顺序由 ``core.step_ledger.step_run`` 承担；这里只绑定解析侧 adapter、
+    失败码映射与成功后推进度。
     """
-    tracker = _StepTracker(step)
-    step_id = await pipeline.STEP_SERVICE.start(
-        job_id=request.job_id, attempt=request.attempt, step=step
-    )
-    try:
-        yield tracker
-    except Exception as exc:
-        # 失败也要落快照：FAQ 分段抽取的「已完成段」全在这里，重跑只补缺段
-        detail, output = tracker.payload()
-        await pipeline.STEP_SERVICE.finish(
-            step_id,
-            status=STEP_FAILED,
-            detail=detail,
-            output=output,
-            error_code=_error_code(exc, step),
-            error_message=_error_message(exc),
+
+    async def _advance_progress(_outcome: StepOutcome) -> None:
+        await pipeline.PARSE_JOB_SERVICE.update_progress(
+            request.job_id, STEP_PROGRESS[step], attempt=request.attempt
         )
-        raise
-    detail, output = tracker.payload()
-    status_name, reason = tracker.outcome()
-    await pipeline.STEP_SERVICE.finish(
-        step_id, status=status_name, detail=detail, output=output, error_message=reason
-    )
-    await pipeline.PARSE_JOB_SERVICE.update_progress(
-        request.job_id, STEP_PROGRESS[step], attempt=request.attempt
-    )
+
+    async with step_run(
+        _STEP_ADAPTER,
+        job_id=request.job_id,
+        attempt=request.attempt,
+        step=step,
+        error_mapper=lambda exc: (_error_code(exc, step), _error_message(exc)),
+        on_finished=_advance_progress,
+    ) as outcome:
+        yield outcome
 
 
 def _steps_for(resource_type: str) -> tuple[str, ...]:

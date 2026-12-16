@@ -2,6 +2,7 @@
 
 对齐 ``sbp_ai_kb_parse_step``：``attempt`` 是乐观锁，同一次尝试内一个 step 只有一行；
 ``output`` 只存续跑投影（不含正文），看门狗按 ``status='running'`` 的部分索引扫超时。
+步骤状态常量与「已走完」集合收在 ``core.step_ledger``，本文件只声明 voice 域步骤表与表结构。
 """
 
 from datetime import UTC, datetime
@@ -12,11 +13,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import ModelMixin
+from app.core.step_ledger import STEP_FAILED, STEP_RUNNING, STEP_SKIPPED, STEP_SUCCEEDED
 
-STEP_RUNNING = "running"
-STEP_SUCCEEDED = "succeeded"
-STEP_FAILED = "failed"
-STEP_SKIPPED = "skipped"
 VOICE_QC_STEP_STATUSES: tuple[str, ...] = (STEP_RUNNING, STEP_SUCCEEDED, STEP_FAILED, STEP_SKIPPED)
 
 #: 首版八步（顺序即执行顺序）；``judge_rules`` 是逐规则判定的合集，不按 rule_id 拆行

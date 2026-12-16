@@ -25,12 +25,15 @@ from app.core.base_crud import CRUDBase
 from app.core.base_model import MappedBase
 from app.core.database import async_session_factory
 from app.core.query import Condition, Query
+from app.core.step_ledger import (
+    STEP_FAILED,
+    STEP_RUNNING,
+    STEP_SKIPPED,
+    STEP_SUCCEEDED,
+    pick_stalled,
+)
 
 # 步骤状态：running 只出现在最后一行；非致命步骤失败也记 failed，靠 fatal 区分是否中断任务
-STEP_RUNNING = "running"
-STEP_SUCCEEDED = "succeeded"
-STEP_FAILED = "failed"
-STEP_SKIPPED = "skipped"
 PARSE_STEP_STATUSES: tuple[str, ...] = (STEP_RUNNING, STEP_SUCCEEDED, STEP_FAILED, STEP_SKIPPED)
 
 # 步骤口径（顺序即执行顺序）：``preprocess`` 把 Office 转成 PDF / 文本归一；
@@ -246,19 +249,22 @@ class KbParseStepService:
         return {}
 
     async def stalled_step(self, job_id: str, *, timeout_seconds: float) -> KbParseStepModel | None:
-        """返回该任务最早一条「running 且已超时」的步骤；没有则 None（看门狗用）。"""
+        """返回该任务最早一条「running 且已超时」的步骤；没有则 None（看门狗用）。
+
+        Args:
+            job_id: 解析任务 id。
+            timeout_seconds: 允许无进展的最长秒数，超过即视为卡死。
+
+        Returns:
+            KbParseStepModel | None: 最早的超时步骤行；没有超时行时为 None。
+        """
         async with async_session_factory() as session:
             rows = await KbParseStepCRUD(session).get_list(
                 job_id=job_id,
                 status=STEP_RUNNING,
                 order_by=[("id", "asc")],
-                limit=1,
             )
-        if not rows:
-            return None
-        row = rows[0]
-        elapsed = (datetime.now(UTC) - row.started_time).total_seconds()
-        return row if elapsed > timeout_seconds else None
+        return pick_stalled(rows, now=datetime.now(UTC), timeout_seconds=timeout_seconds)
 
     async def completed_before(
         self,

@@ -98,6 +98,10 @@
 
 **一轮问答编排（chat turn）** —— 一次问答从检索到落库的完整推进：快照 → 检索（预算 + 心跳）→ 二判 → 生成或拒答 → 引用投影 → 落库与指标。唯一实现落在 `app/modules/kb/chat/turn.py` 的 `run_turn`，对出口产出传输中立事件（阶段 / 心跳 / 增量 / 答案就绪 / 完成）；`service.py` 的两个出口只是薄 adapter：同步只读 `Completed.outcome.turn`，流式把事件映射为 `sse.py` 的帧并把异常映射成错误帧，`meta` / `done` 载荷与 `done_body` 也只在流式 adapter。IO 步骤以 `TurnSteps` 由门面在调用时绑定，不在这里 import `service.py` 的模块级名字——否则既有测试的 monkeypatch 会静默失效（同解析流水线「执行编排」词条）。
 
+## 共享骨架
+
+**步骤台账（step ledger）** —— 解析任务（`sbp_ai_kb_parse_step`）与语音质检（`sbp_ai_voice_qc_step`）两条手写流水线共用的步骤状态骨架，落在 `app/core/step_ledger.py`：状态口径（`running` / `succeeded` / `failed` / `skipped` 与「已走完」集合 `DONE_STATUSES` 含跳过）、单步生命周期（`step_run` + `StepOutcome`：开始建行 → 成功/跳过/非致命失败回写 → 异常先映射失败码回写 `failed` 再原样抛出，异常路径保留已记明细与续跑快照）、续跑首个未走完位置的通用扫描、看门狗共用的超时判定与原因文案模板（「步骤「X」超过 N 分钟无任何进展，已判定为卡死/超时。」）。**不共享**表与 CRUD、字段集差异、领域续跑守卫与快照恢复、失败码映射与看门狗触发入口——这些由各自 runner 的薄 adapter（`StepLedgerAdapter` 的 `begin` / `finish`）和域内 service 保留。
+
 ## 解析流水线
 
 **执行编排（run orchestration）** —— 一次解析任务「按什么顺序跑、每步落什么台账、重跑从哪一步接」。落在 `app/modules/kb/parse_job/runner.py`，与**解析能力**（`pipeline.py`：一份文档怎么变成正文、切片、页图、建议）分成两个文件。两侧只共享 `pipeline` 的公开函数，且 `parse_and_chunk` 必须经模块属性取用——测试会替换它，值导入会让那次替换静默失效。

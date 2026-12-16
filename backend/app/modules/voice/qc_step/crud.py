@@ -1,6 +1,5 @@
 """语音质检步骤台账数据层（三层：内部支撑，消费方 service 直接调用本 CRUD）。"""
 
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -9,18 +8,15 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_crud import CRUDBase
-from app.core.query import Condition, Query
 
 from .model import (
-    STEP_FAILED,
     STEP_RUNNING,
-    STEP_SUCCEEDED,
     VoiceQcStepModel,
 )
 
 
 class VoiceQcStepCRUD(CRUDBase[VoiceQcStepModel, BaseModel, BaseModel]):
-    """步骤台账数据层：按轮次回读、续跑快照投影与看门狗超时扫描。"""
+    """步骤台账数据层：按轮次回读、乐观锁回写与看门狗超时扫描。"""
 
     def __init__(self, db: AsyncSession) -> None:
         super().__init__(model=VoiceQcStepModel, db=db)
@@ -121,86 +117,3 @@ class VoiceQcStepCRUD(CRUDBase[VoiceQcStepModel, BaseModel, BaseModel]):
             ],
         )
         return list(rows)
-
-    async def last_output(self, job_id: str, *, step: str, attempt: int) -> dict[str, Any]:
-        """取 ``attempt`` 之前该步骤最近一次留下的续跑快照；没有则空字典。
-
-        Args:
-            job_id: 关联任务 ID。
-            step: 八步枚举之一。
-            attempt: 当前轮次；只取比它更早的轮次。
-
-        Returns:
-            dict[str, Any]: 该步骤最近一份非空快照；没有时为空字典。
-        """
-        rows = await self.get_list(
-            job_id=job_id,
-            step=step,
-            order_by=[("attempt", "desc"), ("id", "desc")],
-            raw_filters=[self.model.attempt < attempt],
-        )
-        for row in rows:
-            if row.output:
-                return dict(row.output)
-        return {}
-
-    async def completed_before(
-        self,
-        job_id: str,
-        *,
-        attempt: int,
-        steps: Sequence[str],
-    ) -> tuple[bool, dict[str, dict[str, Any]]]:
-        """判断前序步骤在 ``attempt`` 之前最近一轮是否全部走完，并返回可用快照。
-
-        Args:
-            job_id: 关联任务 ID。
-            attempt: 当前轮次；只回看更早的轮次。
-            steps: 需要确认已走完的前序步骤名。
-
-        Returns:
-            tuple[bool, dict[str, dict[str, Any]]]: 是否全部走完 + succeeded 步骤的非空快照表。
-        """
-        if not steps:
-            return True, {}
-        rows = await self.get_list(
-            job_id=job_id,
-            query=Query.empty().with_condition("step", Condition.in_(tuple(steps))),
-            order_by=[("attempt", "asc"), ("id", "asc")],
-            raw_filters=[self.model.attempt < attempt],
-        )
-        if not rows:
-            return False, {}
-        prev = rows[-1].attempt
-        latest = {row.step: row for row in rows if row.attempt == prev}
-        for step in steps:
-            row = latest.get(step)
-            if row is None or row.status in (STEP_FAILED, STEP_RUNNING):
-                return False, {}
-        outputs = {
-            step: dict(row.output or {})
-            for step, row in latest.items()
-            if row.status == STEP_SUCCEEDED and row.output
-        }
-        return True, outputs
-
-    async def first_unfinished(self, job_id: str, *, attempt: int) -> str | None:
-        """返回上一轮（``attempt``）第一个 failed / running 的步骤；全走完返回 None。
-
-        Args:
-            job_id: 关联任务 ID。
-            attempt: 要检查的执行轮次。
-
-        Returns:
-            str | None: 最早未走完的步骤名；没有则 None。
-        """
-        rows = await self.get_list(
-            job_id=job_id,
-            attempt=attempt,
-            query=Query.empty().with_condition(
-                "status", Condition.in_((STEP_FAILED, STEP_RUNNING))
-            ),
-            order_by=[("seq", "asc"), ("id", "asc")],
-            limit=1,
-        )
-        return rows[0].step if rows else None

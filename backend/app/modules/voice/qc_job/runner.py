@@ -3,6 +3,7 @@
 三条硬边界：
 
 1. 每步进入时在 ``sbp_ai_voice_qc_step`` 建一行 ``running``，退出时带 ``attempt`` 乐观锁回写终态；
+   步骤生命周期顺序复用 ``core.step_ledger``，这里只保留 voice 域 adapter、失败码映射与续跑边界；
 2. 规则判定走 ``qc-rule-judge`` 场景注入缝（S3）取模板发布版，规则目录与选版冻结见 ``rule_catalog.py``；
 3. 出站回调只经 ``core/clients/gsi_contract.py``（ADR-0013），本模块负责落 ``qc_callback_ledger``。
 """
@@ -20,6 +21,11 @@ from app.core.clients import gsi_contract
 from app.core.database import async_session_factory
 from app.core.exceptions import CustomException
 from app.core.logger import logger
+from app.core.step_ledger import (
+    StepOutcome,
+    first_unfinished_index,
+    step_run,
+)
 from app.modules.voice.qc_callback_ledger.crud import VoiceQcCallbackLedgerCRUD
 from app.modules.voice.qc_callback_ledger.model import (
     CALLBACK_KIND_ACCEPTED,
@@ -51,12 +57,10 @@ from app.modules.voice.qc_step.model import (
     STEP_ASR,
     STEP_BUILD_REPORT,
     STEP_DISPATCH_CALLBACK,
-    STEP_FAILED,
     STEP_FETCH_RECORDING,
     STEP_GET_RULE_CATALOG,
     STEP_JUDGE_RULES,
     STEP_SELECT_RELEASE,
-    STEP_SKIPPED,
     STEP_SUCCEEDED,
     VOICE_QC_STEPS,
 )
@@ -139,33 +143,64 @@ def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
     return default_code, message
 
 
-async def _finish_step(job: VoiceQcJobSnapshot, step: str, outcome: dict[str, Any]) -> None:
-    """带 attempt 乐观锁回写一步台账终态。"""
-    async with async_session_factory() as session, session.begin():
-        updated = await VoiceQcStepCRUD(session).finish_if_attempt(
-            job_id=job.job_id,
-            attempt=job.attempt,
-            step=step,
-            values={
-                "status": outcome["status"],
-                "output": outcome["output"],
-                "error_code": outcome["error_code"],
-                "error_message": outcome["error_message"],
-                "finished_time": datetime.now(UTC),
-            },
-        )
-    if not updated:
-        logger.warning(
-            "qc_step 乐观锁回写未命中：job_id={} attempt={} step={}",
-            job.job_id,
-            job.attempt,
-            step,
-        )
+class _VoiceStepAdapter:
+    """语音侧步骤台账适配器：自开短事务建行，退出时按 ``attempt`` 乐观锁回写。"""
+
+    async def begin(
+        self, *, job_id: str, attempt: int, step: str, seq: int | None = None
+    ) -> tuple[str, int, str]:
+        """登记一步开始（running），返回按 ``(job_id, attempt, step)`` 定位的句柄。
+
+        Args:
+            job_id: 关联 qc_job.job_id。
+            attempt: 当前执行轮次。
+            step: 八步枚举之一。
+            seq: 步骤序号（语音台账必填）。
+        """
+        async with async_session_factory() as session, session.begin():
+            await VoiceQcStepCRUD(session).create(
+                VoiceQcStepCreateSchema(
+                    job_id=job_id, attempt=attempt, step=step, seq=seq
+                )
+            )
+        return job_id, attempt, step
+
+    async def finish(self, handle: tuple[str, int, str], outcome: StepOutcome) -> None:
+        """带 attempt 乐观锁回写一步终态；未命中（被新轮次接管）只告警。
+
+        Args:
+            handle: :meth:`begin` 返回的 ``(job_id, attempt, step)``。
+            outcome: 本步终态、续跑快照与失败原因。
+        """
+        job_id, attempt, step = handle
+        async with async_session_factory() as session, session.begin():
+            updated = await VoiceQcStepCRUD(session).finish_if_attempt(
+                job_id=job_id,
+                attempt=attempt,
+                step=step,
+                values={
+                    "status": outcome.status,
+                    "output": outcome.output,
+                    "error_code": outcome.error_code,
+                    "error_message": outcome.error_message,
+                    "finished_time": datetime.now(UTC),
+                },
+            )
+        if not updated:
+            logger.warning(
+                "qc_step 乐观锁回写未命中：job_id={} attempt={} step={}",
+                job_id,
+                attempt,
+                step,
+            )
+
+
+_STEP_ADAPTER = _VoiceStepAdapter()
 
 
 @asynccontextmanager
-async def _track_step(job: VoiceQcJobSnapshot, step: str, seq: int) -> AsyncIterator[dict[str, Any]]:
-    """登记一步开始（running），正常或异常退出都回写该步终态。
+async def _track_step(job: VoiceQcJobSnapshot, step: str, seq: int) -> AsyncIterator[StepOutcome]:
+    """跑一步并落台账：把任务键与失败码映射接到共享步骤生命周期。
 
     Args:
         job: 任务快照（取 job_id 与 attempt）。
@@ -173,28 +208,17 @@ async def _track_step(job: VoiceQcJobSnapshot, step: str, seq: int) -> AsyncIter
         seq: 步骤序号。
 
     Returns:
-        AsyncIterator[dict[str, Any]]: 可写的步骤产出字典（status / output / error_code / error_message）。
+        AsyncIterator[StepOutcome]: 可写的步骤产出句柄（status / output / error_code / error_message）。
     """
-    async with async_session_factory() as session, session.begin():
-        await VoiceQcStepCRUD(session).create(
-            VoiceQcStepCreateSchema(job_id=job.job_id, attempt=job.attempt, step=step, seq=seq)
-        )
-    outcome: dict[str, Any] = {
-        "status": STEP_SUCCEEDED,
-        "output": None,
-        "error_code": None,
-        "error_message": None,
-    }
-    try:
+    async with step_run(
+        _STEP_ADAPTER,
+        job_id=job.job_id,
+        attempt=job.attempt,
+        step=step,
+        seq=seq,
+        error_mapper=lambda exc: _failure_of(exc, step),
+    ) as outcome:
         yield outcome
-    except Exception as exc:
-        error_code, error_message = _failure_of(exc, step)
-        outcome["status"] = STEP_FAILED
-        outcome["error_code"] = error_code
-        outcome["error_message"] = error_message
-        await _finish_step(job, step, outcome)
-        raise
-    await _finish_step(job, step, outcome)
 
 
 def _frozen_snapshot_rules(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | None:
@@ -426,15 +450,16 @@ async def _step_fetch_recording(state: _RunState, seq: int) -> None:
     async with _track_step(job, STEP_FETCH_RECORDING, seq) as outcome:
         recording = job.recording
         if not recording:
-            outcome["status"] = STEP_SKIPPED
-            outcome["error_message"] = "无可用录音（recording 为空），跳过录音拉取。"
+            outcome.skip("无可用录音（recording 为空），跳过录音拉取。")
             return
-        outcome["output"] = {
-            "call_id": recording.get("call_id") or job.call_id,
-            "format": recording.get("format"),
-            "duration_sec": recording.get("duration_sec"),
-            "storage_type": recording.get("storage_type"),
-        }
+        outcome.record(
+            output={
+                "call_id": recording.get("call_id") or job.call_id,
+                "format": recording.get("format"),
+                "duration_sec": recording.get("duration_sec"),
+                "storage_type": recording.get("storage_type"),
+            }
+        )
 
 
 async def _step_asr(state: _RunState, seq: int) -> None:
@@ -448,10 +473,9 @@ async def _step_asr(state: _RunState, seq: int) -> None:
     async with _track_step(job, STEP_ASR, seq) as outcome:
         transcript = (job.transcript or "").strip()
         if not transcript:
-            outcome["status"] = STEP_SKIPPED
-            outcome["error_message"] = "无可用转写文本（ASR 接入在后续票据），跳过转写。"
+            outcome.skip("无可用转写文本（ASR 接入在后续票据），跳过转写。")
             return
-        outcome["output"] = {"transcript_chars": len(transcript)}
+        outcome.record(output={"transcript_chars": len(transcript)})
 
 
 async def _step_get_rule_catalog(state: _RunState, seq: int) -> None:
@@ -467,18 +491,22 @@ async def _step_get_rule_catalog(state: _RunState, seq: int) -> None:
         if frozen_rules is not None:
             state.rule_snapshot = dict(job.rule_set_snapshot or {})
             state.catalog = frozen_rules
-            outcome["output"] = {
-                "rule_count": len(state.catalog),
-                "source": "frozen_snapshot",
-            }
+            outcome.record(
+                output={
+                    "rule_count": len(state.catalog),
+                    "source": "frozen_snapshot",
+                }
+            )
             return
         document = await fetch_rule_catalog()
         state.catalog_document = document
-        outcome["output"] = {
-            "generated_at": document.get("generated_at"),
-            "source": "qc04",
-            "team_count": len(document.get("teams") or []),
-        }
+        outcome.record(
+            output={
+                "generated_at": document.get("generated_at"),
+                "source": "qc04",
+                "team_count": len(document.get("teams") or []),
+            }
+        )
 
 
 async def _step_select_release(state: _RunState, seq: int) -> None:
@@ -496,12 +524,14 @@ async def _step_select_release(state: _RunState, seq: int) -> None:
             if not release_id:
                 raise _StepFailure("RULE_RELEASE_NOT_FOUND", "预选规则版本不存在")
             state.release_id = release_id
-            outcome["output"] = {
-                "category_count": len(frozen.get("categories") or []),
-                "release_id": release_id,
-                "rule_count": len(state.catalog),
-                "source": "frozen_snapshot",
-            }
+            outcome.record(
+                output={
+                    "category_count": len(frozen.get("categories") or []),
+                    "release_id": release_id,
+                    "rule_count": len(state.catalog),
+                    "source": "frozen_snapshot",
+                }
+            )
             return
         if state.catalog_document is None:
             raise _StepFailure(DEFAULT_FAILURE_CODE, DEFAULT_FAILURE_MESSAGE)
@@ -518,12 +548,14 @@ async def _step_select_release(state: _RunState, seq: int) -> None:
         state.rule_snapshot = snapshot
         state.release_id = release_id
         state.catalog = [dict(rule) for rule in snapshot.get("rules") or []]
-        outcome["output"] = {
-            "category_count": len(snapshot.get("categories") or []),
-            "release_id": release_id,
-            "rule_count": len(state.catalog),
-            "source": snapshot.get("source"),
-        }
+        outcome.record(
+            output={
+                "category_count": len(snapshot.get("categories") or []),
+                "release_id": release_id,
+                "rule_count": len(state.catalog),
+                "source": snapshot.get("source"),
+            }
+        )
 
 
 async def _step_judge_rules(state: _RunState, seq: int) -> None:
@@ -551,7 +583,7 @@ async def _step_judge_rules(state: _RunState, seq: int) -> None:
             rendered,
             rule_snapshot=state.rule_snapshot,
         )
-        outcome["output"] = {"template": assets.label, "rule_results": state.rule_results}
+        outcome.record(output={"template": assets.label, "rule_results": state.rule_results})
 
 
 async def _step_aggregate(state: _RunState, seq: int) -> None:
@@ -571,11 +603,13 @@ async def _step_aggregate(state: _RunState, seq: int) -> None:
         )
         state.assessment = assessment
         await _save_result(state, assessment)
-        outcome["output"] = {
-            "total_score": assessment.total_score,
-            "scoring_status": assessment.scoring_status,
-            "final_grade": assessment.final_grade,
-        }
+        outcome.record(
+            output={
+                "total_score": assessment.total_score,
+                "scoring_status": assessment.scoring_status,
+                "final_grade": assessment.final_grade,
+            }
+        )
 
 
 async def _step_build_report(state: _RunState, seq: int) -> None:
@@ -598,7 +632,7 @@ async def _step_build_report(state: _RunState, seq: int) -> None:
             )
             state.assessment = assessment
         report_id = await _save_report(job, assessment.report)
-        outcome["output"] = {"report_id": report_id, "ticket_count": len(job.tickets or [])}
+        outcome.record(output={"report_id": report_id, "ticket_count": len(job.tickets or [])})
 
 
 async def _step_dispatch_callback(state: _RunState, seq: int) -> None:
@@ -620,10 +654,12 @@ async def _step_dispatch_callback(state: _RunState, seq: int) -> None:
         callback_status, response_code = await _dispatch_terminal_callback(
             job, body, kind=CALLBACK_KIND_SUCCEEDED
         )
-        outcome["output"] = {
-            "callback_status": callback_status,
-            "response_code": response_code,
-        }
+        outcome.record(
+            output={
+                "callback_status": callback_status,
+                "response_code": response_code,
+            }
+        )
 
 
 _STEP_HANDLERS: dict[str, Callable[[_RunState, int], Awaitable[None]]] = {
@@ -693,13 +729,9 @@ async def _plan_resume(
         int: 本轮起始步骤下标（0 从头全量执行，len(VOICE_QC_STEPS) 表示只收尾）。
     """
     by_step = {row.step: row for row in previous_rows}
-    done_statuses = (STEP_SUCCEEDED, STEP_SKIPPED)
-    index = len(VOICE_QC_STEPS)
-    for position, step in enumerate(VOICE_QC_STEPS):
-        row = by_step.get(step)
-        if row is None or row.status not in done_statuses:
-            index = position
-            break
+    index = first_unfinished_index(
+        VOICE_QC_STEPS, {row.step: row.status for row in previous_rows}
+    )
     while index > 0:
         if index >= 3 and _frozen_snapshot_rules(job.rule_set_snapshot) is None:
             index = 2

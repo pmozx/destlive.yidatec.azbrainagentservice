@@ -33,6 +33,7 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.query import PageRequest, Query
 from app.core.rag.page_render import PdfPageOutOfRangeError, render_pdf_page
+from app.core.step_ledger import stalled_reason
 
 from ..document_preview.artifacts import archive_publication_pdf, publication_archive_available
 from ..parse_result.crud import KbParseResultCRUD
@@ -290,8 +291,7 @@ class KbParseJobAdminService:
         stalled = await STEP_SERVICE.stalled_step(job_id, timeout_seconds=limit)
         if stalled is None:
             return
-        minutes = limit / 60
-        reason = f"步骤「{stalled.step}」超过 {minutes:.0f} 分钟无任何进展，已判定为卡死。"
+        reason = stalled_reason(stalled.step, limit, verdict="卡死")
         logger.warning("解析任务步骤卡死，改判失败：job_id={} step={} attempt={}", job_id, stalled.step, stalled.attempt)
         await STEP_SERVICE.finish(stalled.id, status=STEP_FAILED, error_code="STEP_STALLED", error_message=reason)
         await PARSE_JOB_SERVICE.fail(job_id, error_code=PARSE_STALLED, error_message=reason, attempt=job.attempt)
