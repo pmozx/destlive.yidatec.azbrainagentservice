@@ -76,6 +76,7 @@ def test_startup_step_order_is_pinned() -> None:
         "关键词 GIN 索引",
         "接口审计过期清理",
         "中断解析任务改判",
+        "中断质检任务续跑",
         "MinerU 解析器",
         "LibreOffice 探测",
         "对象存储桶",

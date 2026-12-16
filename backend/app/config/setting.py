@@ -244,6 +244,13 @@ class Settings(BaseSettings):
             "任务会永远停在某一步，页面读取详情时据此改判失败并允许从该步重跑"
         ),
     )
+    QC_STEP_STALL_SECONDS: float = Field(
+        default=1800.0,
+        description=(
+            "语音质检单步无进展多久判定为超时（秒，默认 30 分钟）：看门狗据此扫描 running "
+            "步骤并改判任务失败（JOB_TIMEOUT），查询任务状态时惰性触发"
+        ),
+    )
     PARSE_MAX_FILE_BYTES: int = Field(
         default=200 * 1024 * 1024,
         description=(

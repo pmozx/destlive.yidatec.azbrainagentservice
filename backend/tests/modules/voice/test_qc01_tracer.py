@@ -8,9 +8,11 @@
 - **S3**：``qc-rule-judge`` 场景换成夹具发布版，记录取场景与 ``{{language}}`` 渲染入参。
 """
 
+import asyncio
 import copy
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -3620,3 +3622,519 @@ async def test_qc02_idempotency_event_scope_and_request_id_fallback(monkeypatch)
         }
     finally:
         await _cleanup_qc_jobs([job_id], event_id, request_id, missing_event)
+
+
+def _qc_job_create_schema(job_id: str, *, options: dict[str, Any] | None = None) -> Any:
+    """按 qc01 投影口径构造预置任务的入库字段（与 controller 受理时一致）。"""
+    from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
+
+    payload = _qc_batch_payload(job_id)
+    job = payload["jobs"][0]
+    task_input = job["input"]
+    return VoiceQcJobCreateSchema(
+        job_id=job_id,
+        batch_id=payload["batch_id"],
+        result_id=job["result_id"],
+        interaction_id=job["interaction_id"],
+        call_id=job["call_id"],
+        bus_team_id=task_input["bus_team_id"],
+        callback_url=payload["callback_url"],
+        tickets=task_input["tickets"],
+        interaction=task_input["interaction"],
+        assignment_context=task_input["assignment_context"],
+        recording=task_input["recording"],
+        options=task_input["options"] if options is None else options,
+        scoring_policy=task_input["scoring_policy"],
+    )
+
+
+async def _preset_qc_job(
+    job_id: str,
+    *,
+    status: str = "running",
+    attempt: int = 1,
+    options: dict[str, Any] | None = None,
+    rule_release_id: str | None = None,
+    rule_set_snapshot: dict[str, Any] | None = None,
+) -> None:
+    """预置一条未终态任务行（模拟进程中断现场），不触发流水线。"""
+    from sqlalchemy import update
+
+    from app.core.database import async_session_factory
+    from app.modules.voice.qc_job.model import VoiceQcJobModel
+    from app.modules.voice.qc_job.service import VoiceQcJobService
+
+    await VoiceQcJobService().accept_job(_qc_job_create_schema(job_id, options=options))
+    async with async_session_factory() as session, session.begin():
+        await session.execute(
+            update(VoiceQcJobModel)
+            .where(VoiceQcJobModel.job_id == job_id)
+            .values(
+                status=status,
+                attempt=attempt,
+                rule_release_id=rule_release_id,
+                rule_set_snapshot=copy.deepcopy(rule_set_snapshot),
+            )
+        )
+
+
+async def _copy_step_rows(
+    job_id: str,
+    source_steps: list[Any],
+    *,
+    attempt: int = 1,
+    up_to: int | None = None,
+) -> None:
+    """把基线任务的步骤台账克隆到预置任务上（含续跑快照），模拟半途中断现场。"""
+    from app.core.database import async_session_factory
+    from app.modules.voice.qc_step.model import VoiceQcStepModel
+
+    selected = source_steps if up_to is None else source_steps[:up_to]
+    async with async_session_factory() as session, session.begin():
+        for row in selected:
+            session.add(
+                VoiceQcStepModel(
+                    job_id=job_id,
+                    attempt=attempt,
+                    step=row.step,
+                    seq=row.seq,
+                    status=row.status,
+                    output=copy.deepcopy(row.output),
+                    error_code=row.error_code,
+                    error_message=row.error_message,
+                    started_time=row.started_time,
+                    finished_time=row.finished_time,
+                )
+            )
+
+
+async def _copy_result_and_report(
+    job_id: str, baseline_rows: dict[str, Any], *, result_id: str
+) -> None:
+    """把基线任务的结果与报告克隆到预置任务上（模拟已落库的 aggregate / build_report）。"""
+    from app.core.database import async_session_factory
+    from app.modules.voice.qc_report.model import VoiceQcReportModel
+    from app.modules.voice.qc_result.model import VoiceQcResultModel
+
+    source_result = baseline_rows["result"]
+    source_report = baseline_rows["report"]
+    async with async_session_factory() as session, session.begin():
+        session.add(
+            VoiceQcResultModel(
+                job_id=job_id,
+                result_id=result_id,
+                status=source_result.status,
+                scoring_status=source_result.scoring_status,
+                total_score=source_result.total_score,
+                final_grade=source_result.final_grade,
+                rule_results=copy.deepcopy(source_result.rule_results),
+                category_results=copy.deepcopy(source_result.category_results),
+                summary=copy.deepcopy(source_result.summary),
+                related_tickets=copy.deepcopy(source_result.related_tickets),
+                defects=copy.deepcopy(source_result.defects),
+                risks=copy.deepcopy(source_result.risks),
+                undetermined=copy.deepcopy(source_result.undetermined),
+                improvement_advice=source_result.improvement_advice,
+                consistency_checks=copy.deepcopy(source_result.consistency_checks),
+                review_status=source_result.review_status,
+            )
+        )
+        session.add(
+            VoiceQcReportModel(
+                job_id=job_id,
+                report_id=f"report-{job_id}",
+                result_id=result_id,
+                interaction_id=source_report.interaction_id,
+                bus_team_id=source_report.bus_team_id,
+                payload=copy.deepcopy(source_report.payload),
+            )
+        )
+
+
+async def _insert_running_step(
+    job_id: str, *, step: str, seq: int, started_time: datetime, attempt: int = 1
+) -> None:
+    """直接落一行卡在 running 的步骤台账（看门狗用例的超时现场）。"""
+    from app.core.database import async_session_factory
+    from app.modules.voice.qc_step.model import VoiceQcStepModel
+
+    async with async_session_factory() as session, session.begin():
+        session.add(
+            VoiceQcStepModel(
+                job_id=job_id,
+                attempt=attempt,
+                step=step,
+                seq=seq,
+                status="running",
+                started_time=started_time,
+                finished_time=None,
+            )
+        )
+
+
+async def _trigger_qc_startup_recovery() -> None:
+    """走真实启动步骤表里的「中断质检任务续跑」入口，不直接调内部恢复函数。"""
+    from app.startup import STARTUP_STEPS, run_startup
+
+    step = next(item for item in STARTUP_STEPS if item.name == "中断质检任务续跑")
+    await run_startup([step])
+
+
+async def _get_qc_status(job_id: str) -> httpx.Response:
+    """S1：带签名执行 qc02 状态查询。"""
+    path = f"/v1/voice/qc/jobs/{job_id}"
+    return await call("GET", path, headers=_signed_headers("GET", path))
+
+
+@requires_db
+async def test_qc07_resume_skips_completed_steps_and_runs_from_breakpoint(monkeypatch) -> None:
+    """S1+S2+S3：预置前五步台账与冻结快照，启动清扫从 aggregate 续跑、不重做已完成步骤。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    baseline_id = f"qc-base-{uuid.uuid4().hex[:10]}"
+    resume_id = f"qc-resume-{uuid.uuid4().hex[:10]}"
+    try:
+        baseline_response = await _post_qc(_body(_qc_batch_payload(baseline_id)))
+        assert baseline_response.status_code == 200
+        assert baseline_response.json()["data"] == {"accepted": 1, "rejected": []}
+        baseline_rows = await _fetch_qc_rows(baseline_id)
+        baseline_job = baseline_rows["job"]
+        assert baseline_job.status == "succeeded"
+
+        outbound.clear()
+        events.clear()
+        events.llm_calls.clear()
+
+        await _preset_qc_job(
+            resume_id,
+            status="running",
+            attempt=1,
+            rule_release_id=baseline_job.rule_release_id,
+            rule_set_snapshot=baseline_job.rule_set_snapshot,
+        )
+        await _copy_step_rows(resume_id, baseline_rows["steps"], attempt=1, up_to=5)
+
+        await _trigger_qc_startup_recovery()
+
+        rows = await _fetch_qc_rows(resume_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.attempt == 2
+        assert job.error_code is None and job.error_message is None
+        assert job.finished_time is not None
+        assert job.rule_release_id == baseline_job.rule_release_id
+        assert job.rule_set_snapshot == baseline_job.rule_set_snapshot
+
+        old_steps = [step for step in rows["steps"] if step.attempt == 1]
+        new_steps = [step for step in rows["steps"] if step.attempt == 2]
+        assert [step.step for step in old_steps] == list(VOICE_QC_STEPS[:5])
+        assert [step.step for step in new_steps] == list(VOICE_QC_STEPS[5:])
+        assert [step.seq for step in new_steps] == [6, 7, 8]
+        assert all(step.status == "succeeded" for step in new_steps)
+        assert new_steps[0].output == baseline_rows["steps"][5].output
+        assert new_steps[1].output == {
+            "report_id": f"report-{resume_id}",
+            "ticket_count": 1,
+        }
+        assert new_steps[2].output == {
+            "callback_status": "succeeded",
+            "response_code": 200,
+        }
+
+        assert _catalog_requests(outbound) == []
+        assert _callback_requests(outbound, status="accepted") == []
+        assert _callback_requests(outbound, status="running") == []
+        terminal = _callback_requests(outbound, status="succeeded", job_id=resume_id)
+        assert len(terminal) == 1
+        assert len(outbound) == 1
+        assert events == []
+        assert events.llm_calls == []
+        assert _ledger_kinds(rows) == [("succeeded", "succeeded", 1)]
+
+        base_result = baseline_rows["result"]
+        result = rows["result"]
+        assert result is not None
+        assert result.result_id == f"result-{resume_id}"
+        assert result.status == base_result.status
+        assert result.scoring_status == base_result.scoring_status
+        assert float(result.total_score) == float(base_result.total_score)
+        assert result.final_grade == base_result.final_grade
+        assert result.rule_results == base_result.rule_results
+        assert result.category_results == base_result.category_results
+        report = rows["report"]
+        assert report is not None
+        assert report.report_id == f"report-{resume_id}"
+        assert report.result_id == f"result-{resume_id}"
+        assert report.payload["job_id"] == resume_id
+        assert report.payload["rule_results"] == base_result.rule_results
+    finally:
+        await _cleanup_qc_jobs([baseline_id, resume_id])
+
+
+@requires_db
+async def test_qc07_resume_all_steps_done_only_completes_without_duplicate_work(monkeypatch) -> None:
+    """S1+S2：八步台账与结果/报告都在时，续跑只收尾任务、不新增步骤行也不重发回调。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    baseline_id = f"qc-base-{uuid.uuid4().hex[:10]}"
+    resume_id = f"qc-resume-{uuid.uuid4().hex[:10]}"
+    try:
+        baseline_response = await _post_qc(_body(_qc_batch_payload(baseline_id)))
+        assert baseline_response.status_code == 200
+        baseline_rows = await _fetch_qc_rows(baseline_id)
+        baseline_job = baseline_rows["job"]
+        assert baseline_job.status == "succeeded"
+        outbound.clear()
+
+        await _preset_qc_job(
+            resume_id,
+            status="running",
+            attempt=1,
+            rule_release_id=baseline_job.rule_release_id,
+            rule_set_snapshot=baseline_job.rule_set_snapshot,
+        )
+        await _copy_step_rows(resume_id, baseline_rows["steps"], attempt=1)
+        await _copy_result_and_report(
+            resume_id, baseline_rows, result_id=f"result-{resume_id}"
+        )
+
+        await _trigger_qc_startup_recovery()
+
+        rows = await _fetch_qc_rows(resume_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.attempt == 2
+        assert job.error_code is None and job.error_message is None
+        assert job.finished_time is not None
+        assert [step.attempt for step in rows["steps"]] == [1] * len(VOICE_QC_STEPS)
+        assert [step.step for step in rows["steps"]] == list(VOICE_QC_STEPS)
+        assert all(step.finished_time is not None for step in rows["steps"])
+        assert outbound == []
+        assert rows["ledgers"] == []
+    finally:
+        await _cleanup_qc_jobs([baseline_id, resume_id])
+
+
+@requires_db
+async def test_qc07_watchdog_marks_stalled_running_job_failed_with_configurable_timeout(
+    monkeypatch,
+) -> None:
+    """S1：qc02 惰性看门狗按可配置阈值把 running 超时步骤与任务改判 JOB_TIMEOUT。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    stalled_step = VOICE_QC_STEPS[2]
+    try:
+        await _preset_qc_job(job_id, status="running", attempt=1)
+        await _insert_running_step(
+            job_id,
+            step=stalled_step,
+            seq=3,
+            started_time=datetime.now(UTC) - timedelta(hours=2),
+        )
+
+        monkeypatch.setattr(settings, "QC_STEP_STALL_SECONDS", 10**6)
+        not_timed_out = await _get_qc_status(job_id)
+        assert not_timed_out.status_code == 200
+        assert not_timed_out.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "job_id": job_id,
+                "result_id": f"result-{job_id}",
+                "batch_id": f"batch-{job_id}",
+                "interaction_id": "IMS-DEMO-001",
+                "status": "running",
+            },
+        }
+        rows = await _fetch_qc_rows(job_id)
+        assert rows["job"].status == "running"
+        assert rows["steps"][0].status == "running"
+        assert rows["steps"][0].error_code is None
+
+        monkeypatch.setattr(settings, "QC_STEP_STALL_SECONDS", 60.0)
+        timed_out = await _get_qc_status(job_id)
+        assert timed_out.status_code == 200
+        assert timed_out.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "job_id": job_id,
+                "result_id": f"result-{job_id}",
+                "batch_id": f"batch-{job_id}",
+                "interaction_id": "IMS-DEMO-001",
+                "status": "failed",
+                "error_code": "JOB_TIMEOUT",
+                "error_message": "任务执行超时，请稍后重推",
+            },
+        }
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "failed"
+        assert job.attempt == 1
+        assert job.error_code == "JOB_TIMEOUT"
+        assert job.error_message == "任务执行超时，请稍后重推"
+        assert job.finished_time is not None
+        step = rows["steps"][0]
+        assert step.step == stalled_step
+        assert step.status == "failed"
+        assert step.error_code == "JOB_TIMEOUT"
+        assert step.error_message == (
+            f"步骤「{stalled_step}」超过 1 分钟无任何进展，已判定为超时。"
+        )
+        assert step.finished_time is not None
+        assert outbound == []
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc07_concurrent_startup_recovery_claims_job_once(monkeypatch) -> None:
+    """S1+S2：两路启动清扫并发抢同一 task 时只一路抢占成功，另一路退避，台账不重复。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    baseline_id = f"qc-base-{uuid.uuid4().hex[:10]}"
+    resume_id = f"qc-resume-{uuid.uuid4().hex[:10]}"
+    try:
+        baseline_response = await _post_qc(_body(_qc_batch_payload(baseline_id)))
+        assert baseline_response.status_code == 200
+        baseline_rows = await _fetch_qc_rows(baseline_id)
+        baseline_job = baseline_rows["job"]
+        assert baseline_job.status == "succeeded"
+        outbound.clear()
+        events.clear()
+        events.llm_calls.clear()
+
+        await _preset_qc_job(
+            resume_id,
+            status="running",
+            attempt=1,
+            rule_release_id=baseline_job.rule_release_id,
+            rule_set_snapshot=baseline_job.rule_set_snapshot,
+        )
+        await _copy_step_rows(resume_id, baseline_rows["steps"], attempt=1, up_to=5)
+
+        await asyncio.gather(
+            _trigger_qc_startup_recovery(), _trigger_qc_startup_recovery()
+        )
+
+        rows = await _fetch_qc_rows(resume_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.attempt == 2
+        new_steps = [step for step in rows["steps"] if step.attempt == 2]
+        assert [step.step for step in new_steps] == list(VOICE_QC_STEPS[5:])
+        assert [step.seq for step in new_steps] == [6, 7, 8]
+        assert len(_callback_requests(outbound, status="succeeded", job_id=resume_id)) == 1
+        assert len(outbound) == 1
+        assert _ledger_kinds(rows) == [("succeeded", "succeeded", 1)]
+        assert _catalog_requests(outbound) == []
+        assert events.llm_calls == []
+    finally:
+        await _cleanup_qc_jobs([baseline_id, resume_id])
+
+
+@requires_db
+async def test_qc07_resume_preserves_test_only_flag_and_behavior(monkeypatch) -> None:
+    """S1+S2：回测任务（test_only=true）续跑路径与正式任务一致，options 标记不被清扫改写。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    baseline_id = f"qc-base-{uuid.uuid4().hex[:10]}"
+    resume_id = f"qc-resume-{uuid.uuid4().hex[:10]}"
+    options = {
+        "language": "zh-CN",
+        "asr": "ai",
+        "rerun": False,
+        "reason": None,
+        "trigger": "manual",
+        "test_only": True,
+    }
+    try:
+        baseline_response = await _post_qc(_body(_qc_batch_payload(baseline_id)))
+        assert baseline_response.status_code == 200
+        baseline_rows = await _fetch_qc_rows(baseline_id)
+        baseline_job = baseline_rows["job"]
+        assert baseline_job.status == "succeeded"
+        outbound.clear()
+        events.clear()
+        events.llm_calls.clear()
+
+        await _preset_qc_job(
+            resume_id,
+            status="running",
+            attempt=1,
+            options=options,
+            rule_release_id=baseline_job.rule_release_id,
+            rule_set_snapshot=baseline_job.rule_set_snapshot,
+        )
+        await _copy_step_rows(resume_id, baseline_rows["steps"], attempt=1, up_to=5)
+
+        await _trigger_qc_startup_recovery()
+
+        rows = await _fetch_qc_rows(resume_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.attempt == 2
+        assert job.options == options
+        assert job.options["test_only"] is True
+        new_steps = [step for step in rows["steps"] if step.attempt == 2]
+        assert [step.step for step in new_steps] == list(VOICE_QC_STEPS[5:])
+        assert all(step.status == "succeeded" for step in new_steps)
+        assert rows["result"] is not None
+        assert rows["report"] is not None
+        assert len(outbound) == 1
+        assert _catalog_requests(outbound) == []
+    finally:
+        await _cleanup_qc_jobs([baseline_id, resume_id])
+
+
+@requires_db
+async def test_qc07_nonfatal_step_failure_is_skipped_and_job_still_succeeds(monkeypatch) -> None:
+    """S1+S2+S3：非致命步骤（dispatch_callback）抛非契约异常只记步骤 failed，任务继续收尾成功。"""
+    outbound = _stub_gsi_contract(
+        monkeypatch,
+        callback_responses=[
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            httpx.Response(200, json={"code": 200, "message": "success"}),
+            RuntimeError("callback transport down"),
+        ],
+    )
+    _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job.status == "succeeded"
+        assert job.error_code is None and job.error_message is None
+        assert job.finished_time is not None
+        steps = rows["steps"]
+        assert [step.step for step in steps] == list(VOICE_QC_STEPS)
+        assert [step.status for step in steps] == [
+            "succeeded",
+            "skipped",
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "failed",
+        ]
+        last = steps[-1]
+        assert last.error_code == "INTERNAL_ERROR"
+        assert "callback transport down" in (last.error_message or "")
+        assert rows["result"] is not None
+        assert rows["report"] is not None
+        assert len(_callback_requests(outbound, status="accepted")) == 1
+        assert len(_callback_requests(outbound, status="running")) == 1
+
+        status_response = await _get_qc_status(job_id)
+        assert status_response.status_code == 200
+        data = status_response.json()["data"]
+        assert data["status"] == "succeeded"
+        assert data["result"]["job_id"] == job_id
+    finally:
+        await _cleanup_qc_jobs([job_id])

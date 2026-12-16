@@ -51,6 +51,7 @@ from app.modules.voice.qc_result.model import (
 from app.modules.voice.qc_step.schema import VoiceQcStepCreateSchema
 from app.modules.voice.qc_step.crud import VoiceQcStepCRUD
 from app.modules.voice.qc_step.model import (
+    FATAL_STEPS,
     STEP_AGGREGATE,
     STEP_ASR,
     STEP_BUILD_REPORT,
@@ -66,6 +67,9 @@ from app.modules.voice.qc_step.model import (
 )
 
 JOB_SERVICE = VoiceQcJobService()
+
+#: 本进程正在续跑的任务 ID（挡住本进程并发/重叠的启动清扫重复认领）
+_RESUMING_JOB_IDS: set[str] = set()
 
 #: `final_grade` 硬编码阈值（见 03-数据字典 §5.4）
 FINAL_GRADE_EXCELLENT = "优秀"
@@ -1015,11 +1019,108 @@ _STEP_HANDLERS: dict[str, Callable[[_RunState, int], Awaitable[None]]] = {
 }
 
 
+async def _previous_round_rows(job_id: str, *, attempt: int) -> list[Any]:
+    """读上一轮的步骤台账行（按 seq 升序）；无上一轮返回空列表。"""
+    if attempt <= 0:
+        return []
+    async with async_session_factory() as session:
+        return await VoiceQcStepCRUD(session).list_by_job_attempt(job_id, attempt=attempt)
+
+
+async def _qc_result_exists(job_id: str) -> bool:
+    """判断结果行是否已落库（续跑时确认 aggregate 的产物还在）。"""
+    async with async_session_factory() as session:
+        return await VoiceQcResultCRUD(session).get(job_id=job_id) is not None
+
+
+async def _load_report_payload(job_id: str) -> dict[str, Any] | None:
+    """读取已落库的报告 payload；不存在或为空返回 None。"""
+    async with async_session_factory() as session:
+        report = await VoiceQcReportCRUD(session).get(job_id=job_id)
+    if report is None or not isinstance(report.payload, dict) or not report.payload:
+        return None
+    return dict(report.payload)
+
+
+def _judge_output_results(row: Any) -> list[dict[str, Any]] | None:
+    """取 judge_rules 台账 output 里的合集判定；合集式不拆行，缺则整步重判。"""
+    if row is None or row.status != STEP_SUCCEEDED:
+        return None
+    output = row.output if isinstance(row.output, dict) else {}
+    raw = output.get("rule_results")
+    if not isinstance(raw, list):
+        return None
+    results = [dict(item) for item in raw if isinstance(item, dict)]
+    return results or None
+
+
+async def _plan_resume(
+    job: VoiceQcJobSnapshot, state: _RunState, previous_rows: list[Any]
+) -> int:
+    """按上一轮台账决定续跑起点，并把起点之前步骤的产出恢复到本轮状态。
+
+    起点取上一轮第一处未走完（缺失 / failed / running）的步骤，再按续跑边界回退：
+    get_rule_catalog 的 output 只存投影、不含目录原文，缺冻结快照时重拉目录；
+    judge_rules 合集式整步不拆行，缺 rule_results 时整步重判；aggregate 的结果行或
+    build_report 的报告行缺失时对应步骤重做。前序产出从冻结快照、judge_rules 台账
+    output 与已落库结果 / 报告确定性恢复。
+
+    Args:
+        job: 本轮任务快照（取冻结快照、release_id 与 job_id）。
+        state: 本轮执行状态，按起点回填已恢复的前序产物。
+        previous_rows: 上一轮（attempt-1）的步骤台账行。
+
+    Returns:
+        int: 本轮起始步骤下标（0 从头全量执行，len(VOICE_QC_STEPS) 表示只收尾）。
+    """
+    by_step = {row.step: row for row in previous_rows}
+    done_statuses = (STEP_SUCCEEDED, STEP_SKIPPED)
+    index = len(VOICE_QC_STEPS)
+    for position, step in enumerate(VOICE_QC_STEPS):
+        row = by_step.get(step)
+        if row is None or row.status not in done_statuses:
+            index = position
+            break
+    while index > 0:
+        if index >= 3 and _frozen_snapshot_rules(job.rule_set_snapshot) is None:
+            index = 2
+            continue
+        if index >= 5 and _judge_output_results(by_step.get(STEP_JUDGE_RULES)) is None:
+            index = 4
+            continue
+        if index >= 6 and not await _qc_result_exists(job.job_id):
+            index = 5
+            continue
+        if index >= 7 and await _load_report_payload(job.job_id) is None:
+            index = 6
+            continue
+        break
+    if index >= 3:
+        snapshot = dict(job.rule_set_snapshot or {})
+        state.rule_snapshot = snapshot
+        state.catalog = _frozen_snapshot_rules(snapshot) or []
+        state.release_id = str(job.rule_release_id or snapshot.get("release_id") or "") or None
+    if index >= 5:
+        state.rule_results = _judge_output_results(by_step.get(STEP_JUDGE_RULES)) or []
+    if index >= 6:
+        state.category_results = _category_results(state)
+        _apply_scoring(state)
+        state.summary = _summary_of(state)
+    if index >= 7:
+        payload = await _load_report_payload(job.job_id)
+        state.report_payload = dict(payload) if payload is not None else {}
+    return index
+
+
 async def run_qc_job(job_id: str, attempt: int = 1) -> None:
     """驱动一条任务的八步流水线：顺序执行、每步留台账、失败即止并落任务终态。
 
+    上一轮留有步骤台账时按断点续跑：从第一处未走完的步骤继续、不重复已完成步骤，
+    也不再重发 accepted/running 进度回调；FATAL_STEPS 失败中断任务并落对应失败码，
+    其余步骤失败跳过继续，由后续步骤按资料不全口径产出报告。
+
     Args:
-        job_id: 质检任务 ID。
+        job_id: 质检任务业务主键。
         attempt: 期望的执行轮次（与行上 attempt 不符则直接放弃）。
     """
     job = await JOB_SERVICE.get_snapshot(job_id)
@@ -1030,13 +1131,30 @@ async def run_qc_job(job_id: str, attempt: int = 1) -> None:
         logger.warning("qc 流水线放弃：job_id={} attempt={} 已被接管", job_id, attempt)
         return
     state = _RunState(job=job)
+    previous_rows = (
+        await _previous_round_rows(job_id, attempt=attempt - 1) if attempt > 1 else []
+    )
+    is_resume = bool(previous_rows)
     current_step = VOICE_QC_STEPS[0]
     try:
-        await _dispatch_progress_callback(job, status=CALLBACK_KIND_ACCEPTED)
-        await _dispatch_progress_callback(job, status=CALLBACK_KIND_RUNNING)
-        for seq, step in enumerate(VOICE_QC_STEPS, start=1):
+        start_index = await _plan_resume(job, state, previous_rows) if is_resume else 0
+        if not is_resume:
+            await _dispatch_progress_callback(job, status=CALLBACK_KIND_ACCEPTED)
+            await _dispatch_progress_callback(job, status=CALLBACK_KIND_RUNNING)
+        for seq, step in enumerate(VOICE_QC_STEPS[start_index:], start=start_index + 1):
             current_step = step
-            await _STEP_HANDLERS[step](state, seq)
+            try:
+                await _STEP_HANDLERS[step](state, seq)
+            except Exception as exc:
+                if step in FATAL_STEPS:
+                    raise
+                logger.warning(
+                    "qc 非致命步骤失败，跳过继续：job_id={} attempt={} step={} error={}",
+                    job_id,
+                    attempt,
+                    step,
+                    exc,
+                )
     except Exception as exc:
         error_code, error_message = _failure_of(exc, current_step)
         logger.exception(
@@ -1061,3 +1179,39 @@ async def run_qc_job(job_id: str, attempt: int = 1) -> None:
         )
         return
     await JOB_SERVICE.complete(job_id, attempt=attempt)
+
+
+async def resume_unfinished_jobs() -> int:
+    """启动清扫入口：抢占全部未终态任务并从台账断点续跑，返回本轮接管的任务数。
+
+    attempt 乐观锁保证并发恢复同一任务时先到者得、后到者退避；进程内同时用
+    in-flight 集合挡住本进程重叠的清扫触发，避免刚抢占的任务被下一次列表再次
+    认领。options（含 test_only）原样保留，不因清扫改写。
+
+    Returns:
+        int: 本轮实际抢占并执行续跑的任务数。
+    """
+    snapshots = await JOB_SERVICE.list_unfinished()
+    resumed = 0
+    for snapshot in snapshots:
+        if snapshot.job_id in _RESUMING_JOB_IDS:
+            continue
+        _RESUMING_JOB_IDS.add(snapshot.job_id)
+        try:
+            claimed = await JOB_SERVICE.claim_resume(
+                snapshot.job_id, expected_attempt=snapshot.attempt
+            )
+            if not claimed:
+                continue
+            resumed += 1
+            try:
+                await run_qc_job(snapshot.job_id, attempt=snapshot.attempt + 1)
+            except Exception:
+                logger.exception(
+                    "qc 续跑执行异常：job_id={} attempt={}",
+                    snapshot.job_id,
+                    snapshot.attempt + 1,
+                )
+        finally:
+            _RESUMING_JOB_IDS.discard(snapshot.job_id)
+    return resumed

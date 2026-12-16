@@ -213,12 +213,15 @@ async def _load_result_payload(job_id: str) -> dict[str, Any] | None:
 async def query_qc_job_status(job_id: str) -> QcJobStatusData | None:
     """按 job_id 查询任务状态；succeeded 带完整 result，failed 带失败码与说明。
 
+    查询前先做一次惰性看门狗：running 任务的在途步骤超时会被改判 JOB_TIMEOUT。
+
     Args:
         job_id: 质检任务业务主键。
 
     Returns:
         QcJobStatusData | None: 任务状态投影；任务不存在返回 None。
     """
+    await JOB_SERVICE.reap_stalled_jobs(job_id=job_id)
     snapshot = await JOB_SERVICE.get_snapshot(job_id)
     if snapshot is None:
         return None

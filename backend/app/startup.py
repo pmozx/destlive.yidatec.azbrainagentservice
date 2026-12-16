@@ -14,7 +14,7 @@
 1. ``_tracing`` 必须最先——langsmith 带缓存地读 ``LANGSMITH_*``，晚于首次读取就改不动了；
 2. ``_pgvector`` 必须早于 ``_tables``——kb 分片表的 ``vector`` 列与 HNSW 索引依赖扩展；
 3. ``_pg_trgm`` 必须早于 ``_keyword_index``——中文 GIN 索引用 ``gin_trgm_ops``；
-4. ``_tables`` 必须早于关键词索引、审计清理、解析恢复、契约台账、种子数据——都要表先存在；
+4. ``_tables`` 必须早于关键词索引、审计清理、解析恢复、质检续跑、契约台账、种子数据——都要表先存在；
 5. ``_checkpointer`` 必须晚于 ``_tables``（要建会话四表），并早于 ``_agent_assembly``
    （装配时把 checkpointer 交给图）；关停期 ``_release_agents`` 必须早于
    ``_release_checkpointer``（先放掉图引用，再关它持有的池），且两者都早于 ``_close_clients``
@@ -185,6 +185,15 @@ async def _parse_job_recovery() -> None:
         logger.warning("==== 已把 {} 个中断的解析任务改判为失败 ====", interrupted)
 
 
+async def _voice_qc_recovery() -> None:
+    """把上次进程中断留下的未终态语音质检任务按台账断点续跑。"""
+    from app.modules.voice.qc_job.runner import resume_unfinished_jobs
+
+    resumed = await resume_unfinished_jobs()
+    if resumed:
+        logger.warning("==== 已续跑 {} 个中断的语音质检任务 ====", resumed)
+
+
 async def _mineru_parser() -> None:
     """安装 MinerU 解析器接管 PDF / Office / 图片；未启用时只打一行说明。"""
     from app.core.rag.mineru import install_mineru_parser
@@ -324,6 +333,7 @@ STARTUP_STEPS: tuple[Step, ...] = (
     Step("关键词 GIN 索引", _keyword_index, "self"),
     Step("接口审计过期清理", _api_log_purge),
     Step("中断解析任务改判", _parse_job_recovery),
+    Step("中断质检任务续跑", _voice_qc_recovery),
     Step("MinerU 解析器", _mineru_parser),
     Step("LibreOffice 探测", _libreoffice_probe, "fatal"),
     Step("对象存储桶", _object_storage),

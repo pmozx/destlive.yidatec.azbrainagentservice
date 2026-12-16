@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from app.config.setting import settings
 from app.core.database import async_session_factory
 from app.core.logger import logger
 from app.modules.voice.qc_job.crud import VoiceQcJobCRUD
@@ -14,6 +15,8 @@ from app.modules.voice.qc_job.model import (
     VoiceQcJobModel,
 )
 from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
+from app.modules.voice.qc_step.crud import VoiceQcStepCRUD
+from app.modules.voice.qc_step.model import STEP_FAILED, STEP_RUNNING
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,11 @@ class VoiceQcJobSnapshot:
     rule_release_id: str | None
     rule_set_snapshot: dict[str, Any] | None
     scoring_policy: str | None
+
+
+#: 看门狗判超时后的任务级失败码与固定对外文案（v3 码表）
+JOB_TIMEOUT_CODE = "JOB_TIMEOUT"
+JOB_TIMEOUT_MESSAGE = "任务执行超时，请稍后重推"
 
 
 class VoiceQcJobService:
@@ -152,11 +160,135 @@ class VoiceQcJobService:
             finished_time=datetime.now(UTC),
         )
 
-    async def _update(self, job_id: str, *, attempt: int, **values: Any) -> bool:
+    async def list_unfinished(self) -> list[VoiceQcJobSnapshot]:
+        """列出全部未终态（queued / running）任务快照，按行 id 升序（启动清扫用）。
+
+        Returns:
+            list[VoiceQcJobSnapshot]: 未终态任务快照；全部已结案时为空列表。
+        """
+        async with async_session_factory() as session:
+            rows = await VoiceQcJobCRUD(session).list_unfinished()
+            return [self._snapshot(row) for row in rows]
+
+    async def claim_resume(self, job_id: str, *, expected_attempt: int) -> bool:
+        """原子抢占续跑轮次：命中则 attempt+1 并回到 queued；先到者得，后到者退避。
+
+        Args:
+            job_id: 业务主键。
+            expected_attempt: 调用方读到的当前轮次。
+
+        Returns:
+            bool: 抢占成功返回 True；已被其他恢复者接管或已终态返回 False。
+        """
+        async with async_session_factory() as session, session.begin():
+            claimed = await VoiceQcJobCRUD(session).claim_resume(
+                job_id=job_id, expected_attempt=expected_attempt
+            )
+        if not claimed:
+            logger.warning(
+                "qc_job 续跑抢占未命中（已被其他恢复者接管或已终态）：job_id={} expected_attempt={}",
+                job_id,
+                expected_attempt,
+            )
+        return claimed
+
+    async def reap_stalled_jobs(
+        self, *, job_id: str | None = None, timeout_seconds: float | None = None
+    ) -> int:
+        """看门狗：把 running 且步骤超时的任务改判 failed（JOB_TIMEOUT），返回改判任务数。
+
+        指定 job_id 时先读任务快照：不存在或非 running 直接返回，不扫描其他任务。
+        步骤与任务的更新各带条件（步骤 expected_status=running；任务仍为 running 且
+        attempt 与步骤一致），旧轮次的残留 running 行只收口步骤、不动任务终态。
+        本方法不发回调——退避会阻塞查询链路，GSI 侧由 qc02 补偿查询兜底。
+
+        Args:
+            job_id: 只检查这一条任务；省略时按全局 running 步骤扫描。
+            timeout_seconds: 超时阈值；省略时取配置的 QC_STEP_STALL_SECONDS。
+
+        Returns:
+            int: 本轮被改判为 failed 的任务数。
+        """
+        limit = settings.QC_STEP_STALL_SECONDS if timeout_seconds is None else timeout_seconds
+        if job_id is not None:
+            snapshot = await self.get_snapshot(job_id)
+            if snapshot is None or snapshot.status != VOICE_QC_JOB_RUNNING:
+                return 0
+            async with async_session_factory() as session:
+                stalled = await VoiceQcStepCRUD(session).stalled_step(
+                    job_id, timeout_seconds=limit
+                )
+            candidates = [stalled] if stalled is not None else []
+        else:
+            async with async_session_factory() as session:
+                candidates = list(
+                    await VoiceQcStepCRUD(session).list_stalled_running(
+                        timeout_seconds=limit
+                    )
+                )
+        reaped = 0
+        for row in candidates:
+            if row is None:
+                continue
+            minutes = limit / 60
+            reason = f"步骤「{row.step}」超过 {minutes:.0f} 分钟无任何进展，已判定为超时。"
+            now = datetime.now(UTC)
+            async with async_session_factory() as session, session.begin():
+                finished = await VoiceQcStepCRUD(session).finish_if_attempt(
+                    job_id=row.job_id,
+                    attempt=row.attempt,
+                    step=row.step,
+                    expected_status=STEP_RUNNING,
+                    values={
+                        "status": STEP_FAILED,
+                        "error_code": JOB_TIMEOUT_CODE,
+                        "error_message": reason,
+                        "finished_time": now,
+                    },
+                )
+            if not finished:
+                continue
+            logger.warning(
+                "qc 任务步骤超时，看门狗改判失败：job_id={} attempt={} step={}",
+                row.job_id,
+                row.attempt,
+                row.step,
+            )
+            snapshot = await self.get_snapshot(row.job_id)
+            if (
+                snapshot is None
+                or snapshot.status != VOICE_QC_JOB_RUNNING
+                or snapshot.attempt != row.attempt
+            ):
+                continue
+            failed = await self._update(
+                row.job_id,
+                attempt=snapshot.attempt,
+                expected_status=VOICE_QC_JOB_RUNNING,
+                status=VOICE_QC_JOB_FAILED,
+                error_code=JOB_TIMEOUT_CODE,
+                error_message=JOB_TIMEOUT_MESSAGE,
+                finished_time=now,
+            )
+            if failed:
+                reaped += 1
+        return reaped
+
+    async def _update(
+        self,
+        job_id: str,
+        *,
+        attempt: int,
+        expected_status: str | None = None,
+        **values: Any,
+    ) -> bool:
         """自开会话执行带 attempt 条件的更新；未命中只告警不抛错。"""
         async with async_session_factory() as session, session.begin():
             updated = await VoiceQcJobCRUD(session).update_if_attempt(
-                job_id=job_id, attempt=attempt, values=values
+                job_id=job_id,
+                attempt=attempt,
+                values=values,
+                expected_status=expected_status,
             )
         if not updated:
             logger.warning(
