@@ -26,6 +26,9 @@ from app.modules.system.api_log.controller import SystemApiLogRouter
 from app.modules.system.model_config.controller import SystemModelConfigRouter
 from app.modules.system.prompt_template.controller import SystemPromptTemplateRouter
 from app.modules.system.storage.controller import StorageRouter
+from app.modules.voice.finding.controller import VoiceFindingRouter
+from app.modules.voice.qc_report.controller import VoiceQcReportRouter
+from app.modules.voice.review.controller import VoiceReviewRouter
 from app.modules_gsi.faq.faq_publication.controller import SbpFaqPublicationRouter
 from app.modules_gsi.km.doc_publication.controller import SbpKmDocPublicationRouter
 from app.modules_gsi.resources import DECLARED_ROUTERS
@@ -57,6 +60,11 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         KbChatRouter,
         KbDocumentRouter,
         KbHomeStatsRouter,
+    ],
+    "/voice": [
+        VoiceQcReportRouter,
+        VoiceFindingRouter,
+        VoiceReviewRouter,
     ],
     "/gsi": [
         # 加工资源：有自己的 CRUD 方法（联表 / 反查 / 建树 / 规则解析），路由手写

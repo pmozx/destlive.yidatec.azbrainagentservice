@@ -2,9 +2,11 @@
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.core.validator import DateTimeStr
+from app.core.base_schema import BaseQueryParam
+from app.core.query import q_field
+from app.core.validator import DateTimeStr, ensure_non_blank
 
 
 class VoiceFindingCreateSchema(BaseModel):
@@ -21,6 +23,31 @@ class VoiceFindingCreateSchema(BaseModel):
     suggestion: str | None = Field(default=None, description="建议动作")
     owner: str | None = Field(default=None, description="责任人")
 
+    @field_validator("finding_id", "scope", "type", "severity", "title")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        """必填文本不得为空或纯空白。
+
+        Args:
+            value: 待校验的文本。
+
+        Returns:
+            str: 去掉首尾空白后的文本。
+        """
+        return ensure_non_blank(value)
+
+
+class VoiceFindingQueryParam(BaseQueryParam):
+    """管理发现列表筛选：ID / 范围 / 类型 / 严重度 / 状态精确匹配，标题 / 责任人模糊匹配。"""
+
+    finding_id: str | None = q_field("eq", description="业务唯一标识")
+    scope: str | None = q_field("eq", description="发现作用范围")
+    type: str | None = q_field("eq", description="发现类型")
+    severity: str | None = q_field("eq", description="严重程度")
+    status: str | None = q_field("eq", description="处理状态")
+    title: str | None = q_field("like", description="一句话摘要（模糊）")
+    owner: str | None = q_field("like", description="责任人（模糊）")
+
 
 class VoiceFindingUpdateSchema(BaseModel):
     """管理发现的处理状态跟踪。"""
@@ -33,6 +60,19 @@ class VoiceFindingUpdateSchema(BaseModel):
     status: str | None = Field(default=None, description="open/in_progress/resolved/wontfix")
     owner: str | None = Field(default=None, description="责任人")
     resolved_time: DateTimeStr | None = Field(default=None, description="处理完成时间")
+
+    @field_validator("severity", "title", "status")
+    @classmethod
+    def validate_optional_text(cls, value: str | None) -> str | None:
+        """显式传入的文本字段不得为空白。
+
+        Args:
+            value: 待校验的文本；未传时为 ``None``。
+
+        Returns:
+            str | None: 未传时原样返回 ``None``，否则返回去掉首尾空白后的文本。
+        """
+        return ensure_non_blank(value) if value is not None else None
 
 
 class VoiceFindingOutSchema(BaseModel):
