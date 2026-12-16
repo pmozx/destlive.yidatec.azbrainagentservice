@@ -34,6 +34,7 @@
 | C12 | 一轮问答编排：`completion` 与 `completion_stream` 的骨架收进纯编排 module `turn` | Worth exploring | ✅ **已完成** | `backend/app/modules/kb/chat/turn.py` |
 | C13 | 契约守卫拆缝：验签流程与幂等生命周期各归 `signature.py` / `idempotency.py`，`deps.py` 只留 FastAPI 接线 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/base/signature.py` / `idempotency.py` |
 | C14 | 两份手写步骤台账：逐字同构的骨架（状态 / 生命周期 / 续跑扫描 / 看门狗判定）收进 `core.step_ledger` | Worth exploring | ✅ **已完成** | `backend/app/core/step_ledger.py` |
+| C15 | 响应投影回到响应模型：删掉契约层的手工 dict 重建，改为纯投影函数直出响应模型实例 | Worth exploring | ✅ **已完成** | `backend/app/modules_api/kb/duplicate/projection.py` |
 
 ---
 

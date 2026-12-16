@@ -24,7 +24,9 @@
 
 **响应模型（response model）** —— `/v1` 接口对外形状的唯一声明，落在 `app/modules_api/<域>/schema.py`。路由用 `response_model` 引用，service 直接构造并返回实例，结果台账存的是它的 JSON 投影。它不承载业务规则，只当闸门：契约外的键被丢弃、缺必填键当场报错。
 
-领域层的投影函数（如 `dup_result.to_payload`）仍是字段口径的出处，响应模型不另写一套取值逻辑——两处各写一遍就是两份会漂移的形状。
+响应模型只声明形状、不写取值；取值由**响应投影**（见下）产出——两处各写一遍就是两份会漂移的形状。
+
+**响应投影（response projection）** —— 把领域结果映射成响应模型实例的纯函数，落在契约层的 `projection.py`（如重复治理的 `modules_api/kb/duplicate/projection.py`）。它直接构造响应模型实例，不经 `to_payload` 字典中转：条件字段只在有值时传入（未传不进 `model_fields_set`），显式给 `null` 的键总是传入。读库、错误码映射与业务数据补齐留在 service。领域层的 `to_payload` 降级为内部快照序列化（结果快照落库 / 读回与管理端），不再作为 `/v1` 响应字段口径的出处。
 
 **条件字段** —— 只在某些场景出现的出参字段。两种序列化口径不是一回事：`response_model_exclude_unset` 让「投影里没给的键」整键消失（用于条件字段），`response_model_exclude_none` 让「值为 null 的键」消失（用于「本场景不适用」）。显式给 `null` 的字段（如 `next_cursor`）只能用前者——契约靠 null 告知分页结束，**缺键与 null 不是一回事**。
 

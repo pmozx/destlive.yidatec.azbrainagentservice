@@ -336,12 +336,12 @@ class MergePreviewRequest(_ScopedRequest):
 # 响应结构（D01 / D06 / D02 / D03 / D04）
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 #
-# 投影仍由领域层的 ``to_payload`` 产出（字段口径只在 ``dup_result.schema`` 定义一次），
-# 这里只声明契约形状，并用 ``model_validate`` 当闸门：领域层多带的内部键不会漏进响应，
-# 少带必填键则当场报错，而不是把残缺结果发给 GSI。
+# 字段形状只在这里声明：出参由 ``projection.py`` 的纯投影函数直接构造模型实例
+# （条件字段只在有值时传入），模型构造本身即校验闸门——缺必填键或类型不符当场报错，
+# 领域对象不经 ``to_payload`` 字典中转。
 #
 # ``subtitle`` / ``full_text`` / ``chunk_id`` / ``source_seq`` 是条件字段，路由按
-# ``response_model_exclude_unset`` 序列化：投影里没有的键就不出现在响应里。与之相对，
+# ``response_model_exclude_unset`` 序列化：投影未传的键就不出现在响应里。与之相对，
 # ``next_cursor`` 这类「显式给 null」的字段仍会保留——契约靠 null 告知分页结束，
 # 「缺键」与「null」是两种含义，不能混。
 

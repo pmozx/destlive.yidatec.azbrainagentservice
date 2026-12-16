@@ -1,4 +1,4 @@
-"""重复治理契约服务（#16–#19 / D06）：请求投影 → 领域编排 → 契约投影与错误码映射。
+"""重复治理契约服务（#16–#19 / D06）：请求投影 → 领域编排 → 响应投影与错误码映射。
 
 请求投影与容量校验已下沉到 ``app.modules.kb.dup_result``（``ScopeData.from_payload`` /
 ``GovernanceItem.from_payload``，容量取 ``settings.DUP_MAX_SCOPE_ITEMS``），检测算法与存储本来就在
@@ -6,15 +6,13 @@
 
 1. **错误码映射**：领域异常 → 契约码（400/403/404/409/413），领域层不感知 HTTP；
 2. **业务数据补齐**：``items[].subtitle`` 需要 GSI 的受众团队（``modules_gsi``），
-   两个领域包不互相 import，只在契约层汇合；
-3. **响应投影**：``to_payload`` 与 ``subtitle`` 的插入位置，最后用契约层的响应模型
-   ``model_validate`` 收口——领域层的内部键漏不出去，缺必填键则当场报错。
+   两个领域包不互相 import，只在契约层汇合；这里只负责读展示信息（IO），取不到就传空映射；
+3. **响应投影**：交给 ``projection.py`` 把领域结果直出为响应模型实例（字段形状由响应模型
+   声明，条件字段只在有值时传入，路由按 ``response_model_exclude_unset`` 序列化）。
 
 ``subtitle`` 是可选的展示字段：GSI 表读失败只丢副标题并记日志，**不能让治理请求失败**——
 治理范围与内容一致性已经由领域层保证，展示信息缺失不影响“有没有重复”的结论。
 """
-
-from typing import Any
 
 from app.core.agents import ignore_model_key
 from app.core.database import async_session_factory
@@ -31,7 +29,6 @@ from app.modules.kb.dup_result.errors import (
 from app.modules.kb.dup_result.schema import (
     ChunkCheckData,
     DuplicateCheckData,
-    DuplicateGroup,
     DuplicateGroupQuery,
     DuplicateGroupsQuery,
     DuplicateHit,
@@ -42,7 +39,7 @@ from app.modules.kb.dup_result.schema import (
     SpotResource,
 )
 from app.modules.kb.dup_result.service import KbDupResultService
-from app.modules_gsi.km.doc_publication.schema import SbpKmDocPublicationBrief, publication_subtitle
+from app.modules_gsi.km.doc_publication.schema import SbpKmDocPublicationBrief
 from app.modules_gsi.km.doc_publication.service import SbpKmDocPublicationService
 
 from ...base.errors import (
@@ -55,6 +52,13 @@ from ...base.errors import (
     RESULT_TOO_LARGE,
     SOURCE_CHANGED,
     ContractApiError,
+)
+from .projection import (
+    check_response,
+    chunk_check_response,
+    group_detail_response,
+    groups_response,
+    merge_preview_response,
 )
 from .schema import (
     ChunkCheckRequest,
@@ -110,7 +114,7 @@ def _map_domain_error(exc: Exception) -> ContractApiError:
     return ContractApiError(INTERNAL_ERROR)
 
 
-# ── 业务数据补齐（subtitle） ─────────────────────────────────────────
+# ── 业务数据补齐（subtitle 的输入） ─────────────────────────────────
 
 
 def _publication_ids(items: list[DuplicateHit] | tuple[DuplicateHit, ...]) -> list[str]:
@@ -134,55 +138,6 @@ async def _briefs(items: list[DuplicateHit] | tuple[DuplicateHit, ...]) -> dict[
     except Exception as exc:
         logger.warning("重复治理：读取 GSI 发布单元展示信息失败，本次省略 subtitle：{}", exc)
         return {}
-
-
-def _subtitle_of(item: DuplicateHit, briefs: dict[str, SbpKmDocPublicationBrief]) -> str | None:
-    """一条命中的副标题：把该内容全部发布单元的团队名合并去重（口径见 ``publication_subtitle``）。
-
-    返回 ``None`` 表示「查不到任何发布单元」，此时省略字段，而不是编一个「正式知识」——
-    GSI 表里没有这条发布单元是业务事实，不能靠默认文案掩盖。
-    """
-    teams: list[str] = []
-    matched = False
-    for publication_id in item.resource.publication_ids:
-        brief = briefs.get(publication_id)
-        if brief is None:
-            continue
-        matched = True
-        for team in brief.teams:
-            if team and team not in teams:
-                teams.append(team)
-    return publication_subtitle(teams) if matched else None
-
-
-def _hit_payload(
-    hit: DuplicateHit,
-    briefs: dict[str, SbpKmDocPublicationBrief],
-    *,
-    with_full_text: bool,
-) -> dict[str, Any]:
-    """命中投影；``subtitle`` 紧跟 ``title`` 插入，便于人工核对响应体。"""
-    payload = hit.to_payload(with_full_text=with_full_text)
-    subtitle = _subtitle_of(hit, briefs)
-    if subtitle is None:
-        return payload
-    ordered: dict[str, Any] = {}
-    for key, value in payload.items():
-        ordered[key] = value
-        if key == "title":
-            ordered["subtitle"] = subtitle
-    return ordered
-
-
-def _group_payload(
-    group: DuplicateGroup,
-    briefs: dict[str, SbpKmDocPublicationBrief],
-    *,
-    with_full_text: bool,
-) -> dict[str, Any]:
-    payload = group.to_payload(with_full_text=with_full_text)
-    payload["items"] = [_hit_payload(item, briefs, with_full_text=with_full_text) for item in group.items]
-    return payload
 
 
 # ── #16 保存前查重 ───────────────────────────────────────────────────
@@ -211,15 +166,7 @@ async def check_duplicates(payload: DuplicateCheckRequest) -> DuplicateCheckResp
     except Exception as exc:
         raise _map_domain_error(exc) from exc
     briefs = await _briefs(outcome.matches)
-    return DuplicateCheckResponse.model_validate(
-        {
-            "request_id": outcome.request_id,
-            "is_duplicate": outcome.is_duplicate,
-            "similarity": outcome.similarity,
-            "score_profile": outcome.score_profile,
-            "matches": [_hit_payload(item, briefs, with_full_text=False) for item in outcome.matches],
-        }
-    )
+    return check_response(outcome, briefs)
 
 
 # ── D06 单篇知识切片查重 ──────────────────────────────────
@@ -253,19 +200,7 @@ async def check_chunk_duplicates(payload: ChunkCheckRequest) -> ChunkCheckRespon
         outcome = await _SERVICE.chunk_check(data)
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return ChunkCheckResponse.model_validate(
-        {
-            "request_id": outcome.request_id,
-            "candidate_resource": outcome.candidate.to_payload(),
-            # complete 只有 true：失败一律报错（403/409/413），不用空数组伪装「查完了没重复」
-            "complete": True,
-            "evaluated_resources": outcome.evaluated_resources,
-            "total_chunks": outcome.total_chunks,
-            "duplicate_chunks": outcome.duplicate_chunks,
-            "duplicate_ratio": outcome.duplicate_ratio,
-            "matches": [match.to_payload() for match in outcome.matches],
-        }
-    )
+    return chunk_check_response(outcome)
 
 
 # ── #17 查询重复分组 ─────────────────────────────────────────────────
@@ -297,18 +232,7 @@ async def query_duplicate_groups(payload: DuplicateGroupsQueryRequest) -> Duplic
     except Exception as exc:
         raise _map_domain_error(exc) from exc
     briefs = await _briefs([item for group in page.groups for item in group.items])
-    return DuplicateGroupsResponse.model_validate(
-        {
-            "request_id": page.request_id,
-            "result_id": page.result_id,
-            "expires_at": page.expires_at.isoformat(),
-            "score_profile": page.score_profile,
-            "groups": [_group_payload(group, briefs, with_full_text=False) for group in page.groups],
-            "next_cursor": page.next_cursor,
-            "total_groups": page.total_groups,
-            "coverage": page.coverage.to_payload(),
-        }
-    )
+    return groups_response(page, briefs)
 
 
 # ── #18 分组详情与对比依据 ───────────────────────────────────────────
@@ -337,14 +261,7 @@ async def query_duplicate_group_detail(group_id: str, payload: DuplicateGroupQue
     except Exception as exc:
         raise _map_domain_error(exc) from exc
     briefs = await _briefs(detail.group.items)
-    return DuplicateGroupDetailResponse.model_validate(
-        {
-            "request_id": detail.request_id,
-            "result_id": detail.result_id,
-            "group": _group_payload(detail.group, briefs, with_full_text=True),
-            "evidence": [evidence.to_payload() for evidence in detail.evidence],
-        }
-    )
+    return group_detail_response(detail, briefs)
 
 
 # ── #19 合并预览 ─────────────────────────────────────────────────────
@@ -384,20 +301,7 @@ async def generate_merge_preview(payload: MergePreviewRequest) -> MergePreviewRe
         outcome = await _SERVICE.preview(data)
     except Exception as exc:
         raise _map_domain_error(exc) from exc
-    return MergePreviewResponse.model_validate(
-        {
-            "request_id": outcome.request_id,
-            "preview_id": outcome.preview_id,
-            "preview_hash": outcome.preview_hash,
-            "title": outcome.title,
-            # 非 FAQ 组没有「答案」概念：领域层已按空串返回，这里原样透传，由调用方按 kind 解释
-            "answer_html": outcome.answer_html,
-            "summary": outcome.summary,
-            "source_hit_ids": list(outcome.source_hit_ids),
-            "conflicts": [conflict.to_payload() for conflict in outcome.conflicts],
-            "warnings": list(outcome.warnings),
-        }
-    )
+    return merge_preview_response(outcome)
 
 
 __all__ = [

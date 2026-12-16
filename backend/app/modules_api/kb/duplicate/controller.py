@@ -6,8 +6,7 @@
 **路由声明顺序**：``/duplicates/groups/query`` 必须写在 ``/duplicates/groups/{group_id}/query``
 之前，否则 Starlette 会先用路径参数匹配到 ``group_id="query"``，把分页查询变成 404。
 
-**序列化**：``subtitle`` / ``full_text`` / ``chunk_id`` / ``source_seq`` 是条件字段，投影里没有
-就不该出现，因此统一按 ``response_model_exclude_unset`` 序列化；``next_cursor`` 这类显式给
+**序列化**：``subtitle`` / ``full_text`` / ``chunk_id`` / ``source_seq`` 是条件字段，投影（``projection.py``）未传就不该出现，因此统一按 ``response_model_exclude_unset`` 序列化；``next_cursor`` 这类显式给
 ``null`` 的字段仍会保留——契约靠 null 告知分页结束，缺键与 null 不是一回事。
 """
 

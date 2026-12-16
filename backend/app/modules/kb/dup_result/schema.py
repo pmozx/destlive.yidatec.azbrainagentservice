@@ -1,7 +1,9 @@
 """重复治理领域模型（kb 基座 schema 层）：策略常量 + 领域 dataclass + 摘要计算。
 
 本文件不依赖 Pydantic：``detector``（纯函数）/ ``source``（范围取内容）/ ``service``（编排）
-与 ``modules_api`` 契约层各自投影，字段口径只在这里定义一次。
+共用这里的领域 dataclass；``to_payload`` 只服务内部快照序列化（结果快照落库 / ``from_payload``
+读回与管理端），不是 ``/v1`` 响应的投影入口——契约响应投影由 ``modules_api.kb.duplicate.projection``
+直接构造响应模型。请求侧的 ``from_payload`` 仍是契约入参下沉到领域的唯一入口。
 
 两个摘要是「结果快照能不能复用」的唯一依据（§九：结果绑定租户、用户、范围摘要与内容摘要）：
 ``scope_digest`` 覆盖「范围 + 内容 + 策略」，不含 ``scope_id`` / 时间戳 —— GSI 每次翻页都会
