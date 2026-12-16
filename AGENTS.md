@@ -16,7 +16,7 @@ Issues、spec 与 ticket 以本地 markdown 形式存放在 `.scratch/<feature-s
 
 ### 编码标准
 
-docstring 规格与 `Any` 政策见 `docs/coding-standards.md`。改完代码跑 `python backend/scripts/check_docstrings.py`，它默认只查本次工作区的改动。
+团队规范单一真源在 `docs/standards/`（入口 `00-总则.md`；docstring 规格与 `Any` 政策见 `01-后端-命名与代码格式.md`）。改完代码跑 `python backend/scripts/check_docstrings.py`，它默认只查本次工作区的改动。
 
 ### 问答生成（唯一路径）
 

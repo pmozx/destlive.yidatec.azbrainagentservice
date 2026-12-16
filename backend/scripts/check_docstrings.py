@@ -1,6 +1,6 @@
 """docstring 与返回值标注闸门。
 
-规则与理由见 ``docs/coding-standards.md`` 与 ``docs/adr/0003``。
+规则与理由见 ``docs/standards/01-后端-命名与代码格式.md`` 与 ``docs/adr/0003``。
 
 用法:
     python backend/scripts/check_docstrings.py            # 只看本次改动碰到的函数
@@ -11,7 +11,7 @@
 
 - **R5（返回值标注）是全局硬规则**，任何时候都全量报告，且全仓必须为零；
 - R1 / R3 / R4 / R7 只报告「本次改动碰到的函数」——改到哪个函数，那个函数就要合规，
-  没碰过的存量债不报（存量 183 + 521 处，全量红等于没有闸门）；
+  没碰过的存量债不报（2026-12-16 实测存量 R1 134 + R3 363 处，全量红等于没有闸门）；
 - 路由处理函数（被 ``.get`` / ``.post`` 等装饰）不查 R3：它们的契约由 Pydantic schema
   与 OpenAPI 承载，再要求给 ``request`` / ``payload`` 写参数说明只会产出复述签名的废话；
 - 函数体内嵌套定义的 ``wrapper`` / ``dependency`` 不算公开函数，由外层函数的 docstring 覆盖。
@@ -361,7 +361,7 @@ def main() -> int:
 
     if total:
         print(
-            f"\n共 {total} 处违规（{len(targets)} 个文件）。规则说明见 docs/coding-standards.md。"
+            f"\n共 {total} 处违规（{len(targets)} 个文件）。规则说明见 docs/standards/01-后端-命名与代码格式.md。"
         )
         return 1
     print(f"通过：{len(targets)} 个文件无违规。")

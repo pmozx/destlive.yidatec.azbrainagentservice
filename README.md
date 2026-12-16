@@ -318,7 +318,7 @@ cd ../frontend && npm run build   # 前端构建校验
 
 ### 注释闸门
 
-docstring 与 `Any` 的规格见 [`docs/coding-standards.md`](docs/coding-standards.md)。改完后端代码跑一次：
+团队规范单一真源在 [`docs/standards/`](docs/standards/00-总则.md)（入口 `00-总则.md`）；docstring 与 `Any` 的规格见 [`docs/standards/01-后端-命名与代码格式.md`](docs/standards/01-后端-命名与代码格式.md)。改完后端代码跑一次：
 
 ```bash
 python backend/scripts/check_docstrings.py          # 只看本次改动碰到的函数

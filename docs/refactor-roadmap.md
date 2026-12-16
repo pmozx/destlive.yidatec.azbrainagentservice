@@ -78,7 +78,7 @@
 
 **落地物**：
 
-- `docs/coding-standards.md` —— 只规定 docstring 与 `Any` 两件事，明确不覆盖命名与分层
+- `docs/standards/01-后端-命名与代码格式.md`（原 `docs/coding-standards.md`，2026-12-16 并入 `docs/standards/`）—— docstring 规格与 `Any` 政策
 - `docs/adr/0003` —— 段头为什么用英文、存量为什么不批量补、为什么只有返回值标注全量把关
 - `backend/scripts/check_docstrings.py`（约 330 行，纯标准库）—— 五条规则，默认只查本次改动碰到的函数
 - commit `49774d0`（文档）、`b8d9e6b`（脚本）、`b56f32a`（类型收紧，11 文件 +151 / −79）
@@ -339,7 +339,8 @@ C7 / C10 那种**纯删除**不需要完整 grilling（调用面用 grep 加导�
 | 领域术语 | [`GLOSSARY.md`](../GLOSSARY.md) |
 | AI 数据归属与 chunk 事实源 | [`docs/adr/0001`](adr/0001-ai-data-ownership-and-chunk-source-of-truth.md) |
 | 查询语义单点实现 | [`docs/adr/0002`](adr/0002-query-layer-single-implementation.md) |
-| docstring 规格与 `Any` 政策（正文） | [`docs/coding-standards.md`](coding-standards.md) |
+| 团队规范总则（单一真源入口） | [`docs/standards/00-总则.md`](standards/00-总则.md) |
+| docstring 规格与 `Any` 政策（正文） | [`docs/standards/01-后端-命名与代码格式.md`](standards/01-后端-命名与代码格式.md) |
 | docstring 规格的取舍 | [`docs/adr/0003`](adr/0003-docstring-standard-and-args-header.md) |
 | 契约出参由响应模型承载 | [`docs/adr/0004`](adr/0004-contract-response-models-as-single-shape-declaration.md) |
 | 向量只落在业务分片表，不保通用向量层 | [`docs/adr/0005`](adr/0005-vector-only-in-chunk-table.md) |
