@@ -1,9 +1,10 @@
-"""qc01 批量受理与 qc02 状态查询编排：逐条校验收拒口径、落 qc_job 权威行、派生待执行任务。"""
+"""qc01 批量受理、qc02 状态查询与 qc06 单规则试跑编排：试跑复用同一判定实现但不落 voice 表。"""
 
 from typing import Any
 
 from pydantic import JsonValue
 
+from app.core.agents import SCENE_QC_RULE_JUDGE, get_agent_runtime
 from app.core.database import async_session_factory
 from app.core.logger import logger
 from app.modules.voice.qc_callback_ledger.crud import VoiceQcCallbackLedgerCRUD
@@ -13,8 +14,13 @@ from app.modules.voice.qc_job.model import (
     VOICE_QC_JOB_QUEUED,
     VOICE_QC_JOB_SUCCEEDED,
 )
+from app.modules.voice.qc_job.rule_judge import (
+    RULE_JUDGE_FAILED_MESSAGE,
+    RuleJudgeError,
+    judge_rules,
+)
 from app.modules.voice.qc_job.schema import VoiceQcJobCreateSchema
-from app.modules.voice.qc_job.service import VoiceQcJobService
+from app.modules.voice.qc_job.service import VoiceQcJobService, VoiceQcJobSnapshot
 from app.modules.voice.qc_report.crud import VoiceQcReportCRUD
 
 from ...base.deps import idempotency_payload
@@ -23,9 +29,12 @@ from .schema import (
     QcBatchReceipt,
     QcBatchReceiptData,
     QcBatchRequest,
+    QcEvidence,
     QcJobRef,
     QcJobRejection,
     QcJobStatusData,
+    QcRuleTestRequest,
+    QcRuleTestResult,
 )
 
 #: 多子单的处理人 / 业务团队 / release_id 不一致（固定文案：码值：中文说明）
@@ -79,6 +88,43 @@ def qc_idempotency_payload(payload: JsonValue) -> JsonValue:
         cleaned_jobs.append(job_copy)
     out = dict(normalized)
     out["jobs"] = cleaned_jobs
+    return out
+
+
+def qc_rule_test_idempotency_payload(payload: JsonValue) -> JsonValue:
+    """qc06 幂等摘要正文：沿用基座剔除授权时钟，再去掉 input.recordings[] 的录音地址字段。
+
+    Args:
+        payload: 已解析的请求正文。
+
+    Returns:
+        JsonValue: 剔除时效与录音地址后的新对象；非对象正文原样返回。
+    """
+    normalized = idempotency_payload(payload)
+    if not isinstance(normalized, dict):
+        return normalized
+    test_input = normalized.get("input")
+    if not isinstance(test_input, dict):
+        return normalized
+    recordings = test_input.get("recordings")
+    if not isinstance(recordings, list):
+        return normalized
+    cleaned_recordings: list[JsonValue] = []
+    for recording in recordings:
+        if not isinstance(recording, dict):
+            cleaned_recordings.append(recording)
+            continue
+        cleaned_recordings.append(
+            {
+                key: value
+                for key, value in recording.items()
+                if key not in _QC_VOLATILE_RECORDING_FIELDS
+            }
+        )
+    input_copy = dict(test_input)
+    input_copy["recordings"] = cleaned_recordings
+    out = dict(normalized)
+    out["input"] = input_copy
     return out
 
 
@@ -239,3 +285,101 @@ async def query_qc_job_status(job_id: str) -> QcJobStatusData | None:
         data.error_code = snapshot.error_code
         data.error_message = snapshot.error_message
     return data
+
+
+def _build_rule_test_snapshot(payload: QcRuleTestRequest) -> VoiceQcJobSnapshot:
+    """把试跑请求投影成与正式链路同形状的内存快照（不落库、无转写）。"""
+    test_input = payload.input
+    interaction = test_input.interaction.model_dump(mode="json")
+    tickets = [ticket.model_dump(mode="json") for ticket in test_input.tickets]
+    recording: dict[str, Any] | None = None
+    if test_input.recordings:
+        recording = test_input.recordings[0].model_dump(mode="json")
+        # Q-14：可读取录音 URL 优先非空 oss_url，其次 udesk_url，均无则 null
+        recording["url"] = (
+            recording.get("oss_url") or recording.get("udesk_url") or recording.get("url")
+        )
+    recording_call_id = recording.get("call_id") if recording else None
+    call_id = interaction.get("call_id") or recording_call_id
+    bus_team_id = interaction.get("bus_team_id")
+    return VoiceQcJobSnapshot(
+        job_id=f"qc06-{payload.interaction_id}",
+        batch_id="",
+        result_id="",
+        interaction_id=payload.interaction_id,
+        call_id=str(call_id) if call_id else None,
+        bus_team_id=bus_team_id if isinstance(bus_team_id, int) else payload.config.team_id,
+        status="",
+        attempt=0,
+        error_code=None,
+        error_message=None,
+        callback_url="",
+        tickets=tickets,
+        interaction=interaction,
+        assignment_context=[],
+        recording=recording,
+        options={"language": "zh-CN"},
+        transcript=None,
+        rule_release_id=None,
+        rule_set_snapshot=None,
+        scoring_policy=None,
+    )
+
+
+def _build_rule_test_rule(payload: QcRuleTestRequest) -> dict[str, Any]:
+    """把试跑单条规则配置投影成 rule_judge 认的冻结规则形状（标准分满分 100）。"""
+    config = payload.config
+    return {
+        "rule_id": "",
+        "version_no": "V1.0",
+        "name": config.name or "",
+        "kind": config.kind,
+        "category_id": config.category,
+        "scenarios": list(config.scenarios),
+        "max_score": 100.0,
+        "config": config.model_dump(mode="json", exclude_none=True, by_alias=True),
+    }
+
+
+def _project_rule_test_result(result: dict[str, Any]) -> QcRuleTestResult:
+    """把 rule_judge 的三态结果投影成试跑四态：仅 scored 带 raw_score 与 evidence。"""
+    status = str(result.get("status") or "")
+    reason = str(result.get("reason") or "")
+    if status == "scored":
+        evidence = [
+            QcEvidence.model_validate(item)
+            for item in (result.get("evidence") or [])
+            if isinstance(item, dict)
+        ]
+        return QcRuleTestResult(
+            status="scored", raw_score=result.get("raw_score"), reason=reason, evidence=evidence
+        )
+    if status == "missing":
+        return QcRuleTestResult(status="missing", reason=reason, evidence=[])
+    if status == "not_applicable":
+        return QcRuleTestResult(status="not_applicable", reason=reason, evidence=[])
+    return QcRuleTestResult(
+        status="failed", reason=reason or RULE_JUDGE_FAILED_MESSAGE, evidence=[]
+    )
+
+
+async def test_qc_rule(payload: QcRuleTestRequest) -> QcRuleTestResult:
+    """qc06 单规则同步试跑：复用 qc-rule-judge 场景与 rule_judge 判定，不落任何 voice 表。
+
+    Args:
+        payload: 已通过契约校验的试跑请求（单条规则配置 + 单通样本）。
+
+    Returns:
+        QcRuleTestResult: 四态结果；模型调用技术失败投影为 failed，场景不可用沿用 503 上抛。
+    """
+    job = _build_rule_test_snapshot(payload)
+    rule = _build_rule_test_rule(payload)
+    assets = await get_agent_runtime().scene(SCENE_QC_RULE_JUDGE)
+    language = str((job.options or {}).get("language") or "zh-CN")
+    rendered = assets.template.render({"language": language})
+    try:
+        results = await judge_rules(job, [rule], assets, rendered)
+    except RuleJudgeError as exc:
+        logger.info("qc06 试跑规则判定失败：job_id={} error={}", job.job_id, exc.code)
+        return QcRuleTestResult(status="failed", reason=exc.message, evidence=[])
+    return _project_rule_test_result(results[0] if results else {})

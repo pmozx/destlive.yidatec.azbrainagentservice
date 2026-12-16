@@ -1,4 +1,4 @@
-"""语音质检 qc01 受理与 qc04 目录选版（票 02 穿线 + 票 03 受理完备 + 票 04 选版冻结）。
+"""语音质检 qc01–qc07 穿线测试（受理 / 选版 / 判定 / 回调 / 恢复 / 试跑）。
 
 三条接缝各就各位，断言只打外部可见形状与落库行：
 
@@ -40,6 +40,7 @@ from app.modules.voice.qc_job import rule_judge as rule_judge_module
 from app.modules.voice.qc_job import runner as runner_module
 from app.modules.voice.qc_step.model import VOICE_QC_STEPS
 from app.modules_api.base import errors as contract_errors
+from app.modules_api.voice.qc import service as qc_api_service_module
 
 from tests.support import call, requires_db
 
@@ -585,6 +586,7 @@ def _stub_qc_scene(
 
     monkeypatch.setattr(rule_judge_module, "get_llm_client", lambda: _FakeLlmClient())
     monkeypatch.setattr(runner_module, "get_agent_runtime", lambda: _Runtime())
+    monkeypatch.setattr(qc_api_service_module, "get_agent_runtime", lambda: _Runtime())
     return events
 
 
@@ -4138,3 +4140,642 @@ async def test_qc07_nonfatal_step_failure_is_skipped_and_job_still_succeeds(monk
         assert data["result"]["job_id"] == job_id
     finally:
         await _cleanup_qc_jobs([job_id])
+
+
+QC_RULE_TEST_PATH = "/v1/voice/qc/rules:test"
+QC06_INTERACTION_ID = "IMS-DEMO-001"
+QC06_JOB_ID = f"qc06-{QC06_INTERACTION_ID}"
+
+
+def _rule_test_interaction() -> dict[str, Any]:
+    """06 主工单快照（全 16 键，可空键也显式给值或 null）。"""
+    return {
+        "id": 1001,
+        "ticket_id": QC06_INTERACTION_ID,
+        "creator_id": "creator-demo",
+        "state": "Closed",
+        "contact_type": "Phone",
+        "create_time": "2026-11-23T09:00:00",
+        "creator_name": "示例创建人",
+        "short_description": "VPN连接异常",
+        "requestor_id": "requestor-demo",
+        "location": "上海",
+        "solution": "重建VPN连接后恢复",
+        "owned_by": "support-demo",
+        "assigned_id": "agent-demo",
+        "work_notes": "核实用户网络状态，重置VPN连接并确认恢复。",
+        "call_id": "call-demo",
+        "bus_team_id": 5,
+    }
+
+
+def _rule_test_ticket(
+    *,
+    ticket_id: str = "INC-DEMO-001",
+    ticket_type: str = "Incident",
+    record_id: int = 2001,
+    detail_id: int = 3001,
+) -> dict[str, Any]:
+    """06 子单快照（全 37 键，含 details 数组）。"""
+    return {
+        "id": record_id,
+        "ticket_id": ticket_id,
+        "short_description": "VPN连接异常",
+        "category_1": "网络",
+        "category_2": "远程访问",
+        "category_3": "VPN",
+        "category_4": "连接失败",
+        "location": "上海",
+        "priority": "P2",
+        "contact_type": "Phone",
+        "state": "Closed Complete",
+        "assignment_group": "Service Desk",
+        "reopen_count": 0,
+        "reassign_count": 1,
+        "first_contact_resolution": True,
+        "parent_incident": None,
+        "ticket_type": ticket_type,
+        "is_overdue": False,
+        "overdue_by": None,
+        "requestor_id": "requestor-demo",
+        "requestor_name": "示例申请人",
+        "assigned_to": "示例座席",
+        "resolved_duration": 1500,
+        "resolved_by": "agent-demo",
+        "resolved_time": "2026-11-23T09:25:00",
+        "owned_by": "support-demo",
+        "creator_id": "creator-demo",
+        "creator_name": "示例创建人",
+        "create_time": "2026-11-23T09:00:00",
+        "overdue_time": None,
+        "closed_by": "agent-demo",
+        "close_time": "2026-11-23T09:30:00",
+        "updated_time": "2026-11-23T09:30:00",
+        "updated_by": "agent-demo",
+        "assigned_id": "agent-demo",
+        "bus_team_id": 5,
+        "details": [
+            {
+                "tickets_detail_id": detail_id,
+                "tickets_id": record_id,
+                "solution_kb_id": "KB-0000046",
+                "work_notes": "确认网络正常，清除旧会话并重建VPN连接。",
+                "description": "用户连接VPN时提示连接超时，无法访问内网。",
+                "solution": "重置VPN会话并重新登录，用户确认内网可正常访问。",
+                "conversation": "用户确认问题已解决",
+                "ext_prop": "{\"source\":\"demo\"}",
+                "call_id": "call-demo",
+            }
+        ],
+    }
+
+
+def _rule_test_recording() -> dict[str, Any]:
+    """06 录音快照（全 24 键）。"""
+    return {
+        "id": 4001,
+        "call_id": "call-demo",
+        "ticket_id": "INC-DEMO-001",
+        "interaction_id": QC06_INTERACTION_ID,
+        "udesk_url": "https://recording.example.com/call-demo.mp3",
+        "oss_key": "qc/recordings/call-demo.mp3",
+        "oss_url": "https://storage.example.com/recording.mp3",
+        "storage_type": "obs",
+        "status": "ready",
+        "duration_sec": 60,
+        "size_bytes": 960000,
+        "agent_name": "示例座席",
+        "customer_number": "00000000000",
+        "call_begin_at": "2026-11-23 09:10:00",
+        "call_end_at": "2026-11-23 09:11:00",
+        "detail_json": "{\"call_id\":\"call-demo\",\"direction\":\"inbound\"}",
+        "error_message": None,
+        "retry_count": 0,
+        "next_retry_at": None,
+        "downloaded_at": "2026-11-23T09:12:00",
+        "created_at": "2026-11-23T09:11:30",
+        "updated_at": "2026-11-23T09:12:00",
+        "url": "https://storage.example.com/recording.mp3",
+    }
+
+
+def _fixed_rule_config(
+    *,
+    field: str = "short_description",
+    value: str = "VPN",
+    scenarios: list[str] | None = None,
+    judge: str = "contains",
+) -> dict[str, Any]:
+    """固定规则配置：单组单行，默认在子单主题里查 VPN。"""
+    return {
+        "kind": "fixed",
+        "team_id": 5,
+        "category": "cat-demo",
+        "name": "固定规则示例",
+        "scenarios": scenarios if scenarios is not None else ["Incident"],
+        "thresholds": {"improve": 60, "pass": 70},
+        "groups": [
+            {
+                "logic": "AND",
+                "rows": [
+                    {
+                        "standard_id": 1,
+                        "category": "cat-demo",
+                        "channel": "Phone",
+                        "target": "工单",
+                        "field": field,
+                        "judge": judge,
+                        "value": value,
+                        "logic": "AND",
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _custom_rule_config(
+    *,
+    content: str = "检查主题是否说明故障现象、工作备注是否记录处理步骤、解决方案是否记录处理结果。",
+) -> dict[str, Any]:
+    """自主规则配置：path.field 覆盖子单主题、工作备注与解决方案。"""
+    return {
+        "kind": "custom",
+        "team_id": 5,
+        "category": "cat-demo",
+        "name": "问题处理记录完整性",
+        "scenarios": ["Incident", "Request"],
+        "thresholds": {"improve": 60, "pass": 70},
+        "path": {
+            "channel": "Phone",
+            "target": "工单",
+            "field": ["short_description", "work_notes", "solution"],
+        },
+        "content": content,
+    }
+
+
+def _ai_rule_config(
+    *,
+    prompt: str = "检查座席是否核实问题已解决。",
+    data_scope: list[str] | None = None,
+) -> dict[str, Any]:
+    """AI 规则配置：默认数据范围为工单全部字段 + 通话录音。"""
+    return {
+        "kind": "ai",
+        "team_id": 5,
+        "category": "cat-demo",
+        "name": "AI自定义规则示例",
+        "scenarios": ["Incident", "Request"],
+        "thresholds": {"improve": 60, "pass": 70},
+        "dataScope": data_scope if data_scope is not None else ["工单全部字段", "通话录音"],
+        "prompt": prompt,
+    }
+
+
+def _rule_test_payload(
+    config: dict[str, Any],
+    *,
+    interaction_id: str = QC06_INTERACTION_ID,
+    tickets: list[dict[str, Any]] | None = None,
+    recordings: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """按 v3「单规则测试完整请求示例」形状构造 qc06 请求正文。"""
+    return {
+        "interaction_id": interaction_id,
+        "config": config,
+        "input": {
+            "interaction_id": interaction_id,
+            "interaction": _rule_test_interaction(),
+            "tickets": tickets if tickets is not None else [_rule_test_ticket()],
+            "recordings": recordings if recordings is not None else [_rule_test_recording()],
+        },
+    }
+
+
+async def _post_rule_test(payload: dict[str, Any]) -> httpx.Response:
+    """S1：带五头签名打 qc06 单规则试跑。"""
+    body = _body(payload)
+    return await call(
+        "POST",
+        QC_RULE_TEST_PATH,
+        body=body,
+        headers=_signed_headers("POST", QC_RULE_TEST_PATH, body=body),
+    )
+
+
+async def _cleanup_rule_test_idempotency() -> None:
+    """删掉 qc08 试跑在 request 域留下的幂等台账（含无 request_id 时的派生键）。"""
+    from sqlalchemy import delete
+
+    from app.core.database import async_session_factory
+    from app.modules.system.idempotency.model import SystemIdempotencyModel
+
+    async with async_session_factory() as session:
+        await session.execute(
+            delete(SystemIdempotencyModel).where(
+                SystemIdempotencyModel.scope == "request",
+                SystemIdempotencyModel.biz_id.like("qc-rule-test:%"),
+            )
+        )
+        await session.commit()
+
+
+@requires_db
+async def test_qc08_custom_rule_scored_shape_and_scene_reuse(monkeypatch) -> None:
+    """S1+S2+S3：custom 试跑命中 scored，证据收敛为契约形状，判定走 qc-rule-judge 场景。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {
+                "status": "scored",
+                "raw_score": 80,
+                "reason": "包含问题对象和故障现象",
+                "evidence": [
+                    {
+                        "source_type": "ticket_field",
+                        "text": "INC-DEMO-001 主题：VPN连接异常",
+                        "field_name": "short_description",
+                        "field_value": "VPN连接异常",
+                    },
+                    {
+                        "source_type": "audio",
+                        "text": "座席核实网络状态",
+                        "time_label": "00:12-00:20",
+                        "started_at_seconds": 12,
+                        "ended_at_seconds": 20,
+                        "transcript_text": "已为您重置VPN连接",
+                    },
+                    {
+                        "source_type": "knowledge",
+                        "text": "知识证据不产出",
+                        "knowledge_id": "K-1",
+                        "knowledge_resource_id": "R-1",
+                        "knowledge_resource_type": "KNOWLEDGE",
+                    },
+                ],
+            }
+        ],
+    )
+    payload = _rule_test_payload(_custom_rule_config())
+    try:
+        response = await _post_rule_test(payload)
+        assert response.status_code == 200
+        assert response.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "status": "scored",
+                "raw_score": 80.0,
+                "reason": "包含问题对象和故障现象",
+                "evidence": [
+                    {
+                        "source_type": "ticket_field",
+                        "text": "INC-DEMO-001 主题：VPN连接异常",
+                        "field_name": "short_description",
+                        "field_value": "VPN连接异常",
+                    },
+                    {
+                        "source_type": "audio",
+                        "text": "座席核实网络状态",
+                        "time_label": "00:12-00:20",
+                        "started_at_seconds": 12,
+                        "ended_at_seconds": 20,
+                        "audio_url": "https://storage.example.com/recording.mp3",
+                        "transcript_text": "已为您重置VPN连接",
+                    },
+                ],
+            },
+        }
+        assert {"scene": "qc-rule-judge"} in events
+        assert {"render": {"language": "zh-CN"}} in events
+        assert len(events.llm_calls) == 1
+        call_record = events.llm_calls[0]
+        assert call_record["schema"] is rule_judge_module.RuleJudgement
+        messages = call_record["messages"]
+        assert messages[0].content == "规则判定骨架"
+        llm_payload = json.loads(messages[1].content)
+        assert llm_payload["rule"]["kind"] == "custom"
+        assert llm_payload["rule"]["path"] == {"channel": "Phone", "target": "工单"}
+        assert llm_payload["rule"]["content"] == _custom_rule_config()["content"]
+        assert llm_payload["materials"]["fields"] == {
+            "short_description": "VPN连接异常",
+            "work_notes": "确认网络正常，清除旧会话并重建VPN连接。",
+            "solution": "重置VPN会话并重新登录，用户确认内网可正常访问。",
+        }
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc08_fixed_rule_four_branches_and_details_array(monkeypatch) -> None:
+    """S1：fixed 试跑覆盖 scored(通过/未通过) / missing / not_applicable，并支持 details 数组路径。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    try:
+        passed = await _post_rule_test(_rule_test_payload(_fixed_rule_config()))
+        assert passed.status_code == 200
+        assert passed.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "status": "scored",
+                "raw_score": 100.0,
+                "reason": "固定规则校验通过",
+                "evidence": [],
+            },
+        }
+
+        detail_field = await _post_rule_test(
+            _rule_test_payload(_fixed_rule_config(field="details.work_notes", value="重建VPN连接"))
+        )
+        assert detail_field.status_code == 200
+        assert detail_field.json()["data"]["status"] == "scored"
+        assert detail_field.json()["data"]["raw_score"] == 100.0
+
+        failed_check = await _post_rule_test(
+            _rule_test_payload(_fixed_rule_config(value="不存在的关键词"))
+        )
+        assert failed_check.json()["data"] == {
+            "status": "scored",
+            "raw_score": 0.0,
+            "reason": "固定规则未通过校验",
+            "evidence": [],
+        }
+
+        missing = await _post_rule_test(
+            _rule_test_payload(_fixed_rule_config(field="missing_field_xyz"))
+        )
+        assert missing.json()["data"] == {
+            "status": "missing",
+            "reason": "缺少判定字段：missing_field_xyz",
+            "evidence": [],
+        }
+
+        not_applicable = await _post_rule_test(
+            _rule_test_payload(_fixed_rule_config(scenarios=["Request"]))
+        )
+        assert not_applicable.json()["data"] == {
+            "status": "not_applicable",
+            "reason": "本次业务场景不涉及此规则",
+            "evidence": [],
+        }
+        assert events.llm_calls == []
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc08_ai_rule_maps_missing_not_applicable_and_failed(monkeypatch) -> None:
+    """S1+S2+S3：ai 试跑覆盖 scored / missing / not_applicable，模型异常与非法分值都投影为 failed。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {"status": "scored", "raw_score": 85, "reason": "规则判定通过", "evidence": []},
+            {"status": "missing", "reason": "缺少必要业务依据，按 0 分计入分母", "evidence": []},
+            {"status": "not_applicable", "reason": "工单场景 Email 不在规则范围内", "evidence": []},
+            RuntimeError("model down"),
+            {"status": "scored", "raw_score": None, "reason": "缺少分值"},
+        ],
+    )
+    try:
+        scored = await _post_rule_test(_rule_test_payload(_ai_rule_config(prompt="检查点1")))
+        assert scored.status_code == 200
+        assert "x-idempotent-replay" not in scored.headers
+        assert scored.json() == {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "status": "scored",
+                "raw_score": 85.0,
+                "reason": "规则判定通过",
+                "evidence": [],
+            },
+        }
+        assert len(events.llm_calls) == 1
+        llm_payload = json.loads(events.llm_calls[0]["messages"][1].content)
+        assert llm_payload["rule"]["kind"] == "ai"
+        assert llm_payload["rule"]["prompt"] == "检查点1"
+        assert llm_payload["rule"]["dataScope"] == ["工单全部字段", "通话录音"]
+        assert set(llm_payload["materials"]) == {"interaction", "tickets", "transcript", "recording"}
+        assert llm_payload["materials"]["transcript"] == ""
+        assert llm_payload["materials"]["recording"] == {
+            "call_id": "call-demo",
+            "url": "https://storage.example.com/recording.mp3",
+            "duration_sec": 60,
+        }
+
+        missing = await _post_rule_test(_rule_test_payload(_ai_rule_config(prompt="检查点2")))
+        assert missing.status_code == 200
+        assert missing.json()["data"] == {
+            "status": "missing",
+            "reason": "缺少必要业务依据，按 0 分计入分母",
+            "evidence": [],
+        }
+
+        not_applicable = await _post_rule_test(
+            _rule_test_payload(_ai_rule_config(prompt="检查点3"))
+        )
+        assert not_applicable.status_code == 200
+        assert not_applicable.json()["data"] == {
+            "status": "not_applicable",
+            "reason": "工单场景 Email 不在规则范围内",
+            "evidence": [],
+        }
+
+        model_error = await _post_rule_test(_rule_test_payload(_ai_rule_config(prompt="检查点4")))
+        assert model_error.status_code == 200
+        assert model_error.json()["data"] == {
+            "status": "failed",
+            "reason": "规则执行失败：模型服务不可用",
+            "evidence": [],
+        }
+
+        invalid_score = await _post_rule_test(
+            _rule_test_payload(_ai_rule_config(prompt="检查点5"))
+        )
+        assert invalid_score.status_code == 200
+        assert invalid_score.json()["data"] == {
+            "status": "failed",
+            "reason": "规则执行失败：模型服务不可用",
+            "evidence": [],
+        }
+
+        assert len(events.llm_calls) == 5
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc08_input_validation_errors_return_contract_error_and_release(monkeypatch) -> None:
+    """S1：入参校验失败统一回 400 INVALID_REQUEST 错误体，且失败释放幂等预约不锁 409。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+
+    missing_config = _rule_test_payload(_fixed_rule_config())
+    missing_config.pop("config")
+
+    outer_mismatch = _rule_test_payload(_fixed_rule_config())
+    outer_mismatch["input"]["interaction_id"] = "IMS-OTHER"
+
+    ticket_mismatch = _rule_test_payload(_fixed_rule_config())
+    ticket_mismatch["input"]["interaction"]["ticket_id"] = "IMS-OTHER"
+
+    fixed_without_groups = _fixed_rule_config()
+    fixed_without_groups.pop("groups")
+
+    custom_without_content = _custom_rule_config()
+    custom_without_content.pop("content")
+
+    ai_without_scope = _ai_rule_config()
+    ai_without_scope.pop("dataScope")
+
+    ticket_without_details = _rule_test_ticket()
+    ticket_without_details.pop("details")
+
+    detail_without_conversation = _rule_test_ticket()
+    detail_without_conversation["details"][0].pop("conversation")
+
+    input_with_extra = _rule_test_payload(_fixed_rule_config())
+    input_with_extra["input"]["unexpected"] = "not-allowed"
+
+    invalid_payloads: list[dict[str, Any]] = [
+        missing_config,
+        outer_mismatch,
+        ticket_mismatch,
+        _rule_test_payload(fixed_without_groups),
+        _rule_test_payload(custom_without_content),
+        _rule_test_payload(ai_without_scope),
+        _rule_test_payload(
+            _fixed_rule_config(),
+            recordings=[_rule_test_recording(), _rule_test_recording()],
+        ),
+        input_with_extra,
+        _rule_test_payload(_fixed_rule_config(), tickets=[ticket_without_details]),
+        _rule_test_payload(_fixed_rule_config(), tickets=[detail_without_conversation]),
+        _rule_test_payload(_fixed_rule_config(judge="between")),
+    ]
+    try:
+        for invalid in invalid_payloads:
+            response = await _post_rule_test(invalid)
+            assert response.status_code == 400
+            body = response.json()
+            assert set(body) == {"error"}
+            assert body["error"]["code"] == contract_errors.INVALID_REQUEST
+            assert body["error"]["retryable"] is False
+            assert body["error"]["message"]
+
+        repeated = await _post_rule_test(_rule_test_payload(custom_without_content))
+        assert repeated.status_code == 400
+        assert repeated.json()["error"]["code"] == contract_errors.INVALID_REQUEST
+
+        assert events == []
+        assert events.llm_calls == []
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID])
+
+
+@requires_db
+async def test_qc08_request_domain_idempotency_replay_and_conflict(monkeypatch) -> None:
+    """S1+S3：request 域幂等——显式键回放/冲突，无 request_id 时按正文摘要派生键且剔除录音地址。"""
+    from sqlalchemy import select
+
+    from app.core.database import async_session_factory
+    from app.modules.system.idempotency.model import SystemIdempotencyModel
+
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {"status": "scored", "raw_score": 71, "reason": "显式首次", "evidence": []},
+            {"status": "scored", "raw_score": 72, "reason": "派生首次", "evidence": []},
+            {"status": "scored", "raw_score": 73, "reason": "换正文试跑", "evidence": []},
+        ],
+    )
+    request_id = f"req-qc06-{uuid.uuid4().hex}"
+    explicit_payload = _rule_test_payload(_custom_rule_config(content="显式请求键试跑"))
+    explicit_payload["request_id"] = request_id
+    conflict_payload = _rule_test_payload(_custom_rule_config(content="显式请求键换正文"))
+    conflict_payload["request_id"] = request_id
+    derived_payload = _rule_test_payload(_custom_rule_config(content="无请求键试跑"))
+    volatile_payload = _rule_test_payload(_custom_rule_config(content="无请求键试跑"))
+    volatile_recording = volatile_payload["input"]["recordings"][0]
+    volatile_recording["url"] = "https://re-signed.example.com/a.mp3"
+    volatile_recording["oss_url"] = "https://re-signed.example.com/a.mp3"
+    changed_payload = _rule_test_payload(_custom_rule_config(content="无请求键换正文"))
+    try:
+        first_explicit = await _post_rule_test(explicit_payload)
+        assert first_explicit.status_code == 200
+        assert "x-idempotent-replay" not in first_explicit.headers
+        assert first_explicit.json()["data"]["raw_score"] == 71.0
+        assert len(events.llm_calls) == 1
+
+        replay_explicit = await _post_rule_test(explicit_payload)
+        assert replay_explicit.status_code == 200
+        assert replay_explicit.headers.get("x-idempotent-replay") == "true"
+        assert replay_explicit.json() == first_explicit.json()
+        assert len(events.llm_calls) == 1
+
+        conflict = await _post_rule_test(conflict_payload)
+        assert conflict.status_code == 409
+        conflict_body = conflict.json()
+        assert conflict_body["error"]["code"] == contract_errors.IDEMPOTENCY_CONFLICT
+        assert conflict_body["error"]["retryable"] is False
+        assert conflict_body["error"]["message"]
+        assert conflict_body.get("request_id") == request_id
+        assert len(events.llm_calls) == 1
+
+        first_derived = await _post_rule_test(derived_payload)
+        assert first_derived.status_code == 200
+        assert "x-idempotent-replay" not in first_derived.headers
+        assert first_derived.json()["data"]["raw_score"] == 72.0
+        assert len(events.llm_calls) == 2
+
+        replay_derived = await _post_rule_test(derived_payload)
+        assert replay_derived.status_code == 200
+        assert replay_derived.headers.get("x-idempotent-replay") == "true"
+        assert replay_derived.json() == first_derived.json()
+
+        replay_volatile = await _post_rule_test(volatile_payload)
+        assert replay_volatile.status_code == 200
+        assert replay_volatile.headers.get("x-idempotent-replay") == "true"
+        assert replay_volatile.json() == first_derived.json()
+        assert len(events.llm_calls) == 2
+
+        changed = await _post_rule_test(changed_payload)
+        assert changed.status_code == 200
+        assert "x-idempotent-replay" not in changed.headers
+        assert changed.json()["data"]["raw_score"] == 73.0
+        assert len(events.llm_calls) == 3
+
+        async with async_session_factory() as session:
+            stored = (
+                await session.execute(
+                    select(SystemIdempotencyModel).where(
+                        SystemIdempotencyModel.scope == "request",
+                        SystemIdempotencyModel.biz_id == request_id,
+                    )
+                )
+            ).scalar_one_or_none()
+        assert stored is not None
+        assert stored.status == "succeeded"
+
+        assert _rows_are_empty(await _fetch_qc_rows(QC06_JOB_ID))
+        assert outbound == []
+    finally:
+        await _cleanup_rule_test_idempotency()
+        await _cleanup_qc_jobs([QC06_JOB_ID], request_id)

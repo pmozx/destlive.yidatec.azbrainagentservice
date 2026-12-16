@@ -113,11 +113,23 @@ def _lookup_path(root: Any, parts: list[str]) -> Any:
     return current
 
 
-def _resolve_field(job: VoiceQcJobSnapshot, field: str) -> Any:
-    """在任务快照里解析规则字段路径（支持 interaction. / detail. / ticket. 前缀）。
+def _detail_objects(container: dict[str, Any]) -> list[dict[str, Any]]:
+    """取记录上的详情容器：01 形状是 detail 单对象，06 形状是 details 数组。"""
+    details: list[dict[str, Any]] = []
+    detail = container.get("detail")
+    if isinstance(detail, dict):
+        details.append(detail)
+    detail_list = container.get("details")
+    if isinstance(detail_list, list):
+        details.extend(item for item in detail_list if isinstance(item, dict))
+    return details
 
-    通用路径按「主子单 → 主子单 detail → interaction → 其他子单 → recording」顺序找
-    第一个命中的容器；找不到返回哨兵，由调用方按「字段缺失」处理。
+
+def _resolve_field(job: VoiceQcJobSnapshot, field: str) -> Any:
+    """在任务快照里解析规则字段路径（支持 interaction. / detail. / details. / ticket. 前缀）。
+
+    通用路径按「主子单 → 主子单详情 → interaction → 其他子单 → 其他子单详情 → recording」
+    顺序找第一个命中的容器；找不到返回哨兵，由调用方按「字段缺失」处理。
     """
     text = str(field or "").strip()
     parts = [part for part in text.split(".") if part != ""]
@@ -136,8 +148,12 @@ def _resolve_field(job: VoiceQcJobSnapshot, field: str) -> Any:
         return _lookup_path(recording, parts[1:])
     if head in ("detail", "details"):
         if primary is not None:
-            detail = primary.get("detail")
-            if isinstance(detail, dict):
+            detail_list = primary.get("details")
+            if isinstance(detail_list, list):
+                found = _lookup_path(detail_list, parts[1:])
+                if found is not _MISSING:
+                    return found
+            for detail in _detail_objects(primary):
                 found = _lookup_path(detail, parts[1:])
                 if found is not _MISSING:
                     return found
@@ -150,17 +166,13 @@ def _resolve_field(job: VoiceQcJobSnapshot, field: str) -> Any:
     candidates: list[Any] = []
     if primary is not None:
         candidates.append(primary)
-        detail = primary.get("detail")
-        if isinstance(detail, dict):
-            candidates.append(detail)
+        candidates.extend(_detail_objects(primary))
     candidates.append(interaction)
     for ticket in job.tickets or []:
         if not isinstance(ticket, dict):
             continue
         candidates.append(ticket)
-        detail = ticket.get("detail")
-        if isinstance(detail, dict):
-            candidates.append(detail)
+        candidates.extend(_detail_objects(ticket))
     if recording:
         candidates.append(recording)
     for root in candidates:
