@@ -141,6 +141,33 @@ export const constantRoutes = [
     ],
   },
   {
+    path: '/voice',
+    name: 'VoiceQc',
+    component: Layout,
+    redirect: '/voice/qc-report',
+    meta: { title: '语音质检', icon: 'Microphone' },
+    children: [
+      {
+        path: 'qc-report',
+        name: 'VoiceQcReport',
+        component: () => import('@/views/module_voice/qcReport/index.vue'),
+        meta: { title: '单通报告', icon: 'DocumentChecked' },
+      },
+      {
+        path: 'finding',
+        name: 'VoiceFinding',
+        component: () => import('@/views/module_voice/finding/index.vue'),
+        meta: { title: '管理发现', icon: 'Warning' },
+      },
+      {
+        path: 'review',
+        name: 'VoiceReview',
+        component: () => import('@/views/module_voice/review/index.vue'),
+        meta: { title: '复核申诉', icon: 'Stamp' },
+      },
+    ],
+  },
+  {
     path: '/monitor',
     name: 'Monitor',
     component: Layout,

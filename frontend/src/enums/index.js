@@ -51,3 +51,6 @@ export const AgentTaskStatusMeta = Object.freeze({
   [AgentTaskStatus.FAILED]: { label: '异常', type: 'danger' },
 })
 
+/** 语音质检域的枚举与展示元数据（按域拆分，仍从 '@/enums' 统一导出） */
+export * from './voice'
+
