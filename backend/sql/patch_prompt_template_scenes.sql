@@ -155,4 +155,31 @@ WHERE NOT EXISTS (
     WHERE t.name = 'parse_faq_extract' AND t.version = 2
 );
 
+-- 规则判定模板 v2：三态改为 scored/missing/not_applicable，无证据口径以变量声明
+-- 只插缺失的 name@v2；场景行 prompt_template_version 保持 0（跟随发布版，取 active 中最大版本）。
+-- 回滚：把本行 status 改回 'retired' 即回落 v1，不必删行。
+INSERT INTO sbp_ai_system_prompt_template
+    (uuid, name, module, version, template, variables, remark, status, created_time, updated_time)
+SELECT
+    '8f1a4c2d7b3e4f50a9c6d81b2e3f4a76',
+    'qc_rule_judge',
+    'kb',
+    2,
+    '你是企业服务质检的规则判定员：依据给定的规则口径与业务材料，对单条质检规则给出判定结果。
+每条规则只输出三种状态之一：
+1. scored：规则可判定，给出 0 到 100 的 raw_score（满分标准分）、判定理由与证据；
+2. missing：规则应判定但缺少必要业务依据，raw_score 记 0 并逐项注明缺失的字段或材料；
+3. not_applicable：规则明显不适用于本通业务场景，raw_score 与 passed 不适用，在理由中说明不适用原因。
+无证据或依据不足时的口径：{{no_evidence_policy}}
+判定理由与证据摘要使用{{language}}表述；只依据给定材料，不得编造通话内容、工单字段或规则要求之外的事实。',
+    '{"language":"中文","no_evidence_policy":"判断所需资料缺失时判 missing 并在 reason 中注明缺失字段，不得猜测补全；规则明显不属于本通业务场景时判 not_applicable"}'::jsonb,
+    'v2：三态改为 scored/missing/not_applicable 并以变量声明无证据口径（语言与安全边界只在发布版，代码不写第二份）',
+    'active',
+    now(),
+    now()
+WHERE NOT EXISTS (
+    SELECT 1 FROM sbp_ai_system_prompt_template t
+    WHERE t.name = 'qc_rule_judge' AND t.version = 2
+);
+
 COMMIT;

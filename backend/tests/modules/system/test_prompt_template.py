@@ -168,17 +168,24 @@ async def test_unpublished_template_gives_readable_reason(monkeypatch: pytest.Mo
 
 
 def test_seed_templates_are_renderable_and_registered() -> None:
-    """种子：四个场景各一条骨架，全部能渲染，且已登记进 ``prepare_init_models``。
+    """种子：五个场景的骨架都能渲染，且已登记进 ``prepare_init_models``。
 
     一条渲染不了的模板会让装配期直接失败（``PromptTemplateError``），所以「默认值能不能
-    把自己渲染完」是种子自身必须满足的硬条件；KB 答题那条还要守住格式与安全边界。
+    把自己渲染完」是种子自身必须满足的硬条件；KB 答题那条还要守住格式与安全边界；
+    规则判定 v2 还要守住三态与无证据口径变量化。
     """
     from app.scripts.initialize import InitializeData
 
     rows: list[dict[str, Any]] = json.loads((SCRIPT_DIR / SEED_FILE).read_text(encoding="utf-8"))
 
     names = {row["name"] for row in rows}
-    assert names == {"kb_answer_system", "parse_faq_extract", "parse_suggested_meta", "kb_grade_judge"}
+    assert names == {
+        "kb_answer_system",
+        "parse_faq_extract",
+        "parse_suggested_meta",
+        "kb_grade_judge",
+        "qc_rule_judge",
+    }
 
     rendered: dict[str, str] = {}
     for seed in rows:
@@ -197,4 +204,14 @@ def test_seed_templates_are_renderable_and_registered() -> None:
     assert '"pages"' in rendered["parse_faq_extract"]
     assert "<<<PAGE n>>>" in rendered["parse_faq_extract"]
     assert "拿不准时判 true" in rendered["kb_grade_judge"], "二判骨架要有「拿不准判 true」的偏置"
+    qc_rule_judge_rows = [row for row in rows if row["name"] == "qc_rule_judge"]
+    published_qc = [row for row in qc_rule_judge_rows if row["status"] == STATUS_ACTIVE]
+    assert max(row["version"] for row in published_qc) == 2
+    qc_v2 = next(row for row in qc_rule_judge_rows if row["version"] == 2)
+    assert {"language", "no_evidence_policy"} <= set(qc_v2["variables"])
+    qc_rule_judge = rendered["qc_rule_judge"]
+    assert "scored" in qc_rule_judge and "missing" in qc_rule_judge and "not_applicable" in qc_rule_judge
+    assert "注明缺失字段" in qc_rule_judge, "无证据口径默认值要写进发布版"
+    assert "不得猜测补全" in qc_rule_judge
+    assert "中文" in qc_rule_judge
     assert SystemPromptTemplateModel in InitializeData.prepare_init_models

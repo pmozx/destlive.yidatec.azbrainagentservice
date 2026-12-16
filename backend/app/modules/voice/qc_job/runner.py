@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from app.core.agents import SCENE_QC_RULE_JUDGE, get_agent_runtime
@@ -32,6 +32,7 @@ from app.modules.voice.qc_job.rule_catalog import (
     build_rule_snapshot,
     fetch_rule_catalog,
 )
+from app.modules.voice.qc_job.rule_judge import RuleJudgeError, judge_rules
 from app.modules.voice.qc_job.service import VoiceQcJobService, VoiceQcJobSnapshot
 from app.modules.voice.qc_report.crud import VoiceQcReportCRUD
 from app.modules.voice.qc_report.schema import VoiceQcReportCreateSchema
@@ -79,6 +80,16 @@ RULE_RESULT_STATUSES: tuple[str, ...] = (
     RULE_RESULT_STATUS_NOT_APPLICABLE,
 )
 
+#: 整单剔除口径（缺省沿用旧口径，不自行补值）
+SCORING_POLICY_EXCLUDE_NOT_APPLICABLE_V1 = "exclude_not_applicable_v1"
+
+#: 分类结果确定性理由（v3 聚合口径）
+CATEGORY_REASON_ALL_PASSED = "规则整体执行较好"
+CATEGORY_REASON_PARTIAL = "规则整体执行较好，部分内容待完善"
+CATEGORY_REASON_RULE_FAILED = "部分规则未通过"
+CATEGORY_REASON_ALL_MISSING = "本分类规则缺少必要业务依据"
+CATEGORY_REASON_ALL_NOT_APPLICABLE = "本分类所有规则不适用"
+
 DEFAULT_FAILURE_CODE = "INTERNAL_ERROR"
 DEFAULT_FAILURE_MESSAGE = "服务内部错误，请稍后重试"
 #: 每步失败时的兜底任务级失败码（v3 码表）
@@ -109,6 +120,7 @@ class _RunState:
     release_id: str | None = None
     rule_results: list[dict[str, Any]] = field(default_factory=list)
     category_results: list[dict[str, Any]] = field(default_factory=list)
+    dimension_scores: dict[str, float] = field(default_factory=dict)
     total_score: float | None = None
     scoring_status: str = VOICE_QC_SCORING_NOT_SCORED
     result_status: str = VOICE_QC_RESULT_NOT_SCORED
@@ -133,6 +145,8 @@ def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
     if isinstance(exc, _StepFailure):
         return exc.code, exc.message
     if isinstance(exc, RuleCatalogError):
+        return exc.code, exc.message
+    if isinstance(exc, RuleJudgeError):
         return exc.code, exc.message
     if isinstance(exc, CustomException):
         return default_code, exc.msg
@@ -212,28 +226,16 @@ def _frozen_snapshot_rules(snapshot: dict[str, Any] | None) -> list[dict[str, An
     return frozen or None
 
 
-def _placeholder_rule_results(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按规则目录生成占位判定结果（三态枚举合法；票 02 只穿线不接模型）。"""
-    results: list[dict[str, Any]] = []
-    for rule in catalog:
-        max_score = float(rule.get("max_score") or 100.0)
-        raw_score = 100.0
-        awarded_score = round(raw_score * max_score / 100, 2)
-        results.append(
-            {
-                "rule_id": str(rule.get("rule_id") or ""),
-                "version_no": str(rule.get("version_no") or "V1.0"),
-                "category_id": str(rule.get("category_id") or ""),
-                "raw_score": raw_score,
-                "awarded_score": awarded_score,
-                "deduction": round(max_score - awarded_score, 2),
-                "passed": True,
-                "reason": "端到端穿线占位判定",
-                "evidence": [],
-                "status": RULE_RESULT_STATUS_SCORED,
-            }
-        )
-    return results
+def _round2(value: float) -> float:
+    """两位小数四舍五入（Decimal ROUND_HALF_UP，与规则判定口径一致）。"""
+    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _number_or(value: Any, fallback: float) -> float:
+    """取数值（拒绝 bool），缺失或非数值回落默认值。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    return float(value)
 
 
 def _final_grade(score: float) -> str:
@@ -245,57 +247,195 @@ def _final_grade(score: float) -> str:
     return FINAL_GRADE_POOR
 
 
-def _category_results(
-    catalog: list[dict[str, Any]], rule_results: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """按 category_id 聚合分类分（Σ awarded ÷ Σ max × 100，不含 not_applicable）。"""
-    max_by_rule = {str(rule.get("rule_id")): float(rule.get("max_score") or 0.0) for rule in catalog}
+def _frozen_categories(state: _RunState) -> list[dict[str, Any]]:
+    """冻结快照里的分类列表（保序）；快照缺分类时按规则目录的 category_id 兜底聚合。"""
+    snapshot = state.rule_snapshot
+    if isinstance(snapshot, dict) and isinstance(snapshot.get("categories"), list):
+        categories = [dict(item) for item in snapshot["categories"] if isinstance(item, dict)]
+        if categories:
+            return categories
     grouped: dict[str, list[dict[str, Any]]] = {}
-    for result in rule_results:
-        category_id = str(result.get("category_id") or "uncategorized")
-        grouped.setdefault(category_id, []).append(result)
+    for rule in state.catalog:
+        if not isinstance(rule, dict):
+            continue
+        category_id = str(rule.get("category_id") or "")
+        grouped.setdefault(category_id, []).append(rule)
+    count = len(grouped) or 1
+    base_weight = 100 // count
+    allocated = 0
+    categories = []
+    for index, (category_id, rules) in enumerate(grouped.items()):
+        weight = 100 - allocated if index == count - 1 else base_weight
+        allocated += weight
+        categories.append(
+            {
+                "category_id": category_id,
+                "name": "",
+                "weight": weight,
+                "pass_score": GRADE_AVERAGE_THRESHOLD,
+                "max_score": 100,
+                "rules": rules,
+            }
+        )
+    return categories
+
+
+def _category_rules(
+    category: dict[str, Any], catalog: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """取分类下规则（按 rule_id 去重保序）：优先冻结分类自带 rules，缺失时按目录过滤。"""
+    raw = category.get("rules")
+    if isinstance(raw, list) and raw:
+        source = raw
+    else:
+        category_id = str(category.get("category_id") or "")
+        source = [
+            rule
+            for rule in catalog
+            if isinstance(rule, dict) and str(rule.get("category_id") or "") == category_id
+        ]
+    seen: set[str] = set()
+    rules: list[dict[str, Any]] = []
+    for rule in source:
+        if not isinstance(rule, dict):
+            continue
+        rule_id = str(rule.get("rule_id") or "")
+        if rule_id in seen:
+            continue
+        seen.add(rule_id)
+        rules.append(rule)
+    return rules
+
+
+def _category_results(state: _RunState) -> list[dict[str, Any]]:
+    """按冻结分类逐类聚合分类分（Σ awarded ÷ 分母规则满分 × 100）。
+
+    ``exclude_not_applicable_v1`` 口径分母只含 scored + missing 规则；缺省旧口径分母含
+    分类全部规则（not_applicable 照记 0 不剔除）。整分类无不适用外规则时分数与 passed
+    为 null，由 reason 说明。
+    """
+    exclude_na = (
+        str(state.job.scoring_policy or "").strip() == SCORING_POLICY_EXCLUDE_NOT_APPLICABLE_V1
+    )
+    results_by_rule: dict[str, dict[str, Any]] = {}
+    for result in state.rule_results:
+        results_by_rule.setdefault(str(result.get("rule_id") or ""), result)
     category_results: list[dict[str, Any]] = []
-    for category_id, items in grouped.items():
-        statuses = {item.get("status") for item in items}
-        if RULE_RESULT_STATUS_SCORED in statuses:
-            status = RULE_RESULT_STATUS_SCORED
-        elif RULE_RESULT_STATUS_MISSING in statuses:
-            status = RULE_RESULT_STATUS_MISSING
-        else:
-            status = RULE_RESULT_STATUS_NOT_APPLICABLE
-        if status == RULE_RESULT_STATUS_NOT_APPLICABLE:
+    for category in _frozen_categories(state):
+        category_id = str(category.get("category_id") or "")
+        pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for rule in _category_rules(category, state.catalog):
+            result = results_by_rule.get(str(rule.get("rule_id") or ""))
+            if result is not None:
+                pairs.append((rule, result))
+        scorable = [
+            (rule, result)
+            for rule, result in pairs
+            if result.get("status") in (RULE_RESULT_STATUS_SCORED, RULE_RESULT_STATUS_MISSING)
+        ]
+        if not scorable:
             category_results.append(
                 {
                     "category_id": category_id,
                     "score": None,
                     "passed": None,
-                    "reason": "本分类所有规则不适用",
-                    "status": status,
+                    "reason": CATEGORY_REASON_ALL_NOT_APPLICABLE,
+                    "status": RULE_RESULT_STATUS_NOT_APPLICABLE,
                 }
             )
             continue
-        scorable = [
-            item
-            for item in items
-            if item.get("status") in (RULE_RESULT_STATUS_SCORED, RULE_RESULT_STATUS_MISSING)
+        scored = [
+            (rule, result)
+            for rule, result in scorable
+            if result.get("status") == RULE_RESULT_STATUS_SCORED
         ]
-        max_total = sum(max_by_rule.get(str(item.get("rule_id")), 0.0) for item in scorable)
-        awarded_total = sum(
-            float(item.get("awarded_score") or 0.0)
-            for item in scorable
-            if item.get("status") == RULE_RESULT_STATUS_SCORED
+        has_missing = any(
+            result.get("status") == RULE_RESULT_STATUS_MISSING for _, result in scorable
         )
-        score = round(awarded_total / max_total * 100, 2) if max_total > 0 else 0.0
+        has_not_applicable = any(
+            result.get("status") == RULE_RESULT_STATUS_NOT_APPLICABLE for _, result in pairs
+        )
+        denominator = scorable if exclude_na else pairs
+        max_total = sum(_number_or(rule.get("max_score"), 100.0) for rule, _ in denominator)
+        awarded_total = sum(
+            _number_or(result.get("awarded_score"), 0.0) for _, result in scored
+        )
+        score = _round2(awarded_total / max_total * 100) if max_total > 0 else 0.0
+        pass_score = _number_or(category.get("pass_score"), GRADE_AVERAGE_THRESHOLD)
+        if scored:
+            status = RULE_RESULT_STATUS_SCORED
+        else:
+            status = RULE_RESULT_STATUS_MISSING
+        if not scored:
+            reason = CATEGORY_REASON_ALL_MISSING
+        elif any(result.get("passed") is False for _, result in scored):
+            reason = CATEGORY_REASON_RULE_FAILED
+        elif has_missing or has_not_applicable:
+            reason = CATEGORY_REASON_PARTIAL
+        else:
+            reason = CATEGORY_REASON_ALL_PASSED
         category_results.append(
             {
                 "category_id": category_id,
                 "score": score,
-                "passed": score >= GRADE_AVERAGE_THRESHOLD,
-                "reason": "端到端穿线占位聚合",
+                "passed": score >= pass_score,
+                "reason": reason,
                 "status": status,
             }
         )
     return category_results
+
+
+def _apply_scoring(state: _RunState) -> None:
+    """按分类结果算总分 / 等级 / 维度分；无有效分类时整单 not_scored。
+
+    ``exclude_not_applicable_v1`` 剔除整分类不适用并让剩余有效分类按权重归一化；缺省旧
+    口径不剔除不归一化（权重除以 100 累加，不适用分类贡献 0）。
+    """
+    categories_by_id = {
+        str(item.get("category_id") or ""): item for item in _frozen_categories(state)
+    }
+    exclude_na = (
+        str(state.job.scoring_policy or "").strip() == SCORING_POLICY_EXCLUDE_NOT_APPLICABLE_V1
+    )
+    valid: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for result in state.category_results:
+        if result.get("status") == RULE_RESULT_STATUS_NOT_APPLICABLE:
+            continue
+        score = result.get("score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            continue
+        category = categories_by_id.get(str(result.get("category_id") or ""), {})
+        valid.append((category, result))
+    if not valid:
+        state.total_score = None
+        state.dimension_scores = {}
+        state.scoring_status = VOICE_QC_SCORING_NOT_SCORED
+        state.result_status = VOICE_QC_RESULT_NOT_SCORED
+        state.final_grade = FINAL_GRADE_NOT_SCORED
+        return
+    dimension_scores: dict[str, float] = {}
+    weighted_sum = 0.0
+    weight_sum = 0.0
+    for category, result in valid:
+        score = float(result.get("score") or 0.0)
+        name = str(category.get("name") or result.get("category_id") or "")
+        dimension_scores[name] = score
+        weight = _number_or(category.get("weight"), 0.0)
+        weighted_sum += score * weight
+        weight_sum += weight
+    if exclude_na:
+        if weight_sum > 0:
+            total = weighted_sum / weight_sum
+        else:
+            total = sum(float(result.get("score") or 0.0) for _, result in valid) / len(valid)
+    else:
+        total = weighted_sum / 100
+    state.total_score = _round2(total)
+    state.dimension_scores = dimension_scores
+    state.scoring_status = VOICE_QC_SCORING_SCORED
+    state.result_status = VOICE_QC_RESULT_SCORED
+    state.final_grade = _final_grade(state.total_score)
 
 
 def _primary_ticket(tickets: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -458,7 +598,7 @@ def _report_payload(state: _RunState) -> dict[str, Any]:
             "total_score": state.total_score,
             "ai_score": state.total_score,
             "final_grade": state.final_grade,
-            "dimension_scores": {},
+            "dimension_scores": dict(state.dimension_scores),
             "status": state.scoring_status,
         },
         "consistency_checks": [],
@@ -643,7 +783,7 @@ async def _step_select_release(state: _RunState, seq: int) -> None:
 
 
 async def _step_judge_rules(state: _RunState, seq: int) -> None:
-    """第五步：经 qc-rule-judge 场景注入缝渲染骨架，返回占位假回执（三态枚举合法）。
+    """第五步：经 qc-rule-judge 场景取发布版模板，逐条规则输出三态判定。
 
     Args:
         state: 本轮执行状态。
@@ -655,36 +795,31 @@ async def _step_judge_rules(state: _RunState, seq: int) -> None:
         language = str((job.options or {}).get("language") or "zh-CN")
         rendered = assets.template.render({"language": language})
         logger.debug(
-            "规则判定场景骨架已渲染：job_id={} template={} chars={}",
+            "规则判定模板已渲染：job_id={} template={} chars={}",
             job.job_id,
             assets.label,
             len(rendered),
         )
-        state.rule_results = _placeholder_rule_results(state.catalog)
+        state.rule_results = await judge_rules(
+            job,
+            state.catalog,
+            assets,
+            rendered,
+            rule_snapshot=state.rule_snapshot,
+        )
         outcome["output"] = {"template": assets.label, "rule_results": state.rule_results}
 
 
 async def _step_aggregate(state: _RunState, seq: int) -> None:
-    """第六步：聚合逐规则结果、算总分 / 等级 / 分类分并写 qc_result。
+    """第六步：聚合逐规则结果、按计分口径算分类分与总分并写 qc_result。
 
     Args:
         state: 本轮执行状态。
         seq: 步骤序号。
     """
     async with _track_step(state.job, STEP_AGGREGATE, seq) as outcome:
-        scored = [r for r in state.rule_results if r.get("status") == RULE_RESULT_STATUS_SCORED]
-        if scored:
-            total = round(sum(float(r.get("awarded_score") or 0.0) for r in scored), 2)
-            state.total_score = total
-            state.scoring_status = VOICE_QC_SCORING_SCORED
-            state.result_status = VOICE_QC_RESULT_SCORED
-            state.final_grade = _final_grade(total)
-        else:
-            state.total_score = None
-            state.scoring_status = VOICE_QC_SCORING_NOT_SCORED
-            state.result_status = VOICE_QC_RESULT_NOT_SCORED
-            state.final_grade = FINAL_GRADE_NOT_SCORED
-        state.category_results = _category_results(state.catalog, state.rule_results)
+        state.category_results = _category_results(state)
+        _apply_scoring(state)
         state.summary = _summary_of(state)
         await _save_result(state)
         outcome["output"] = {

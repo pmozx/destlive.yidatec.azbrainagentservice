@@ -33,6 +33,7 @@ from app.core.security_signature import (
     now_ms,
 )
 from app.modules.voice.qc_job import rule_catalog as rule_catalog_module
+from app.modules.voice.qc_job import rule_judge as rule_judge_module
 from app.modules.voice.qc_job import runner as runner_module
 from app.modules.voice.qc_step.model import VOICE_QC_STEPS
 from app.modules_api.base import errors as contract_errors
@@ -459,15 +460,37 @@ def _stub_gsi_contract(
     return outbound
 
 
-def _stub_qc_scene(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """S3：把 qc-rule-judge 场景换成夹具发布版，记录取场景与模板渲染的变量。"""
-    events: list[dict[str, Any]] = []
+class _SceneEvents(list):
+    """场景事件列表：额外挂载模型调用记录，列表相等断言保持不变。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.llm_calls: list[dict[str, Any]] = []
+
+
+DEFAULT_LLM_JUDGEMENT: dict[str, Any] = {
+    "status": "scored",
+    "raw_score": 100.0,
+    "reason": "规则判定通过",
+    "evidence": [],
+}
+
+
+def _stub_qc_scene(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    judgements: list[Any] | None = None,
+    template_version: int = 2,
+) -> _SceneEvents:
+    """S3：把 qc-rule-judge 场景与模型调用都换成夹具，记录取场景 / 渲染变量 / 模型入参。"""
+    events = _SceneEvents()
+    pending = list(judgements or [])
 
     class _SpyTemplate:
         """模板替身：只记录每轮传入的变量覆盖，正文给可识别短文本。"""
 
         name = "qc-rule-judge"
-        version = 1
+        version = template_version
 
         def render(self, overrides: dict[str, Any] | None = None) -> str:
             """记录本轮覆盖变量并返回骨架短文本。"""
@@ -489,6 +512,37 @@ def _stub_qc_scene(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
                 model_key="default",
             )
 
+    class _FakeStructuredModel:
+        """结构化模型替身：记录 schema 与消息，按队列返回判定或抛异常。"""
+
+        def __init__(self, schema: Any) -> None:
+            self.schema = schema
+
+        async def ainvoke(self, messages: list[Any]) -> Any:
+            """把本次调用入参记入 llm_calls 并取出下一个预置判定。"""
+            events.llm_calls.append({"schema": self.schema, "messages": messages})
+            item = pending.pop(0) if pending else DEFAULT_LLM_JUDGEMENT
+            if isinstance(item, Exception):
+                raise item
+            if callable(item):
+                return item(messages)
+            return item
+
+    class _FakeChatModel:
+        """对话模型替身：with_structured_output 返回结构化替身。"""
+
+        def with_structured_output(self, schema: Any) -> _FakeStructuredModel:
+            """绑定目标 schema 并返回单次调用替身。"""
+            return _FakeStructuredModel(schema)
+
+    class _FakeLlmClient:
+        """模型调用面替身：不读档案直接给假模型。"""
+
+        def chat_model(self, profile: Any, *, overrides: Any = None, check_verdict: bool = True) -> _FakeChatModel:
+            """忽略档案参数返回假模型。"""
+            return _FakeChatModel()
+
+    monkeypatch.setattr(rule_judge_module, "get_llm_client", lambda: _FakeLlmClient())
     monkeypatch.setattr(runner_module, "get_agent_runtime", lambda: _Runtime())
     return events
 
@@ -663,7 +717,7 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
             "source": "category_releases",
         }
         judge_output = steps[4].output
-        assert judge_output["template"] == "qc-rule-judge@v1"
+        assert judge_output["template"] == "qc-rule-judge@v2"
         assert [item["rule_id"] for item in judge_output["rule_results"]] == [
             "rule-fixed-demo",
             "rule-custom-demo",
@@ -691,7 +745,7 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
                 "category_id": "cat-demo",
                 "score": 100.0,
                 "passed": True,
-                "reason": "端到端穿线占位聚合",
+                "reason": "规则整体执行较好",
                 "status": "scored",
             }
         ]
@@ -754,7 +808,7 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
         assert scoring["total_score"] == 100.0
         assert scoring["ai_score"] == 100.0
         assert scoring["final_grade"] == "优秀"
-        assert scoring["dimension_scores"] == {}
+        assert scoring["dimension_scores"] == {"服务规范": 100.0}
         assert scoring["risks"] == []
         assert report_payload["category_results"] == result.category_results
         assert report_payload["rule_results"] == result.rule_results
@@ -819,6 +873,18 @@ async def test_qc01_single_job_tracer_runs_all_steps_and_callback(monkeypatch) -
 
         # S3：规则判定走场景注入缝，按 options.language 重渲染模板
         assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
+        assert len(events.llm_calls) == 2
+        custom_call, ai_call = events.llm_calls
+        assert custom_call["schema"] is rule_judge_module.RuleJudgement
+        assert custom_call["messages"][0].content == "规则判定骨架"
+        custom_payload = json.loads(custom_call["messages"][1].content)
+        assert custom_payload["rule"]["rule_id"] == "rule-custom-demo"
+        assert custom_payload["rule"]["content"] == "检查标题是否包含问题对象。"
+        assert custom_payload["materials"] == {"fields": {"short_description": "VPN连接异常"}}
+        ai_payload = json.loads(ai_call["messages"][1].content)
+        assert ai_payload["rule"]["rule_id"] == "rule-ai-demo"
+        assert ai_payload["rule"]["dataScope"] == ["工单全部字段", "通话转录"]
+        assert "transcript" in ai_payload["materials"]
     finally:
         await _cleanup_qc_jobs([job_id])
 
@@ -2058,5 +2124,798 @@ async def test_qc04_frozen_snapshot_is_reused_without_catalog_call(monkeypatch) 
         assert len(_callback_requests(outbound)) == 1
         assert len(rows["ledgers"]) == 1
         assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+def _judge_rule(
+    rule_id: str,
+    *,
+    kind: str = "ai",
+    max_score: float = 100,
+    category_id: str = "cat-demo",
+    scenarios: list[str] | None = None,
+    config: dict[str, Any] | None = None,
+    version_no: str = "V1.0",
+) -> dict[str, Any]:
+    """构造单条冻结规则（可选 scenarios 与 kind 专属 config 字段）。"""
+    config_payload: dict[str, Any] = {"kind": kind}
+    if config:
+        config_payload.update(config)
+    rule: dict[str, Any] = {
+        "rule_id": rule_id,
+        "version_no": version_no,
+        "name": rule_id,
+        "kind": kind,
+        "category_id": category_id,
+        "max_score": max_score,
+        "config": config_payload,
+    }
+    if scenarios is not None:
+        rule["scenarios"] = scenarios
+    return rule
+
+
+def _category_spec(
+    category_id: str,
+    *,
+    rules: list[dict[str, Any]],
+    name: str = "服务规范",
+    weight: int = 100,
+    pass_score: int = 70,
+    release_id: str = "1",
+) -> dict[str, Any]:
+    """构造目录里的单个分类（含一条发布版本）。"""
+    return {
+        "category_id": category_id,
+        "name": name,
+        "releases": [
+            {
+                "category_id": category_id,
+                "name": name,
+                "weight": weight,
+                "pass_score": pass_score,
+                "max_score": 100,
+                "release_id": release_id,
+                "version_no": 1,
+                "effective_at": "2026-11-01T09:00:00",
+                "rules": rules,
+            }
+        ],
+    }
+
+
+def _catalog_with(*categories: dict[str, Any]) -> dict[str, Any]:
+    """构造单团队目录（分类按传入顺序）。"""
+    return {
+        "schema_version": "4.0",
+        "scoring_model": "category_rule",
+        "score_owner": "ai",
+        "time_basis": "ticket_close_time",
+        "source": "category_releases",
+        "generated_at": "2026-11-25T15:00:00",
+        "thresholds": {"improve": 60, "pass": 70},
+        "teams": [
+            {
+                "bus_team_id": 5,
+                "team_name": "示例团队",
+                "status": "1",
+                "categories": list(categories),
+            }
+        ],
+    }
+
+
+@requires_db
+async def test_qc05_all_not_applicable_job_is_not_scored_with_null_scores(monkeypatch) -> None:
+    """S1+S2+S3：无子单（Phone）与 Incident 规则无交集 → 全不适用，三处分数 null 且无模型调用。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(monkeypatch)
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    payload = _qc_batch_payload(job_id)
+    _apply_no_ticket_shape(payload)
+    try:
+        response = await _post_qc(_body(payload))
+        assert response.status_code == 200
+        assert response.json()["data"] == {"accepted": 1, "rejected": []}
+
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        result = rows["result"]
+        assert result is not None
+        expected_rules = [
+            {
+                "rule_id": rule_id,
+                "version_no": "V1.0",
+                "category_id": "cat-demo",
+                "raw_score": None,
+                "awarded_score": None,
+                "deduction": None,
+                "passed": None,
+                "reason": "本次业务场景不涉及此规则",
+                "evidence": [],
+                "status": "not_applicable",
+            }
+            for rule_id in ("rule-fixed-demo", "rule-custom-demo", "rule-ai-demo")
+        ]
+        assert result.rule_results == expected_rules
+        assert result.category_results == [
+            {
+                "category_id": "cat-demo",
+                "score": None,
+                "passed": None,
+                "reason": "本分类所有规则不适用",
+                "status": "not_applicable",
+            }
+        ]
+        assert result.status == "not_scored"
+        assert result.scoring_status == "not_scored"
+        assert result.total_score is None
+        assert result.final_grade == "无有效评分"
+        assert result.summary["total_score"] is None
+        assert result.summary["final_grade"] == "无有效评分"
+
+        report = rows["report"]
+        assert report is not None
+        report_payload = report.payload
+        assert "work_order_ticket" not in report_payload["summary"]
+        assert report_payload["summary"]["total_score"] is None
+        assert report_payload["summary"]["final_grade"] == "无有效评分"
+        assert report_payload["scoring"]["status"] == "not_scored"
+        assert report_payload["scoring"]["total_score"] is None
+        assert report_payload["scoring"]["ai_score"] is None
+        assert report_payload["scoring"]["final_grade"] == "无有效评分"
+        assert report_payload["scoring"]["dimension_scores"] == {}
+        assert report_payload["rule_results"] == expected_rules
+        assert report_payload["category_results"] == result.category_results
+
+        ledgers = rows["ledgers"]
+        assert len(ledgers) == 1
+        assert ledgers[0].status == "succeeded"
+        assert ledgers[0].request_payload["result"]["scoring"]["status"] == "not_scored"
+        assert len(_callback_requests(outbound)) == 1
+        assert len(events.llm_calls) == 0
+        assert events == [{"scene": "qc-rule-judge"}, {"render": {"language": "zh-CN"}}]
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc05_rule_tristate_branches_and_exclude_policy_category_score(monkeypatch) -> None:
+    """S2+S3：fixed 通过/失败/缺字段、custom 带证据、ai 不适用各走三态；剔除口径分类分只算可判定规则。"""
+    catalog = _catalog_with(
+        _category_spec(
+            "cat-demo",
+            rules=[
+                _judge_rule(
+                    "rule-fixed-pass",
+                    kind="fixed",
+                    max_score=20,
+                    scenarios=["Incident"],
+                    config={
+                        "groups": [
+                            {
+                                "logic": "AND",
+                                "rows": [
+                                    {
+                                        "field": "contact_type",
+                                        "judge": "eq",
+                                        "value": "Phone",
+                                        "logic": "AND",
+                                    },
+                                    {
+                                        "field": "short_description",
+                                        "judge": "contains",
+                                        "value": "VPN",
+                                        "logic": "AND",
+                                    },
+                                ],
+                            }
+                        ]
+                    },
+                ),
+                _judge_rule(
+                    "rule-fixed-case",
+                    kind="fixed",
+                    max_score=20,
+                    scenarios=["Incident"],
+                    config={
+                        "groups": [
+                            {
+                                "logic": "AND",
+                                "rows": [
+                                    {
+                                        "field": "short_description",
+                                        "judge": "contains",
+                                        "value": "vpn",
+                                        "logic": "AND",
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                ),
+                _judge_rule(
+                    "rule-fixed-missing",
+                    kind="fixed",
+                    max_score=20,
+                    scenarios=["Incident"],
+                    config={
+                        "groups": [
+                            {
+                                "logic": "AND",
+                                "rows": [
+                                    {
+                                        "field": "detail.nonexistent",
+                                        "judge": "eq",
+                                        "value": "x",
+                                        "logic": "AND",
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                ),
+                _judge_rule(
+                    "rule-custom-partial",
+                    kind="custom",
+                    max_score=20,
+                    scenarios=["Incident"],
+                    config={
+                        "path": {
+                            "channel": "Phone",
+                            "target": "工单",
+                            "field": ["short_description"],
+                        },
+                        "content": "检查标题是否包含问题对象。",
+                    },
+                ),
+                _judge_rule(
+                    "rule-ai-na",
+                    kind="ai",
+                    max_score=20,
+                    scenarios=["Request"],
+                    config={"dataScope": ["工单全部字段"], "prompt": "不适用分支"},
+                ),
+            ],
+        )
+    )
+    outbound = _stub_gsi_contract(monkeypatch, rule_catalog=catalog)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {
+                "status": "scored",
+                "raw_score": 80,
+                "reason": "部分完成",
+                "evidence": [
+                    {
+                        "source_type": "ticket_field",
+                        "text": "工单标题为 VPN连接异常",
+                        "field_name": "short_description",
+                        "field_value": "VPN连接异常",
+                        "extra": "drop-me",
+                    }
+                ],
+            }
+        ],
+    )
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        result = rows["result"]
+        assert result is not None
+        assert [item["rule_id"] for item in result.rule_results] == [
+            "rule-fixed-pass",
+            "rule-fixed-case",
+            "rule-fixed-missing",
+            "rule-custom-partial",
+            "rule-ai-na",
+        ]
+        by_rule = {item["rule_id"]: item for item in result.rule_results}
+        assert by_rule["rule-fixed-pass"] == {
+            "rule_id": "rule-fixed-pass",
+            "version_no": "V1.0",
+            "category_id": "cat-demo",
+            "raw_score": 100.0,
+            "awarded_score": 20.0,
+            "deduction": 0.0,
+            "passed": True,
+            "reason": "固定规则校验通过",
+            "evidence": [],
+            "status": "scored",
+        }
+        assert by_rule["rule-fixed-case"] == {
+            "rule_id": "rule-fixed-case",
+            "version_no": "V1.0",
+            "category_id": "cat-demo",
+            "raw_score": 0.0,
+            "awarded_score": 0.0,
+            "deduction": 20.0,
+            "passed": False,
+            "reason": "固定规则未通过校验",
+            "evidence": [],
+            "status": "scored",
+        }
+        assert by_rule["rule-fixed-missing"] == {
+            "rule_id": "rule-fixed-missing",
+            "version_no": "V1.0",
+            "category_id": "cat-demo",
+            "raw_score": 0.0,
+            "awarded_score": 0.0,
+            "deduction": 20.0,
+            "passed": False,
+            "reason": "缺少判定字段：detail.nonexistent",
+            "evidence": [],
+            "status": "missing",
+        }
+        assert by_rule["rule-custom-partial"] == {
+            "rule_id": "rule-custom-partial",
+            "version_no": "V1.0",
+            "category_id": "cat-demo",
+            "raw_score": 80.0,
+            "awarded_score": 16.0,
+            "deduction": 4.0,
+            "passed": True,
+            "reason": "部分完成",
+            "evidence": [
+                {
+                    "source_type": "ticket_field",
+                    "text": "工单标题为 VPN连接异常",
+                    "field_name": "short_description",
+                    "field_value": "VPN连接异常",
+                }
+            ],
+            "status": "scored",
+        }
+        assert by_rule["rule-ai-na"] == {
+            "rule_id": "rule-ai-na",
+            "version_no": "V1.0",
+            "category_id": "cat-demo",
+            "raw_score": None,
+            "awarded_score": None,
+            "deduction": None,
+            "passed": None,
+            "reason": "本次业务场景不涉及此规则",
+            "evidence": [],
+            "status": "not_applicable",
+        }
+        assert result.category_results == [
+            {
+                "category_id": "cat-demo",
+                "score": 45.0,
+                "passed": False,
+                "reason": "部分规则未通过",
+                "status": "scored",
+            }
+        ]
+        assert float(result.total_score) == 45.0
+        assert result.final_grade == "较差"
+        assert result.status == "scored"
+        report = rows["report"]
+        assert report is not None
+        scoring = report.payload["scoring"]
+        assert scoring["total_score"] == 45.0
+        assert scoring["ai_score"] == 45.0
+        assert scoring["final_grade"] == "较差"
+        assert scoring["dimension_scores"] == {"服务规范": 45.0}
+        assert scoring["status"] == "scored"
+        assert len(events.llm_calls) == 1
+        human_payload = json.loads(events.llm_calls[0]["messages"][1].content)
+        assert human_payload["rule"]["rule_id"] == "rule-custom-partial"
+        assert human_payload["materials"] == {"fields": {"short_description": "VPN连接异常"}}
+        assert len(_callback_requests(outbound)) == 1
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc05_partial_not_applicable_golden_shapes_and_evidence_normalization(monkeypatch) -> None:
+    """S2+S3：部分不适用黄金形状（raw80/max60→awarded48）+ 证据只留 ticket_field 4 键与 audio 7 键。"""
+    catalog = _catalog_with(
+        _category_spec(
+            "cat-demo",
+            rules=[
+                _judge_rule(
+                    "rule-confirm",
+                    kind="custom",
+                    max_score=60,
+                    scenarios=["Incident"],
+                    config={
+                        "path": {
+                            "channel": "Phone",
+                            "target": "工单",
+                            "field": ["short_description"],
+                        },
+                        "content": "确认问题是否已解决。",
+                    },
+                ),
+                _judge_rule(
+                    "rule-close",
+                    kind="ai",
+                    max_score=40,
+                    scenarios=["Request"],
+                    config={"dataScope": ["通话转录"], "prompt": "核对结单回复。"},
+                ),
+            ],
+        )
+    )
+    _stub_gsi_contract(monkeypatch, rule_catalog=catalog)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {
+                "status": "scored",
+                "raw_score": 80,
+                "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+                "evidence": [
+                    {
+                        "source_type": "ticket_field",
+                        "text": "工单标题为 VPN连接异常",
+                        "field_name": "short_description",
+                        "field_value": "VPN连接异常",
+                        "ignored": 1,
+                    },
+                    {"source_type": "knowledge", "text": "知识库片段", "doc_id": "KB-1"},
+                    {
+                        "source_type": "audio",
+                        "text": "座席确认问题已恢复",
+                        "time_label": "00:10",
+                        "started_at_seconds": 10,
+                        "ended_at_seconds": 18,
+                        "transcript_text": "座席：问题已恢复。",
+                    },
+                ],
+            }
+        ],
+    )
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        result = rows["result"]
+        assert result is not None
+        assert result.rule_results == [
+            {
+                "rule_id": "rule-confirm",
+                "version_no": "V1.0",
+                "category_id": "cat-demo",
+                "raw_score": 80.0,
+                "awarded_score": 48.0,
+                "deduction": 12.0,
+                "passed": True,
+                "reason": "部分完成，按该规则扣分标准扣除未完成部分",
+                "evidence": [
+                    {
+                        "source_type": "ticket_field",
+                        "text": "工单标题为 VPN连接异常",
+                        "field_name": "short_description",
+                        "field_value": "VPN连接异常",
+                    },
+                    {
+                        "source_type": "audio",
+                        "text": "座席确认问题已恢复",
+                        "time_label": "00:10",
+                        "started_at_seconds": 10,
+                        "ended_at_seconds": 18,
+                        "audio_url": "https://storage.example.com/recording.mp3",
+                        "transcript_text": "座席：问题已恢复。",
+                    },
+                ],
+                "status": "scored",
+            },
+            {
+                "rule_id": "rule-close",
+                "version_no": "V1.0",
+                "category_id": "cat-demo",
+                "raw_score": None,
+                "awarded_score": None,
+                "deduction": None,
+                "passed": None,
+                "reason": "本次业务场景不涉及此规则",
+                "evidence": [],
+                "status": "not_applicable",
+            },
+        ]
+        assert result.category_results == [
+            {
+                "category_id": "cat-demo",
+                "score": 80.0,
+                "passed": True,
+                "reason": "规则整体执行较好，部分内容待完善",
+                "status": "scored",
+            }
+        ]
+        assert result.status == "scored"
+        assert result.scoring_status == "scored"
+        assert float(result.total_score) == 80.0
+        assert result.final_grade == "一般"
+        assert result.summary["total_score"] == 80.0
+        assert result.summary["final_grade"] == "一般"
+        report = rows["report"]
+        assert report is not None
+        scoring = report.payload["scoring"]
+        assert scoring["total_score"] == 80.0
+        assert scoring["ai_score"] == 80.0
+        assert scoring["final_grade"] == "一般"
+        assert scoring["dimension_scores"] == {"服务规范": 80.0}
+        assert scoring["status"] == "scored"
+        assert len(events.llm_calls) == 1
+    finally:
+        await _cleanup_qc_jobs([job_id])
+
+
+@requires_db
+async def test_qc05_scoring_policy_exclude_vs_default_weights_multi_category(monkeypatch) -> None:
+    """S2+S3：剔除口径归一并剔全不适用分类权重；缺省旧口径分母含 NA 且不归一化。"""
+    catalog = _catalog_with(
+        _category_spec(
+            "cat-a",
+            name="服务规范",
+            weight=50,
+            release_id="11",
+            rules=[
+                _judge_rule(
+                    "rule-a",
+                    kind="ai",
+                    max_score=100,
+                    scenarios=["Incident"],
+                    config={"dataScope": ["工单全部字段"], "prompt": "检查服务规范。"},
+                )
+            ],
+        ),
+        _category_spec(
+            "cat-b",
+            name="通话礼仪",
+            weight=30,
+            release_id="12",
+            rules=[
+                _judge_rule(
+                    "rule-b",
+                    kind="ai",
+                    max_score=100,
+                    scenarios=["Request"],
+                    config={"dataScope": ["通话转录"], "prompt": "检查通话礼仪。"},
+                )
+            ],
+        ),
+        _category_spec(
+            "cat-c",
+            name="问题解决",
+            weight=20,
+            release_id="13",
+            rules=[
+                _judge_rule(
+                    "rule-c1",
+                    kind="fixed",
+                    max_score=50,
+                    scenarios=["Incident"],
+                    config={
+                        "groups": [
+                            {
+                                "logic": "AND",
+                                "rows": [
+                                    {
+                                        "field": "contact_type",
+                                        "judge": "eq",
+                                        "value": "Phone",
+                                        "logic": "AND",
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                ),
+                _judge_rule("rule-c2", kind="fixed", max_score=50, scenarios=["Request"]),
+            ],
+        ),
+    )
+    outbound = _stub_gsi_contract(monkeypatch, rule_catalog=catalog)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            {"status": "scored", "raw_score": 80, "reason": "良好", "evidence": []},
+            {"status": "scored", "raw_score": 80, "reason": "良好", "evidence": []},
+        ],
+    )
+    exclude_job = f"qc-{uuid.uuid4().hex[:12]}"
+    legacy_job = f"qc-{uuid.uuid4().hex[:12]}"
+    exclude_payload = _qc_batch_payload(exclude_job)
+    exclude_payload["jobs"][0]["input"]["assignment_context"][0]["release_id"] = (
+        "categories:11-12-13"
+    )
+    legacy_payload = _qc_batch_payload(legacy_job)
+    legacy_payload["jobs"][0]["input"]["assignment_context"][0]["release_id"] = (
+        "categories:11-12-13"
+    )
+    legacy_payload["jobs"][0]["input"].pop("scoring_policy")
+    try:
+        response = await _post_qc(_body(exclude_payload))
+        assert response.status_code == 200
+        rows = await _fetch_qc_rows(exclude_job)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.scoring_policy == "exclude_not_applicable_v1"
+        result = rows["result"]
+        assert result is not None
+        assert result.category_results == [
+            {
+                "category_id": "cat-a",
+                "score": 80.0,
+                "passed": True,
+                "reason": "规则整体执行较好",
+                "status": "scored",
+            },
+            {
+                "category_id": "cat-b",
+                "score": None,
+                "passed": None,
+                "reason": "本分类所有规则不适用",
+                "status": "not_applicable",
+            },
+            {
+                "category_id": "cat-c",
+                "score": 100.0,
+                "passed": True,
+                "reason": "规则整体执行较好，部分内容待完善",
+                "status": "scored",
+            },
+        ]
+        assert float(result.total_score) == 85.71
+        assert result.final_grade == "一般"
+        exclude_report = rows["report"]
+        assert exclude_report is not None
+        exclude_scoring = exclude_report.payload["scoring"]
+        assert exclude_scoring["total_score"] == 85.71
+        assert exclude_scoring["final_grade"] == "一般"
+        assert exclude_scoring["dimension_scores"] == {"服务规范": 80.0, "问题解决": 100.0}
+        assert exclude_scoring["status"] == "scored"
+
+        response = await _post_qc(_body(legacy_payload))
+        assert response.status_code == 200
+        rows = await _fetch_qc_rows(legacy_job)
+        job = rows["job"]
+        assert job is not None and job.status == "succeeded"
+        assert job.scoring_policy is None
+        result = rows["result"]
+        assert result is not None
+        assert result.category_results == [
+            {
+                "category_id": "cat-a",
+                "score": 80.0,
+                "passed": True,
+                "reason": "规则整体执行较好",
+                "status": "scored",
+            },
+            {
+                "category_id": "cat-b",
+                "score": None,
+                "passed": None,
+                "reason": "本分类所有规则不适用",
+                "status": "not_applicable",
+            },
+            {
+                "category_id": "cat-c",
+                "score": 50.0,
+                "passed": False,
+                "reason": "规则整体执行较好，部分内容待完善",
+                "status": "scored",
+            },
+        ]
+        assert float(result.total_score) == 50.0
+        assert result.final_grade == "较差"
+        legacy_report = rows["report"]
+        assert legacy_report is not None
+        legacy_scoring = legacy_report.payload["scoring"]
+        assert legacy_scoring["total_score"] == 50.0
+        assert legacy_scoring["final_grade"] == "较差"
+        assert legacy_scoring["dimension_scores"] == {"服务规范": 80.0, "问题解决": 50.0}
+        assert legacy_scoring["status"] == "scored"
+        assert len(events.llm_calls) == 2
+        assert len(_callback_requests(outbound)) == 2
+        assert len(rows["ledgers"]) == 1
+    finally:
+        await _cleanup_qc_jobs([exclude_job, legacy_job])
+
+
+@requires_db
+async def test_qc05_llm_technical_failure_fails_job_without_masking_as_missing(monkeypatch) -> None:
+    """S3：模型上游异常或 scored 缺有效数值都让任务 failed + LLM_FAILED，不包装成规则级 missing。"""
+    outbound = _stub_gsi_contract(monkeypatch)
+    events = _stub_qc_scene(
+        monkeypatch,
+        judgements=[
+            RuntimeError("upstream boom"),
+            {"status": "scored", "raw_score": None, "reason": "缺分值", "evidence": []},
+        ],
+    )
+    first_job = f"qc-{uuid.uuid4().hex[:12]}"
+    second_job = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        for job_id in (first_job, second_job):
+            response = await _post_qc(_body(_qc_batch_payload(job_id)))
+            assert response.status_code == 200
+            assert response.json()["data"] == {"accepted": 1, "rejected": []}
+            rows = await _fetch_qc_rows(job_id)
+            job = rows["job"]
+            assert job is not None
+            assert job.status == "failed"
+            assert job.error_code == "LLM_FAILED"
+            assert job.error_message == "规则执行失败：模型服务不可用"
+            assert job.finished_time is not None
+            steps = rows["steps"]
+            assert [step.step for step in steps] == [
+                "fetch_recording",
+                "asr",
+                "get_rule_catalog",
+                "select_release",
+                "judge_rules",
+            ]
+            assert [step.status for step in steps] == [
+                "succeeded",
+                "skipped",
+                "succeeded",
+                "succeeded",
+                "failed",
+            ]
+            assert steps[4].error_code == "LLM_FAILED"
+            assert steps[4].error_message == "规则执行失败：模型服务不可用"
+            assert rows["result"] is None
+            assert rows["report"] is None
+            assert rows["ledgers"] == []
+        assert len(events.llm_calls) == 2
+        assert _callback_requests(outbound) == []
+    finally:
+        await _cleanup_qc_jobs([first_job, second_job])
+
+
+@requires_db
+async def test_qc05_missing_scene_row_fails_with_503_semantics_without_fallback(monkeypatch) -> None:
+    """S3：场景配置行缺失 → 抛 503 SceneUnavailableError，任务 failed 且不回落占位结果。"""
+    from app.core.agents.scenes import unavailable_error
+
+    outbound = _stub_gsi_contract(monkeypatch)
+    _stub_qc_scene(monkeypatch)
+    raised: list[Any] = []
+
+    class _MissingRuntime:
+        """运行时替身：模拟存量库缺 agent_config 行。"""
+
+        async def scene(self, scene_key: str) -> SceneAssets:
+            """按真实缺行口径抛 503 场景不可用。"""
+            error = unavailable_error(scene_key)
+            raised.append(error)
+            raise error
+
+    monkeypatch.setattr(runner_module, "get_agent_runtime", lambda: _MissingRuntime())
+    job_id = f"qc-{uuid.uuid4().hex[:12]}"
+    try:
+        response = await _post_qc(_body(_qc_batch_payload(job_id)))
+        assert response.status_code == 200
+        rows = await _fetch_qc_rows(job_id)
+        job = rows["job"]
+        assert job is not None
+        assert raised and raised[0].status_code == 503
+        assert job.status == "failed"
+        assert job.error_code == "LLM_FAILED"
+        assert job.error_message == raised[0].msg
+        assert "场景 qc-rule-judge 未登记" in job.error_message
+        assert "sbp_ai_system_agent_config" in job.error_message
+        steps = rows["steps"]
+        assert [step.step for step in steps][-1] == "judge_rules"
+        assert steps[-1].status == "failed"
+        assert steps[-1].error_code == "LLM_FAILED"
+        assert rows["result"] is None
+        assert rows["report"] is None
+        assert rows["ledgers"] == []
+        assert _callback_requests(outbound) == []
     finally:
         await _cleanup_qc_jobs([job_id])

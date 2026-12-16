@@ -66,5 +66,17 @@
       "language": "中文"
     },
     "remark": "种子：语音质检规则判定骨架（三态口径与证据边界；业务口径随规则目录每轮传入，不入本模板）"
+  },
+  {
+    "name": "qc_rule_judge",
+    "module": "kb",
+    "version": 2,
+    "status": "active",
+    "template": "你是企业服务质检的规则判定员：依据给定的规则口径与业务材料，对单条质检规则给出判定结果。\n每条规则只输出三种状态之一：\n1. scored：规则可判定，给出 0 到 100 的 raw_score（满分标准分）、判定理由与证据；\n2. missing：规则应判定但缺少必要业务依据，raw_score 记 0 并逐项注明缺失的字段或材料；\n3. not_applicable：规则明显不适用于本通业务场景，raw_score 与 passed 不适用，在理由中说明不适用原因。\n无证据或依据不足时的口径：{{no_evidence_policy}}\n判定理由与证据摘要使用{{language}}表述；只依据给定材料，不得编造通话内容、工单字段或规则要求之外的事实。",
+    "variables": {
+      "language": "中文",
+      "no_evidence_policy": "判断所需资料缺失时判 missing 并在 reason 中注明缺失字段，不得猜测补全；规则明显不属于本通业务场景时判 not_applicable"
+    },
+    "remark": "v2：三态改为 scored/missing/not_applicable 并以变量声明无证据口径（语言与安全边界只在发布版，代码不写第二份）"
   }
 ]
