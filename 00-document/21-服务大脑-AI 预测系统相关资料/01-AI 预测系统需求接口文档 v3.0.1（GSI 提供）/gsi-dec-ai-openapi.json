@@ -782,7 +782,7 @@
       "post": {
         "operationId": "events",
         "summary": "员工事实变更后重新判断",
-        "description": "事件变更后重新判断。时间带 +08:00，subject_ref 可选。无需展示时返回空字符串 answer 和空数组 cards，仍返回旅程判断。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。",
+        "description": "事件变更后重新判断。时间带 +08:00，subject_ref 可选。无需展示时返回空字符串 answer 和空数组 cards，仍返回旅程判断。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。 同 event.id 的类型、主体、发生时间或入职周期不一致，返回 HTTP 409 IDEMPOTENCY_CONFLICT。配置版本冲突另用 VERSION_MISMATCH。",
         "parameters": [
           {
             "name": "X-AI-Signature-Version",
@@ -1329,7 +1329,7 @@
       "get": {
         "operationId": "config",
         "summary": "AI 查询旅程、任务和规则配置",
-        "description": "GSI 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 SHA-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 JSONB 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓存。conditions[i].join 连接组内累计值与第 i 条条件，groups[i].join 连接外层累计值与第 i 组结果。两个数组各自首项的 join 忽略，建议填 AND。先组内再组间，均从左向右，无 AND 优先级。组和条件均不能为空。相同节点、相同动作的启用规则按 OR，强制父节点必须全部完成。每次固定一台设备计算整条规则，再对设备取 OR。无设备时以空设备计算一次，缺值条件即使 ne 或 out 也为假。",
+        "description": "GSI 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 SHA-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 JSONB 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓存。conditions[i].join 连接组内累计值与第 i 条条件，groups[i].join 连接外层累计值与第 i 组结果。两个数组各自首项的 join 忽略，建议填 AND。先组内再组间，均从左向右，无 AND 优先级。组和条件均不能为空。相同节点、相同动作的启用规则按 OR，强制父节点必须全部完成。每次固定一台设备计算整条规则，再对设备取 OR。无设备时以空设备计算一次，缺值条件即使 ne 或 out 也为假。 03 版本不存在返回业务码 404。04 合法 UUID 不存在或过期均返回业务码 410。03 的 410 和 04 的 404 仅为兼容示例，按依赖失败处理，01/02 返回 503。 按仓库 UAT 网关配置，外部路径 /gsi-test-api/internal/ai/dec-configs/v3/{version} 和 /gsi-test-api/internal/ai/dec-facts/v3/{facts_ref}。签名第六行将外部前缀 /gsi-test-api 替换为 /gsi-api，使用 GSI 收到的完整路径。直连沿用实际路径。上线前双方验证。 以 field 判定来源，source 可省略。value 仅字符串或数字。status 对应 employment_status ACTIVE（在职），accountStatus 对应 account_status ACTIVE（有效）。department 比对 department_ids 中的单个 ID。due、task 引用节点，journey、progress 引用模板，stage 引用阶段。缺失事实不命中，未知字段、非法类型或缺少必需 ref 时告警并停止推荐该节点。 以 04 实例及 completed 为准。ASSIGN_TASK 仅说明分配范围。规则 COMPLETE_TASK 不产生手动动作，不替代前置或解锁条件。自动或混合节点命中时等待 GSI 回写，期间不出办理卡。员工确认节点的同名按钮动作独立于自动完成规则。",
         "parameters": [
           {
             "name": "X-AI-Signature-Version",
@@ -1646,7 +1646,27 @@
                                                   "journey",
                                                   "stage",
                                                   "task"
-                                                ]
+                                                ],
+                                                "x-field-sources": {
+                                                  "department": "employee",
+                                                  "position": "employee",
+                                                  "region": "employee",
+                                                  "status": "employee",
+                                                  "accountStatus": "employee",
+                                                  "today": "time",
+                                                  "onboardDate": "time",
+                                                  "days": "time",
+                                                  "due": "time",
+                                                  "journey": "journey",
+                                                  "progress": "journey",
+                                                  "stage": "stage",
+                                                  "task": "task",
+                                                  "deviceType": "device",
+                                                  "deviceStatus": "device",
+                                                  "sent": "device",
+                                                  "received": "device",
+                                                  "sentDays": "device"
+                                                }
                                               }
                                             },
                                             "required": [
@@ -1654,6 +1674,127 @@
                                               "field",
                                               "op",
                                               "value"
+                                            ],
+                                            "x-condition-examples": [
+                                              {
+                                                "join": "AND",
+                                                "field": "department",
+                                                "op": "in",
+                                                "value": "sales"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "department",
+                                                "op": "out",
+                                                "value": "west"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "position",
+                                                "op": "eq",
+                                                "value": "Sales"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "region",
+                                                "op": "eq",
+                                                "value": "上海"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "status",
+                                                "op": "eq",
+                                                "value": "在职"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "accountStatus",
+                                                "op": "eq",
+                                                "value": "有效"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "today",
+                                                "op": "ge",
+                                                "value": "2026-12-15"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "onboardDate",
+                                                "op": "le",
+                                                "value": "today"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "days",
+                                                "op": "ge",
+                                                "value": 2
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "due",
+                                                "op": "ge",
+                                                "value": "today",
+                                                "ref": "tools"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "journey",
+                                                "op": "eq",
+                                                "value": "active",
+                                                "ref": "it"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "progress",
+                                                "op": "ge",
+                                                "value": 50,
+                                                "ref": "it"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "stage",
+                                                "op": "eq",
+                                                "value": "current",
+                                                "ref": "d1"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "task",
+                                                "op": "eq",
+                                                "value": "completed",
+                                                "ref": "mfa"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "deviceType",
+                                                "op": "eq",
+                                                "value": "iPad"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "deviceStatus",
+                                                "op": "eq",
+                                                "value": "已发放"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "sent",
+                                                "op": "le",
+                                                "value": "today"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "received",
+                                                "op": "le",
+                                                "value": "today"
+                                              },
+                                              {
+                                                "join": "AND",
+                                                "field": "sentDays",
+                                                "op": "ge",
+                                                "value": 3
+                                              }
                                             ]
                                           },
                                           "minItems": 1
@@ -1974,6 +2115,13 @@
                       "code": 503,
                       "msg": "依赖服务暂不可用"
                     }
+                  },
+                  "business410": {
+                    "summary": "兼容示例，当前 GSI 不返回该组合",
+                    "value": {
+                      "code": 410,
+                      "msg": "配置已失效"
+                    }
                   }
                 }
               }
@@ -1986,7 +2134,7 @@
       "get": {
         "operationId": "facts",
         "summary": "AI 查询员工进度事实",
-        "description": "04 自签发起有效 15 分钟。收到业务码 410 后 AI 向 01/02 返回 HTTP 410。目标流程为 GSI 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 HTTP 请求重新签名。 04 仅按路径签发引用查询。两条 GET 均先检查 HTTP，再检查业务 code。",
+        "description": "04 自签发起有效 15 分钟。收到业务码 410 后 AI 向 01/02 返回 HTTP 410。目标流程为 GSI 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 HTTP 请求重新签名。 04 仅按路径签发引用查询。两条 GET 均先检查 HTTP，再检查业务 code。 03 版本不存在返回业务码 404。04 合法 UUID 不存在或过期均返回业务码 410。03 的 410 和 04 的 404 仅为兼容示例，按依赖失败处理，01/02 返回 503。 按仓库 UAT 网关配置，外部路径 /gsi-test-api/internal/ai/dec-configs/v3/{version} 和 /gsi-test-api/internal/ai/dec-facts/v3/{facts_ref}。签名第六行将外部前缀 /gsi-test-api 替换为 /gsi-api，使用 GSI 收到的完整路径。直连沿用实际路径。上线前双方验证。",
         "parameters": [
           {
             "name": "X-AI-Signature-Version",
@@ -2480,6 +2628,13 @@
                     "value": {
                       "code": 503,
                       "msg": "依赖服务暂不可用"
+                    }
+                  },
+                  "business404": {
+                    "summary": "兼容示例，当前 GSI 不返回该组合",
+                    "value": {
+                      "code": 404,
+                      "msg": "未找到事实记录"
                     }
                   }
                 }

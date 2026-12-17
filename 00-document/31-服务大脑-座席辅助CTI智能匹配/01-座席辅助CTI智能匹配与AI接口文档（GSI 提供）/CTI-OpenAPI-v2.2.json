@@ -1,0 +1,613 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "座席辅助 CTI 智能匹配接口对接说明",
+    "version": "2.2",
+    "description": "接口 01 和接口 02 均沿用知识平台 HMAC-SHA256 v1 签名规则，同一环境共用知识平台现有签名密钥。接口 01 的调用方为 gsi-service，接口 02 的调用方为 ai-service。每次请求使用新的时间戳和随机值，按实际方法、路径及原始正文独立计算签名。"
+  },
+  "paths": {
+    "/v1/tickets/cti/match": {
+      "post": {
+        "summary": "GSI → AI · CTI 智能匹配",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-AI-Signature-Version",
+            "required": true,
+            "description": "固定为 v1",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            },
+            "example": "v1"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Client-Id",
+            "required": true,
+            "description": "接口 01 为 gsi-service，接口 02 为 ai-service",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "gsi-service"
+              ]
+            },
+            "example": "gsi-service"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Timestamp",
+            "required": true,
+            "description": "13 位 Unix 毫秒时间戳，允许时差为正负 5 分钟。",
+            "schema": {
+              "type": "string"
+            },
+            "example": "1797206400000"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Nonce",
+            "required": true,
+            "description": "每次请求生成新的 UUID。验签端允许 16 至 128 位英文字母、数字、短横线和下划线，拒绝有效期内重放。",
+            "schema": {
+              "type": "string"
+            },
+            "example": "6f1bbcb9-3c96-4ab0-bdeb-102adab89d01"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Signature",
+            "required": true,
+            "description": "HMAC-SHA256 结果，64 位小写十六进制字符串。",
+            "schema": {
+              "type": "string"
+            },
+            "example": "c9d806b212ff746430ffd4bbbe38812cdcdf18982984c52502f0a97ab2239b92"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "request_id",
+                  "problem"
+                ],
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "description": "GSI 生成的请求编号，成功时原样返回",
+                    "pattern": "\\S"
+                  },
+                  "problem": {
+                    "type": "string",
+                    "description": "座席输入的自然语言问题，去除首尾空白后须有内容，最多 2000 个 Unicode 码点",
+                    "pattern": "\\S",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  }
+                },
+                "additionalProperties": false
+              },
+              "examples": {
+                "problem": {
+                  "value": {
+                    "request_id": "65126e5d-edbe-4963-8034-be9808b69c53",
+                    "problem": "VPN 连接失败"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "匹配完成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "matches"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string",
+                      "description": "GSI 生成的请求编号，成功时原样返回",
+                      "pattern": "\\S"
+                    },
+                    "matches": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "info_id",
+                          "percent"
+                        ],
+                        "properties": {
+                          "info_id": {
+                            "type": "string",
+                            "description": "开单信息编号，保留前导零",
+                            "minLength": 1
+                          },
+                          "percent": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100,
+                            "description": "匹配分数，整数 0 至 100"
+                          }
+                        }
+                      },
+                      "maxItems": 3,
+                      "description": "按分数降序排列，编号不可重复，最多三项，未命中返回空数组"
+                    }
+                  }
+                },
+                "examples": {
+                  "matched": {
+                    "value": {
+                      "request_id": "65126e5d-edbe-4963-8034-be9808b69c53",
+                      "matches": [
+                        {
+                          "info_id": "101",
+                          "percent": 99
+                        }
+                      ]
+                    }
+                  },
+                  "unmatched": {
+                    "value": {
+                      "request_id": "9b9bc55b-5645-4147-8903-1b7c1a34c5aa",
+                      "matches": []
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string",
+                      "description": "GSI 生成的请求编号，成功时原样返回",
+                      "pattern": "\\S"
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "retryable"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "错误码",
+                          "enum": [
+                            "INVALID_REQUEST"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "原因"
+                        },
+                        "retryable": {
+                          "type": "boolean",
+                          "description": "是否可以重试"
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "INVALID_REQUEST": {
+                    "value": {
+                      "request_id": "65126e5d-edbe-4963-8034-be9808b69c53",
+                      "error": {
+                        "code": "INVALID_REQUEST",
+                        "message": "请检查请求编号和问题描述",
+                        "retryable": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHORIZED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string",
+                      "description": "GSI 生成的请求编号，成功时原样返回",
+                      "pattern": "\\S"
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "retryable"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "错误码",
+                          "enum": [
+                            "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "原因"
+                        },
+                        "retryable": {
+                          "type": "boolean",
+                          "description": "是否可以重试"
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "value": {
+                      "request_id": "65126e5d-edbe-4963-8034-be9808b69c53",
+                      "error": {
+                        "code": "UNAUTHORIZED",
+                        "message": "签名无效、请求过期或随机值重复",
+                        "retryable": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "CATALOG_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string",
+                      "description": "GSI 生成的请求编号，成功时原样返回",
+                      "pattern": "\\S"
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "retryable"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "错误码",
+                          "enum": [
+                            "CATALOG_UNAVAILABLE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "原因"
+                        },
+                        "retryable": {
+                          "type": "boolean",
+                          "description": "是否可以重试"
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "CATALOG_UNAVAILABLE": {
+                    "value": {
+                      "request_id": "65126e5d-edbe-4963-8034-be9808b69c53",
+                      "error": {
+                        "code": "CATALOG_UNAVAILABLE",
+                        "message": "开单目录暂不可用",
+                        "retryable": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "description 和 app_name 优先，cti、category、sub_category、configuration_item 辅助。前两项均空时仅使用 cti。空字符串表示未维护。GSI 过滤 info_id 或 cti 为空的记录。cti 是独立分类名称或路径，按原值使用，分类字段分别参与匹配。 percent 为相对匹配度，初始阈值 60，按分数降序返回最多 3 条，同分按 info_id 字符串升序。AI 过滤低分项，GSI 按返回顺序展示。 仅接受 request_id、problem。请求编号为非空字符串，GSI 生成 UUID。问题去除首尾空白后长度为 1 至 2000 个 Unicode 码点，超长、空白或多余字段返回 400，不截断。 GSI 连接超时 3 秒、读取超时 5 秒，每次点击生成新 UUID，无自动重试。AI 处理目标 P95 ≤ 3 秒。5 分钟内同编号同原始正文复用首次成功结果，同编号不同正文返回 400 INVALID_REQUEST。每次调用重新签名并使用新 nonce。"
+      }
+    },
+    "/gsi-api/internal/ai/cti-catalog": {
+      "get": {
+        "summary": "AI → GSI · 获取 CTI 目录",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-AI-Signature-Version",
+            "required": true,
+            "description": "固定为 v1",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            },
+            "example": "v1"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Client-Id",
+            "required": true,
+            "description": "接口 01 为 gsi-service，接口 02 为 ai-service",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ai-service"
+              ]
+            },
+            "example": "ai-service"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Timestamp",
+            "required": true,
+            "description": "13 位 Unix 毫秒时间戳，允许时差为正负 5 分钟。",
+            "schema": {
+              "type": "string"
+            },
+            "example": "1797206400000"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Nonce",
+            "required": true,
+            "description": "每次请求生成新的 UUID。验签端允许 16 至 128 位英文字母、数字、短横线和下划线，拒绝有效期内重放。",
+            "schema": {
+              "type": "string"
+            },
+            "example": "6f1bbcb9-3c96-4ab0-bdeb-102adab89d02"
+          },
+          {
+            "in": "header",
+            "name": "X-AI-Signature",
+            "required": true,
+            "description": "HMAC-SHA256 结果，64 位小写十六进制字符串。",
+            "schema": {
+              "type": "string"
+            },
+            "example": "f983897f1df7df937e48da22d76c0362c59edb4d8546e931e4748acfca682dd8"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "同时检查业务码",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "msg",
+                    "data"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [
+                        200
+                      ]
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "结果说明"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "total",
+                        "items"
+                      ],
+                      "properties": {
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "等于 items 长度"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "info_id",
+                              "app_name",
+                              "description",
+                              "cti",
+                              "category",
+                              "sub_category",
+                              "configuration_item"
+                            ],
+                            "properties": {
+                              "info_id": {
+                                "type": "string",
+                                "description": "开单信息编号，保留前导零",
+                                "minLength": 1
+                              },
+                              "app_name": {
+                                "type": "string",
+                                "description": "应用名称"
+                              },
+                              "description": {
+                                "type": "string",
+                                "description": "业务描述"
+                              },
+                              "cti": {
+                                "type": "string",
+                                "description": "开单分类名称或路径",
+                                "minLength": 1
+                              },
+                              "category": {
+                                "type": "string",
+                                "description": "业务大类"
+                              },
+                              "sub_category": {
+                                "type": "string",
+                                "description": "服务子类"
+                              },
+                              "configuration_item": {
+                                "type": "string",
+                                "description": "配置项"
+                              }
+                            }
+                          },
+                          "description": "完整可用目录，编号唯一"
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "catalog": {
+                    "value": {
+                      "code": 200,
+                      "msg": "success",
+                      "data": {
+                        "total": 2,
+                        "items": [
+                          {
+                            "info_id": "101",
+                            "app_name": "VPN",
+                            "description": "VPN 连接失败",
+                            "cti": "Network/VPN",
+                            "category": "Network",
+                            "sub_category": "VPN",
+                            "configuration_item": "Support"
+                          },
+                          {
+                            "info_id": "102",
+                            "app_name": "Outlook",
+                            "description": "邮件无法发送",
+                            "cti": "Email/Outlook",
+                            "category": "Email",
+                            "sub_category": "Outlook",
+                            "configuration_item": "Mail"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "empty": {
+                    "value": {
+                      "code": 200,
+                      "msg": "操作成功",
+                      "data": {
+                        "total": 0,
+                        "items": []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "目录读取失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "msg"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [
+                        401
+                      ]
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "失败原因"
+                    }
+                  }
+                },
+                "examples": {
+                  "error": {
+                    "value": {
+                      "code": 401,
+                      "msg": "CTI 签名无效"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "目录读取失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "msg"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [
+                        503
+                      ]
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "失败原因"
+                    }
+                  }
+                },
+                "examples": {
+                  "error": {
+                    "value": {
+                      "code": 503,
+                      "msg": "CTI 目录暂不可用"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "目录随业务维护更新，暂无固定变更频率。每 5 分钟全量刷新，成功后整批替换。失败告警，旧副本自上次成功获取起最多使用 30 分钟，超期按不可用处理。GSI 校验返回编号，失效时拒绝整组并提示重新匹配。单次拉取超时 10 秒，后台最多重试 2 次。校验 total、字段类型与编号唯一性。 签名错误、时间戳非法或过期、nonce 非法或重放返回 401 UNAUTHORIZED。服务端缺少必要密钥配置或无有效目录副本时，接口 01 返回 503 CATALOG_UNAVAILABLE。有效空目录覆盖旧副本，匹配返回 200 和空 matches。接口 02 成功时 HTTP 和业务码均为 200，验签失败均为 401，配置、鉴权存储或目录服务不可用均为 503。HTTP 非 2xx、业务码非 200 或目录校验失败均按读取失败处理。"
+      }
+    }
+  }
+}
