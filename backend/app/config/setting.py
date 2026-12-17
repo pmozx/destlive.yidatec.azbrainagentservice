@@ -526,6 +526,16 @@ class Settings(BaseSettings):
     GSI_CONTRACT_SHARED_SECRET: str = Field(
         default="", description="出站签名共享密钥；留空＝未配置，出站调用直接失败（不静默降级）"
     )
+    GSI_CONTRACT_SIGN_PATH_REWRITE_FROM: str = Field(
+        default="",
+        description=(
+            "签名路径前缀替换源：实际请求路径以此开头时，签名第 6 行改用 TO 前缀"
+            "（网关重写口径，如 /gsi-test-api → /gsi-api）；与 TO 同时留空表示按实际路径签名"
+        ),
+    )
+    GSI_CONTRACT_SIGN_PATH_REWRITE_TO: str = Field(
+        default="", description="签名路径前缀替换目标；须与 FROM 成对配置"
+    )
     GSI_CONTRACT_TIMEOUT: float = Field(default=10.0, description="语音质检出站请求超时（秒）")
     QC_RULE_CATALOG_TTL: float = Field(
         default=5.0, description="qc04 规则目录进程内共享快照有效期（秒）；<=0 表示每次拉取"
@@ -534,6 +544,17 @@ class Settings(BaseSettings):
     QC_REPORT_SUMMARY_TIMEOUT: float = Field(
         default=60.0, description="语音质检报告摘要场景的整体预算（秒）"
     )
+
+    @model_validator(mode="after")
+    def _require_gsi_sign_path_rewrite_pair(self) -> "Settings":
+        """签名路径重写的前后缀必须成对配置，单个留空会让重写静默失效并导致 401。"""
+        source = self.GSI_CONTRACT_SIGN_PATH_REWRITE_FROM.strip()
+        target = self.GSI_CONTRACT_SIGN_PATH_REWRITE_TO.strip()
+        if bool(source) != bool(target):
+            raise ValueError(
+                "GSI_CONTRACT_SIGN_PATH_REWRITE_FROM 与 GSI_CONTRACT_SIGN_PATH_REWRITE_TO 必须同时配置或同时留空"
+            )
+        return self
 
     @model_validator(mode="after")
     def _require_database_password(self) -> "Settings":

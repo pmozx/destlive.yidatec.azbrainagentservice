@@ -9,7 +9,8 @@
    ``httpx.AsyncClient(transport=httpx.MockTransport(...))`` 断开真实网络。
 
 签名与入站同源：同用 :func:`build_signed_headers`；请求正文先序列化成同一份字节，
-签名摘要与发送实体不会出现「两次序列化不一样」。
+签名摘要与发送实体不会出现「两次序列化不一样」。签名路径支持按网关重写口径替换前缀
+（如 UAT 外部 `/gsi-test-api/` 经 Nginx 重写为 `/gsi-api/`，签名第 6 行取重写后路径）。
 """
 
 import json
@@ -107,6 +108,27 @@ def _base_url() -> str:
     return base_url
 
 
+def _signing_path(path: str) -> str:
+    """签名原文第 6 行路径：按网关重写口径替换前缀，未配置时原样返回。
+
+    Args:
+        path: 实际请求路径（``urlsplit(url).path``，含外部网关前缀）。
+
+    Returns:
+        str: 用于签名的路径（命中配置前缀时换成重写后前缀，其余原样）。
+    """
+    source = settings.GSI_CONTRACT_SIGN_PATH_REWRITE_FROM.strip().rstrip("/")
+    target = settings.GSI_CONTRACT_SIGN_PATH_REWRITE_TO.strip().rstrip("/")
+    if not source or not target:
+        return path
+    if path == source:
+        return target or "/"
+    prefix = f"{source}/"
+    if path.startswith(prefix):
+        return f"{target}{path[len(source):]}"
+    return path
+
+
 def _business_code_of(body: dict[str, Any] | None) -> int | None:
     """取 JSON 对象外层的整型业务码；缺失或类型不对返回 None。"""
     if not isinstance(body, dict):
@@ -178,7 +200,7 @@ async def _send(
         secret,
         client_id=settings.GSI_CONTRACT_CLIENT_ID,
         method=method,
-        path=parts.path or "/",
+        path=_signing_path(parts.path or "/"),
         query=parts.query or "",
         body=body,
     )
