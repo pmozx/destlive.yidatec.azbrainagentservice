@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI 预测平台与 AI 接口对接说明</title><style>
 :root{--ink:#172b4d;--muted:#52657c;--line:#dce4ee;--blue:#1468d4;--green:#137653}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f5f7fb;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif}aside{position:fixed;inset:0 auto 0 0;width:270px;background:#10233e;color:#d4e3f7;padding:24px 16px;overflow:auto}aside h2{font-size:22px;margin:0;color:white}aside p{font-size:12px;color:#9ab2cf}aside a{display:block;color:#d4e3f7;text-decoration:none;padding:9px 10px;border-radius:6px;font-size:13px}aside a:hover{background:#223e60}main{margin-left:270px;max-width:1600px;padding:36px 38px}h1{font-size:32px;margin:0 0 8px}h2{font-size:23px}h3{font-size:17px;margin:22px 0 10px}p{max-width:1100px}.subtitle{color:var(--muted)}.badge{display:inline-block;border:1px solid #c7d5e6;border-radius:20px;padding:3px 12px;margin:8px 6px 0 0;background:white}.intro{background:white;border:1px solid var(--line);border-radius:12px;padding:22px;margin:20px 0}.note{border-left:4px solid #dc9d24;padding:12px 16px;background:#fff8e8}.toolbar{position:sticky;top:0;z-index:2;display:flex;gap:10px;flex-wrap:wrap;padding:14px 0;background:#f5f7bf;background:#f5f7fb}input{flex:1;min-width:240px;padding:12px;border:1px solid #bacbe0;border-radius:7px;font:inherit}button,.download{cursor:pointer;border:1px solid #bacbe0;border-radius:6px;padding:8px 13px;background:white;color:var(--ink);font:inherit;text-decoration:none}button:hover{border-color:var(--blue);color:var(--blue)}.endpoint{border:1px solid #b8d9c9;border-radius:8px;margin:12px 0;background:white;overflow:hidden;scroll-margin-top:90px}.endpoint.GET{border-color:#b3cfee}.endpoint.DELETE{border-color:#eab5bd}.endpoint.PATCH{border-color:#cfbce5}summary{display:flex;gap:14px;align-items:center;cursor:pointer;padding:15px;background:#edf7f1;list-style:none}.GET summary{background:#eef5ff}.DELETE summary{background:#fff0f1}.PATCH summary{background:#f5effb}summary:after{content:'展开 ＋';margin-left:auto;color:#52657c;font-size:12px;white-space:nowrap}details[open]>summary:after{content:'收起 −'}.method{display:inline-block;border-radius:5px;padding:4px 9px;color:white;background:#16805d;min-width:66px;text-align:center;font-weight:750}.GET .method{background:#2675cc}.DELETE .method{background:#d7455b}.PATCH .method{background:#8053b5}.url{font:600 14px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.opbody{padding:20px}.opdesc{color:var(--muted)}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:820px;font-size:13px}th{text-align:left;background:#f2f5fa;font-weight:650}td,th{padding:11px;border:1px solid var(--line);vertical-align:top}td:first-child{width:27%;overflow-wrap:anywhere}td:nth-child(2){width:12%}td:nth-child(3){width:12%}td:nth-child(4){min-width:260px}.required{color:#b13836}small{display:block;color:#64748b;margin-top:6px}code{font-family:Consolas,ui-monospace,monospace;font-size:12px}.example{margin:16px 0;border:1px solid var(--line);border-radius:7px;overflow:hidden}.example>div{padding:10px 14px;background:#eaf0f7;font-weight:600;display:flex;justify-content:space-between;align-items:center}pre{margin:0;padding:18px;background:#13243a;color:#deebfb;overflow:auto;font:13px/1.65 Consolas,monospace;max-height:500px}.sub{margin:12px 0;border:1px solid var(--line);border-radius:6px}.sub>summary{background:#f4f6fa!important;padding:11px}.sub>div{padding:14px}.tabbar{display:flex;gap:8px;margin:18px 0}.tabbar button.active{color:white;background:var(--blue);border-color:var(--blue)}[hidden]{display:none!important}.count{color:var(--muted)}.variant td{background:#eef2fa}.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.flow div{background:#f1f6fc;padding:14px;border-radius:7px}.flow b{display:block;color:#1468d4}.muted{color:var(--muted)}footer{padding:30px 0;color:var(--muted)}@media(max-width:1050px){aside{display:none}main{margin:0;padding:20px}.flow{grid-template-columns:1fr 1fr}summary{flex-wrap:wrap}summary .title{width:100%}}@media print{aside,.toolbar,button,.tabbar{display:none}main{margin:0;padding:0}.panel{display:block!important}pre{max-height:none;white-space:pre-wrap}details{break-inside:avoid}}
-</style><aside><h2>GSI × AI</h2><a href="#overview">业务流程</a><a href="#chat-lifecycle">首次与再次打开 Chat</a><a href="#sign">知识接口签名认证</a><a href="#chat">01 首页与问答</a><a href="#events">02 员工事实变更后重新判断</a><a href="#config">03 AI 查询旅程、任务和规则配置</a><a href="#facts">04 AI 查询员工进度事实</a><a href="#status">版本与验收</a></aside><main><header><span class="badge">V3 · AI Mock 首页闭环已验证</span><h1>AI 预测平台与 AI 接口对接说明</h1><p>由 AI 判断员工旅程阶段并生成办理卡片</p><button id="download">下载 OpenAPI JSON</button></header><section class="intro" id="overview"><h2>调用顺序与职责</h2><p>GSI 管理旅程、阶段、任务、触发规则和员工办理事实。打开首页、提出问题或事实变化时，GSI 将配置版本和员工事实快照引用交给 AI。AI 查询配置和进度，判断员工各条旅程到达哪个阶段、有哪些任务可以办理，并返回阶段、推荐原因、员工话术和完整卡片列表。DEC-WEB 使用既有组件按返回顺序展示和翻页。</p><p>员工点击完成后，GSI 依据登录身份、任务归属、依赖和实际状态校验并幂等落库，生成新的事实快照，再请 AI 重新判断。推荐卡片本身不授予办理权限。事件的结果直接进入员工 Chat。</p><h3>阶段与卡片判定</h3><p>按员工入职周期分别计算每个已分配旅程。先判断适用任务，再计算前置依赖与解锁条件。层内 AND/OR 依配置顺序折叠，强制前置全部满足，同类启用规则任一命中即可。设备条件必须命中同一设备。按配置顺序选择最早仍有适用必需任务未完成的阶段；无必需任务时按适用任务计算，空旅程保持未完成。不同旅程可以并行。当前阶段与可办理卡片分别返回，跨阶段提前开放的任务保留其真实 stage_id。缺少判断依据时返回原因，省略办理动作。</p><p>卡片按优先顺序返回 0 至多张。每张含节点与实例引用、所属阶段、标题、指引、推荐原因及建议操作。GSI 校验引用与当前授权，DEC-WEB 渲染卡片和按钮；AI 输出采用结构化数据及纯文本。并发响应以本次员工最新事实和配置版本为准，过期结果丢弃。</p></section><section class="intro" id="chat-lifecycle"><h2>首次打开 Chat 与再次进入</h2>
+td{overflow-wrap:anywhere}#review td:first-child{white-space:nowrap}#review td:nth-child(2){min-width:8em}pre{overflow-wrap:anywhere}</style><aside><h2>GSI × AI</h2><a href="#overview">业务流程</a><a href="#chat-lifecycle">首次与再次打开 Chat</a><a href="#review">第一轮逐项答复</a><a href="#rules">规则与枚举</a><a href="#sign">知识接口签名认证</a><a href="#chat">01 首页与问答</a><a href="#events">02 员工事实变更后重新判断</a><a href="#config">03 AI 查询旅程、任务和规则配置</a><a href="#facts">04 AI 查询员工进度事实</a><a href="#status">版本与验收</a></aside><main><header><span class="badge">V3.0.1 · 2026-12-15 第一轮修订</span><h1>AI 预测平台与 AI 接口对接说明</h1><p>由 AI 判断员工旅程阶段并生成办理卡片</p><button id="download">下载 OpenAPI JSON</button></header><section class="intro" id="overview"><h2>调用顺序与职责</h2><p>GSI 管理旅程、阶段、任务、触发规则和员工办理事实。打开首页、提出问题或事实变化时，GSI 将配置版本和员工事实快照引用交给 AI。AI 查询配置和进度，判断员工各条旅程到达哪个阶段、有哪些任务可以办理，并返回阶段、推荐原因、员工话术和完整卡片列表。DEC-WEB 使用既有组件按返回顺序展示和翻页。</p><p>员工点击完成后，GSI 依据登录身份、任务归属、依赖和实际状态校验并幂等落库，生成新的事实快照，再请 AI 重新判断。推荐卡片本身不授予办理权限。事件驱动重新评估，Chat 统一展示一组翻页卡片。</p><h3>阶段与卡片判定</h3><p>按员工入职周期分别计算每个已分配旅程。先判断适用任务，再计算前置依赖与解锁条件。层内 AND/OR 依配置顺序折叠，强制前置全部满足，同类启用规则任一命中即可。设备条件必须命中同一设备。按配置顺序选择最早仍有适用必需任务未完成的阶段；无必需任务时按适用任务计算，空旅程保持未完成。不同旅程可以并行。当前阶段与可办理卡片分别返回，跨阶段提前开放的任务保留其真实 stage_id。缺少判断依据时返回原因，省略办理动作。</p><p>卡片按优先顺序返回 零张或多张。每张含节点与实例引用、所属阶段、标题、指引、推荐原因及建议操作。GSI 校验引用与当前授权，DEC-WEB 渲染卡片和按钮；AI 输出采用结构化数据及纯文本。并发响应以本次员工最新事实和配置版本为准，过期结果丢弃。</p></section><section class="intro" id="chat-lifecycle"><h2>首次打开 Chat 与再次进入</h2>
 <h3>首次打开：GSI 根据 K 账号初始化旅程</h3><ol>
 <li>员工通过现有 SSO 登录 DEC-WEB。打开 Chat 时，GSI 从已认证会话取得 K 账号，统一为小写，关联系统用户和 CDP 员工档案，定位当前入职周期。登录过期时先重新登录；缺少有效档案、人工禁用或已离职时停止办理。</li>
 <li>GSI 按业务部门和岗位匹配已启用模板，两项都须满足。显式“全部”覆盖对应维度，一级部门包含下级部门。可并行分配多个旅程。按“员工、入职周期、模板”唯一创建或复用每个实例，为任务提供稳定的办理引用。刷新、重试或同时打开多个标签页均复用同一实例。没有匹配项时，首页显示“当前暂无适用旅程”。</li>
@@ -9,31 +9,61 @@
 <p>AI 判断每条旅程的当前阶段和可办理任务，在首页请求的响应中按 journey_instance_id 返回 current_stage_ids 和判断原因，同时返回员工话术 answer 和按推荐顺序排列的 cards。每张卡含阶段、任务引用、标题、指引及建议动作。GSI 校验引用和办理权限，DEC-WEB 按返回顺序展示和翻页。</p>
 <h3>再次进入：GSI 读取已保存的进度</h3><p>同一员工再次打开 Chat，GSI 按当前入职周期复用已有旅程和任务引用，读取已完成记录、设备状态及最新配置。新增匹配模板可补充分配，已有实例保留进度。再次进入仍使用 HOME，生成新的请求编号并引用最新事实。AI 按该快照重新判断当前阶段和下一步。员工点击完成时，由 GSI 校验并幂等保存，再通过接口 02 通知 AI 重新评估。正式返聘使用新的入职周期，历史周期保留。</p>
 <h3>同一员工的两次首页</h3><table><thead><tr><th>时点</th><th>GSI 的进度事实</th><th>AI 的阶段判断和卡片</th></tr></thead><tbody>
-<tr><td>09:00 首次打开</td><td>入职周期 cycle-demo，旅程 ji1，快照 fx-017。账号可用，首日任务未完成。</td><td>入职首日 d1。展示「首次触达用户」和「Authenticator 配置」。密码重置等待 MFA 完成。</td></tr>
-<tr><td>14:00 再次打开</td><td>复用旅程 ji1 和任务引用。新快照 fx-018 中，Authenticator 任务 t2 已完成。</td><td>仍为入职首日 d1。优先展示新解锁的「密码重置」，然后展示尚未完成的「首次触达用户」。</td></tr></tbody></table><p>接口 01 和接口 04 提供两个时点的完整 JSON。示例中的短引用用于对照字段。</p></section><section class="intro" id="sign"><h2>公共签名鉴权</h2><p>采用知识接口 HMAC-SHA256 v1。正式地址使用 HTTPS。双方通过配置渠道分别交换调用地址与方向对应的密钥。POST 使用 UTF-8 JSON；GET 使用空正文。示例中的时间戳和密钥仅用于离线复算。</p><div class="scroll"><table><thead><tr><th>请求头</th><th>填写方式</th></tr></thead><tbody><tr><td>X-AI-Signature-Version</td><td>固定 v1</td></tr><tr><td>X-AI-Client-Id</td><td>GSI 请求填 gsi-service，AI 回查填 ai-service</td></tr><tr><td>X-AI-Timestamp</td><td>Unix 毫秒时间戳的十进制字符串，允许前后 5 分钟</td></tr><tr><td>X-AI-Nonce</td><td>每次发送重新生成，16 至 128 位字母、数字、下划线或连字符，推荐 UUID</td></tr><tr><td>X-AI-Signature</td><td>使用该方向密钥计算的 64 位小写十六进制 HMAC-SHA256</td></tr><tr><td>X-Request-Id</td><td>GSI 发起 POST 时与正文 request_id 一致，用于追踪</td></tr><tr><td>Content-Type</td><td>POST 为 application/json，UTF-8 编码</td></tr></tbody></table></div><h3>签名原文，共七行</h3><pre>v1
+<tr><td>09:00 首次打开</td><td>入职周期 cycle-demo，旅程 ji1，快照 00000000-0000-4000-8000-000000000017。账号可用，首日任务未完成。</td><td>入职首日 d1。展示「首次触达用户」和「Authenticator 配置」。密码重置等待 MFA 完成。</td></tr>
+<tr><td>14:00 再次打开</td><td>复用旅程 ji1 和任务引用。新快照 00000000-0000-4000-8000-000000000018 中，Authenticator 任务 t2 已完成。</td><td>仍为入职首日 d1。依次展示「首次触达用户」和新解锁的「密码重置」。</td></tr></tbody></table><p>接口 01 和接口 04 提供两个时点的完整 JSON。示例 UUID 用于离线对照，在线联调时使用本次签发值。</p></section><section class="intro" id="review"><h2>第一轮评审答复</h2><p>以本版独立 JSON 为接口基线，以下条款为双方实现目标。当前联调差异见版本与验收。</p><table><thead><tr><th>编号</th><th>主题</th><th>GSI 答复</th></tr></thead><tbody><tr><td>D-01</td><td>签名路径</td><td>采用实际请求路径 /v3/dec/chat。旧样例使用了 v2 路径，已修正。新版离线向量见签名章节，期望签名为 22af94f42000c0c01466a9e2644ea988cbbe23affdb3b0120981e2dd714bd91d。</td></tr><tr><td>D-02</td><td>配置范围与缓存</td><td>GSI 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 SHA-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 JSONB 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓存。</td></tr><tr><td>D-03</td><td>两层条件折叠</td><td>conditions[i].join 连接组内累计值与第 i 条条件，groups[i].join 连接外层累计值与第 i 组结果。两个数组各自首项的 join 忽略，建议填 AND。先组内再组间，均从左向右，无 AND 优先级。组和条件均不能为空。相同节点、相同动作的启用规则按 OR，强制父节点必须全部完成。每次固定一台设备计算整条规则，再对设备取 OR。无设备时以空设备计算一次，缺值条件即使 ne 或 out 也为假。</td></tr><tr><td>D-04</td><td>接口数量</td><td>同意。共四个接口，均无 Query，两个 GET 仅使用路径参数。路径详见附件接口目录。</td></tr><tr><td>D-05</td><td>交付基线</td><td>独立 gsi-dec-ai-openapi.json（OpenAPI 3.0.3，业务版本 3.0.1）为机读基线，HTML 下载内容与其一致。以相同样例名关联 01 请求与响应。shortcut 对应 503，设备场景见 02、03、04。</td></tr><tr><td>D-06</td><td>请求正文</td><td>tasks 仅出现在 04 事实数据中。01 签名采用完整 CHAT 请求，含 config_version、facts_ref，按原始 UTF-8 字节计算。</td></tr><tr><td>D-07</td><td>错误处理</td><td>01/02 成功为裸对象，错误采用 HTTP 状态及 {request_id,error}，error 使用 OpenAPI 中的大写错误码。AI 对比请求与 04 的版本，冲突返回 409。03/04 先检查 HTTP，HTTP 200 下还须检查 code，只有 code=200 才读取 data，业务失败为 {code,msg}。网关非 2xx 不保证 JSON。</td></tr><tr><td>D-08</td><td>快捷链接</td><td>本轮 type=2 返回 HTTP 503 和 SHORTCUT_UNAVAILABLE，禁止自动重试。shortcut_id 由 GSI 管理端生成并校验启用状态，AI 当作不透明字符串，无需下发字典。</td></tr><tr><td>D-09</td><td>枚举与未知值</td><td>取值见附件字段表。field 为判断依据，source 可省略。未知动作、字段或运算符记录告警并停止该节点推荐，禁止默认放行。</td></tr><tr><td>D-10</td><td>当前阶段与完成</td><td>按阶段 order 升序选择最早尚未完成的计分阶段，同序按数组顺序。每旅程 current_stage_ids 至多一个元素。以 04 的任务实例为准，有必需项只计必需项，否则计全部适用项。计分项非空且全部完成时 completed=true，阶段数组为空。空旅程为 false 和 []。</td></tr><tr><td>D-11</td><td>幂等与重试</td><td>01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。 01/02 连接 3 秒，请求 20 秒。01 普通超时由用户重试。02 通过持久队列退避重试，最多 8 次，首次失败后约 60 秒再试。建议 03/04 并行，每次最多 5 秒，仅网络或暂时性服务错误可在总预算内再试 2 次。</td></tr><tr><td>D-12</td><td>卡片指引与附件</td><td>同意。description 承载节点 instructions 对应的指引。03 仅传 file_ref 和 name。DEC-WEB 经 GSI 按本人任务权限访问文件，AI 无需下载或回传附件。</td></tr><tr><td>D-13</td><td>事实有效期</td><td>04 自签发起有效 15 分钟。收到业务码 410 后 AI 向 01/02 返回 HTTP 410。目标流程为 GSI 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 HTTP 请求重新签名。</td></tr><tr><td>D-14</td><td>版本与数据集</td><td>统一为 V3.0.1，路径仍为 v3。契约示例使用 d1/w1，12 月 13 日浏览器验证使用包含入职前阶段的另一套模板。</td></tr><tr><td>DC-01</td><td>地址与凭据</td><td>UAT 地址、正向 gsi-service 和回查 ai-service 两个方向的密钥下发时间待双方环境负责人确认。沿用知识平台安全交换渠道，分别交付。</td></tr><tr><td>DC-02</td><td>部署前缀</td><td>同意。回查分别以 /gsi-api/internal/ai/dec-configs 和 /gsi-api/internal/ai/dec-facts 为入口，后拼 /v3/{version} 或 /v3/{facts_ref}。UAT 前缀重写见第二轮 DC-02。</td></tr><tr><td>DC-03</td><td>防重放</td><td>同意。GSI 校验时间窗为前后 5 分钟，Redis 按调用方和 nonce 原子写入，TTL 10 分钟。重放返回业务码 401，存储不可用返回 503。</td></tr><tr><td>DC-04</td><td>日期时间</td><td>预测接口的 occurred_at 和 as_of 使用 ISO 8601，发出时带 +08:00。纯日期为 YYYY-MM-DD，按 Asia/Shanghai 计算自然日。</td></tr><tr><td>DC-05</td><td>超时与容量</td><td>01/02 连接 3 秒，请求 20 秒。01 普通超时由用户重试。02 通过持久队列退避重试，最多 8 次，首次失败后约 60 秒再试。建议 03/04 并行，每次最多 5 秒，仅网络或暂时性服务错误可在总预算内再试 2 次。 每次请求仅一名员工及其当前周期，旅程和卡片可多条。生产峰值、并发量和上限待双方压测确认，禁止静默截断。</td></tr><tr><td>DC-06</td><td>联调与验收</td><td>同意六项基线。UAT 地址、含设备的测试员工、数据准备和联调窗口待双方环境负责人确认。请 AI 团队先按修订版反馈开发排期与可联调时间。</td></tr></tbody></table></section><section class="intro" id="rules"><h2>规则计算与枚举</h2><h3>示例一 · 规则 mix</h3><p>依次计算 G1 = ((上海 OR Sales) AND 入职天数 ≥ 2)，G2 = (在职 AND Engineer)，G3 = 账号有效。整条规则 = ((G1 OR G2) AND G3)。首日上海销售员工 G1 为假，G2 为假，G3 为真，最终为假。设备样例为入职第 4 天，三组为真、假、真，最终为真。若 G1、G2、G3 分别为真、假、假，整体仍为假。tools 仍要求 welcome 已完成。</p><h3>示例二 · 规则 ipad</h3><p>对同一条记录依次检查 iPad、已发放、发放满 3 天。12 月 13 日发放，12 月 16 日满足。若 iPad 仅发放 1 天，即使另一台电脑已发放 5 天也不满足。无设备时不给签收动作。完整条件见接口 03，设备样例见接口 04。</p><h3>配置字段</h3><table><thead><tr><th>来源或对象</th><th>字段及取值</th></tr></thead><tbody><tr><td>employee</td><td>region、position、status（在职）、accountStatus（有效）、department（in/out 比对 department_ids）、onboardDate。事实 account_status 和 employment_status 的 ACTIVE 分别映射为有效、在职。</td></tr><tr><td>device</td><td>deviceType、deviceStatus（待发放 / 已发放 / 已签收）、sent、received、sentDays。对应 type、status、issued_on、received_on 及发放自然日差，发放当天为 0。</td></tr><tr><td>time</td><td>today、days、due。入职当天为 1。due 的 ref 为节点 ID，非日期文字不参与日期比较。</td></tr><tr><td>journey / stage / task</td><td>journey 和 progress 的 ref 为模板 ID，阶段和任务分别以 stage ID、node ID 为 ref。旅程 active / completed，进度 0–100 整数向下取整。阶段 upcoming / current / completed，任务 locked / pending / completed。未完成状态结合前置和解锁条件推导。</td></tr><tr><td>op / join</td><td>eq、ne 表示等于、不等于。gt、ge、lt、le 为数值或日期比较。in、out 专用于部门。日期值 today 按 as_of 转北京时间。join 为 AND、OR。</td></tr><tr><td>action</td><td>ASSIGN_TASK 分配、UNLOCK_TASK 解锁、COMPLETE_TASK 自动完成、ALLOW_MANUAL 允许手动确认。04 已分配任务限定推荐范围，AI 不创建实例。</td></tr><tr><td>completion</td><td>EMPLOYEE_CONFIRM 员工确认、EXTERNAL_EVENT 系统确认、HYBRID 混合确认。系统确认不出手动动作，混合确认须命中 ALLOW_MANUAL。</td></tr><tr><td>卡片</td><td>type=TASK。actions[].code 为 COMPLETE_TASK 或 CONFIRM_RECEIPT。无权限时返回 []。matched_rule_ids 填实际命中的规则 ID。</td></tr><tr><td>事件</td><td>TASK_COMPLETED、DEVICE_CHANGED、EMPLOYEE_FACT_CHANGED、CONFIG_CHANGED、TIME_TICK。subject_ref 为可选变更对象引用。</td></tr></tbody></table></section><section class="intro" id="sign"><h2>公共签名鉴权</h2><p>采用知识接口 HMAC-SHA256 v1。正式地址使用 HTTPS。双方通过配置渠道分别交换调用地址与方向对应的密钥。POST 使用 UTF-8 JSON；GET 使用空正文。示例中的时间戳和密钥仅用于离线复算。</p><div class="scroll"><table><thead><tr><th>请求头</th><th>填写方式</th></tr></thead><tbody><tr><td>X-AI-Signature-Version</td><td>固定 v1</td></tr><tr><td>X-AI-Client-Id</td><td>GSI 请求填 gsi-service，AI 回查填 ai-service</td></tr><tr><td>X-AI-Timestamp</td><td>Unix 毫秒时间戳的十进制字符串，允许前后 5 分钟</td></tr><tr><td>X-AI-Nonce</td><td>每次发送重新生成，16 至 128 位字母、数字、下划线或连字符，推荐 UUID</td></tr><tr><td>X-AI-Signature</td><td>使用该方向密钥计算的 64 位小写十六进制 HMAC-SHA256</td></tr><tr><td>X-Request-Id</td><td>GSI 发起 POST 时与正文 request_id 一致，用于追踪</td></tr><tr><td>Content-Type</td><td>POST 为 application/json，UTF-8 编码</td></tr></tbody></table></div><h3>签名原文，共七行</h3><pre>v1
 {client_id}
 {timestamp}
 {nonce}
 {大写 HTTP 方法}
 {实际请求路径}
-{原始正文字节的 SHA-256 小写十六进制}</pre><p>各行以 LF 连接，末尾无换行。路径保留部署前缀及原始编码，省略域名。本版三个接口均无查询参数。GET 的摘要按零字节计算。POST 先序列化，再签名并发送同一份字节。验签端检查调用身份、时间窗、签名及 nonce 重放。Mock 使用进程内 nonce 集合。正式 AI 服务多实例共用原子防重放存储，至少覆盖有效时间窗。每次重试重新生成时间戳、nonce 和签名。</p><h3>可复算样例 · 原始正文</h3><pre>{&quot;request_id&quot;:&quot;req-001&quot;,&quot;scene&quot;:&quot;CHAT&quot;,&quot;type&quot;:2,&quot;shortcut_id&quot;:&quot;s1&quot;,&quot;message&quot;:&quot;IT服务入口&quot;,&quot;tasks&quot;:[]}</pre><h3>七行签名输入</h3><pre>v1
+{原始正文字节的 SHA-256 小写十六进制}</pre><p>各行以 LF 连接，末尾无换行。路径保留部署前缀及原始编码，省略域名。本版四个接口均无查询参数。GET 的摘要按零字节计算。POST 先序列化，再签名并发送同一份字节。验签端检查调用身份、时间窗、签名及 nonce 重放。Mock 使用进程内 nonce 集合。正式 AI 服务多实例共用原子防重放存储，至少覆盖有效时间窗。每次重试重新生成时间戳、nonce 和签名。</p><h3>可复算样例 · 原始正文</h3><pre>{&quot;request_id&quot;:&quot;req-ask&quot;,&quot;config_version&quot;:&quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,&quot;facts_ref&quot;:&quot;00000000-0000-4000-8000-000000000017&quot;,&quot;type&quot;:1,&quot;scene&quot;:&quot;CHAT&quot;,&quot;message&quot;:&quot;如何配置 Authenticator？&quot;}</pre><h3>七行签名输入</h3><pre>v1
 gsi-service
 1797033600000
 example-dec-nonce-0001
 POST
-/v2/dec/chat
-58c7be280cbc9940083ac0b6ea9c0493562c8a693c7657cbc04d8fb8db1f2383</pre><h3>测试密钥与期望签名</h3><pre>示例密钥 example-only-dec-signing-key
-X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303</pre><p>独立 Mock 从 GSI_AI_API_KEY 读取正向密钥，从 DEC_AI_CALLBACK_SECRET 读取回查密钥，DEC_GSI_CONFIG_URL 指向含 /gsi-api/internal/ai/dec-configs 的配置入口。回查端使用 ai-service 身份和 GSI 已配置的回调验签密钥。</p></section><div class="toolbar"><input id="search" placeholder="搜索接口"><button id="expand">展开全部</button><button id="collapse">收起全部</button><span id="count">4 个接口</span></div><details class="endpoint POST" id="chat" data-search="/v3/dec/chat 首页与问答 打开首页或员工提问时调用。scene 为 HOME 或 CHAT。type=1 用于首页、输入问题和点击任务卡；卡片追问可附 selected_task_ref。type=2 用于快捷链接，附 shortcut_id，外部机器人本轮预留；未接入时明确返回不可用。"><summary><span class="method">POST</span><span class="url">/v3/dec/chat</span><span class="title">首页与问答</span></summary><div class="opbody"><p>提供方 AI，调用身份 gsi-service</p><p>打开首页或员工提问时调用。scene 为 HOME 或 CHAT。type=1 用于首页、输入问题和点击任务卡；卡片追问可附 selected_task_ref。type=2 用于快捷链接，附 shortcut_id，外部机器人本轮预留；未接入时明确返回不可用。</p><h3>请求</h3><div class="example"><div>请求示例<button class="copy">复制 JSON</button></div><pre>{
+/v3/dec/chat
+bd7a7ed6112c13aeccc5bbde2ba69288a186a48119f61d6848c5421f02dde2cb</pre><h3>测试密钥与期望签名</h3><pre>示例密钥 example-only-dec-signing-key
+X-AI-Signature: 22af94f42000c0c01466a9e2644ea988cbbe23affdb3b0120981e2dd714bd91d</pre><p>独立 Mock 从 GSI_AI_API_KEY 读取正向密钥，从 DEC_AI_CALLBACK_SECRET 读取回查密钥，DEC_GSI_CONFIG_URL 指向含 /gsi-api/internal/ai/dec-configs 的配置入口。回查端使用 ai-service 身份和 GSI 已配置的回调验签密钥。</p></section><div class="toolbar"><input id="search" placeholder="搜索接口"><button id="expand">展开全部</button><button id="collapse">收起全部</button><span id="count">4 个接口</span></div><details class="endpoint POST" id="chat" data-search="/v3/dec/chat首页与问答home 或 chat 使用 type=1，home 的 message 可为空字符串。chat 需提供非空 message，卡片追问可带 selected_task_ref。快捷链接使用 chat、type=2 和 shortcut_id，当前返回 503。按阶段 order 升序选择最早尚未完成的计分阶段，同序按数组顺序。每旅程 current_stage_ids 至多一个元素。以 04 的任务实例为准，有必需项只计必需项，否则计全部适用项。计分项非空且全部完成时 completed=true，阶段数组为空。空旅程为 false 和 []。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。&lt;p&gt;gsi → ai · gsi-service&lt;/p&gt;&lt;p&gt;home 或 chat 使用 type=1，home 的 message 可为空字符串。chat 需提供非空 message，卡片追问可带 selected_task_ref。快捷链接使用 chat、type=2 和 shortcut_id，当前返回 503。按阶段 order 升序选择最早尚未完成的计分阶段，同序按数组顺序。每旅程 "><summary><span class="method">POST</span><span class="url">/v3/dec/chat</span><span class="title">首页与问答</span></summary><div class="opbody"><p>GSI → AI · gsi-service</p><p>HOME 或 CHAT 使用 type=1，HOME 的 message 可为空字符串。CHAT 需提供非空 message，卡片追问可带 selected_task_ref。快捷链接使用 CHAT、type=2 和 shortcut_id，当前返回 503。按阶段 order 升序选择最早尚未完成的计分阶段，同序按数组顺序。每旅程 current_stage_ids 至多一个元素。以 04 的任务实例为准，有必需项只计必需项，否则计全部适用项。计分项非空且全部完成时 completed=true，阶段数组为空。空旅程为 false 和 []。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。</p><h3>请求</h3><div class="example"><div>firstOpen · 首次打开 Chat<button class="copy">复制 JSON</button></div><pre>{
   &quot;request_id&quot;: &quot;req-home-1&quot;,
-  &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-  &quot;facts_ref&quot;: &quot;fx-017&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
   &quot;type&quot;: 1,
   &quot;scene&quot;: &quot;HOME&quot;,
   &quot;message&quot;: &quot;&quot;
-}</pre></div><h3>响应</h3><div class="example"><div>HTTP 200<button class="copy">复制 JSON</button></div><pre>{
+}</pre></div><div class="example"><div>reopen · 完成 Authenticator 后再次进入<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-home-2&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000018&quot;,
+  &quot;type&quot;: 1,
+  &quot;scene&quot;: &quot;HOME&quot;,
+  &quot;message&quot;: &quot;&quot;
+}</pre></div><div class="example"><div>ask · 普通 CHAT<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
+  &quot;type&quot;: 1,
+  &quot;scene&quot;: &quot;CHAT&quot;,
+  &quot;message&quot;: &quot;如何配置 Authenticator？&quot;
+}</pre></div><div class="example"><div>follow · 卡片追问<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-follow&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
+  &quot;type&quot;: 1,
+  &quot;scene&quot;: &quot;CHAT&quot;,
+  &quot;message&quot;: &quot;这一步完成后做什么？&quot;,
+  &quot;selected_task_ref&quot;: &quot;t2&quot;
+}</pre></div><div class="example"><div>shortcut · 快捷链接，预期 HTTP 503<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-shortcut&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
+  &quot;type&quot;: 2,
+  &quot;scene&quot;: &quot;CHAT&quot;,
+  &quot;message&quot;: &quot;IT 服务入口&quot;,
+  &quot;shortcut_id&quot;: &quot;s1&quot;
+}</pre></div><h3>HTTP 200</h3><div class="example"><div>firstOpen · 首次打开 Chat<button class="copy">复制 JSON</button></div><pre>{
   &quot;request_id&quot;: &quot;req-home-1&quot;,
-  &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-  &quot;facts_ref&quot;: &quot;fx-017&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
   &quot;journeys&quot;: [
     {
       &quot;journey_instance_id&quot;: &quot;ji1&quot;,
@@ -83,17 +113,10 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
       ]
     }
   ]
-}</pre></div><div class="example"><div>再次打开 Chat · 请求<button class="copy">复制 JSON</button></div><pre>{
+}</pre></div><div class="example"><div>reopen · 完成 Authenticator 后再次进入<button class="copy">复制 JSON</button></div><pre>{
   &quot;request_id&quot;: &quot;req-home-2&quot;,
-  &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-  &quot;facts_ref&quot;: &quot;fx-018&quot;,
-  &quot;type&quot;: 1,
-  &quot;scene&quot;: &quot;HOME&quot;,
-  &quot;message&quot;: &quot;&quot;
-}</pre></div><div class="example"><div>再次打开 Chat · 当前阶段与任务卡片<button class="copy">复制 JSON</button></div><pre>{
-  &quot;request_id&quot;: &quot;req-home-2&quot;,
-  &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-  &quot;facts_ref&quot;: &quot;fx-018&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000018&quot;,
   &quot;journeys&quot;: [
     {
       &quot;journey_instance_id&quot;: &quot;ji1&quot;,
@@ -110,6 +133,23 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
       &quot;type&quot;: &quot;TASK&quot;,
       &quot;journey_instance_id&quot;: &quot;ji1&quot;,
       &quot;stage_id&quot;: &quot;d1&quot;,
+      &quot;node_id&quot;: &quot;welcome&quot;,
+      &quot;task_ref&quot;: &quot;t1&quot;,
+      &quot;title&quot;: &quot;首次触达用户&quot;,
+      &quot;description&quot;: &quot;阅读入职欢迎指引。&quot;,
+      &quot;reason&quot;: &quot;入职首日可办理&quot;,
+      &quot;matched_rule_ids&quot;: [],
+      &quot;actions&quot;: [
+        {
+          &quot;code&quot;: &quot;COMPLETE_TASK&quot;,
+          &quot;label&quot;: &quot;确认完成&quot;
+        }
+      ]
+    },
+    {
+      &quot;type&quot;: &quot;TASK&quot;,
+      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+      &quot;stage_id&quot;: &quot;d1&quot;,
       &quot;node_id&quot;: &quot;password&quot;,
       &quot;task_ref&quot;: &quot;t3&quot;,
       &quot;title&quot;: &quot;密码重置&quot;,
@@ -122,38 +162,12 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
           &quot;label&quot;: &quot;确认完成&quot;
         }
       ]
-    },
-    {
-      &quot;type&quot;: &quot;TASK&quot;,
-      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
-      &quot;stage_id&quot;: &quot;d1&quot;,
-      &quot;node_id&quot;: &quot;welcome&quot;,
-      &quot;task_ref&quot;: &quot;t1&quot;,
-      &quot;title&quot;: &quot;首次触达用户&quot;,
-      &quot;description&quot;: &quot;阅读入职欢迎指引。&quot;,
-      &quot;reason&quot;: &quot;入职首日可办理&quot;,
-      &quot;matched_rule_ids&quot;: [],
-      &quot;actions&quot;: [
-        {
-          &quot;code&quot;: &quot;COMPLETE_TASK&quot;,
-          &quot;label&quot;: &quot;确认完成&quot;
-        }
-      ]
     }
   ]
-}</pre></div></div></details><details class="endpoint POST" id="events" data-search="/v3/dec/events 员工事实变更后重新判断 任务完成、设备状态变更、员工资料变更、配置生效、时间到达时触发。event.type 取 TASK_COMPLETED、DEVICE_CHANGED、EMPLOYEE_FACT_CHANGED、CONFIG_CHANGED 或 TIME_TICK。已知变更对象时附 event.subject_ref。GSI 传事实引用，AI 判断是否进入新阶段、是否应在 Chat 出卡。同一 event.id 重试返回同一结果。无需展示时允许 answer 为空、cards 为空。"><summary><span class="method">POST</span><span class="url">/v3/dec/events</span><span class="title">员工事实变更后重新判断</span></summary><div class="opbody"><p>提供方 AI，调用身份 gsi-service</p><p>任务完成、设备状态变更、员工资料变更、配置生效、时间到达时触发。event.type 取 TASK_COMPLETED、DEVICE_CHANGED、EMPLOYEE_FACT_CHANGED、CONFIG_CHANGED 或 TIME_TICK。已知变更对象时附 event.subject_ref。GSI 传事实引用，AI 判断是否进入新阶段、是否应在 Chat 出卡。同一 event.id 重试返回同一结果。无需展示时允许 answer 为空、cards 为空。</p><h3>请求</h3><div class="example"><div>请求示例<button class="copy">复制 JSON</button></div><pre>{
-  &quot;request_id&quot;: &quot;req-ev-1&quot;,
-  &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-  &quot;facts_ref&quot;: &quot;fx-017&quot;,
-  &quot;event&quot;: {
-    &quot;id&quot;: &quot;ev-1&quot;,
-    &quot;type&quot;: &quot;EMPLOYEE_FACT_CHANGED&quot;,
-    &quot;occurred_at&quot;: &quot;2026-12-13T09:00:00+08:00&quot;
-  }
-}</pre></div><h3>响应</h3><div class="example"><div>HTTP 200<button class="copy">复制 JSON</button></div><pre>{
-  &quot;request_id&quot;: &quot;req-ev-1&quot;,
-  &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-  &quot;facts_ref&quot;: &quot;fx-017&quot;,
+}</pre></div><div class="example"><div>ask · 普通 CHAT<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
   &quot;journeys&quot;: [
     {
       &quot;journey_instance_id&quot;: &quot;ji1&quot;,
@@ -164,25 +178,8 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
       &quot;reason&quot;: &quot;首日必需任务尚未完成。&quot;
     }
   ],
-  &quot;answer&quot;: &quot;今天可以先阅读欢迎指引，然后配置 Authenticator。完成绑定后，就可以重置密码。&quot;,
+  &quot;answer&quot;: &quot;请按指引绑定 K 账号，附件可在任务详情查看。&quot;,
   &quot;cards&quot;: [
-    {
-      &quot;type&quot;: &quot;TASK&quot;,
-      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
-      &quot;stage_id&quot;: &quot;d1&quot;,
-      &quot;node_id&quot;: &quot;welcome&quot;,
-      &quot;task_ref&quot;: &quot;t1&quot;,
-      &quot;title&quot;: &quot;首次触达用户&quot;,
-      &quot;description&quot;: &quot;阅读入职欢迎指引。&quot;,
-      &quot;reason&quot;: &quot;入职首日可办理&quot;,
-      &quot;matched_rule_ids&quot;: [],
-      &quot;actions&quot;: [
-        {
-          &quot;code&quot;: &quot;COMPLETE_TASK&quot;,
-          &quot;label&quot;: &quot;确认完成&quot;
-        }
-      ]
-    },
     {
       &quot;type&quot;: &quot;TASK&quot;,
       &quot;journey_instance_id&quot;: &quot;ji1&quot;,
@@ -202,9 +199,155 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
         }
       ]
     }
+  ]
+}</pre></div><div class="example"><div>follow · 卡片追问<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-follow&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
+  &quot;journeys&quot;: [
+    {
+      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+      &quot;current_stage_ids&quot;: [
+        &quot;d1&quot;
+      ],
+      &quot;completed&quot;: false,
+      &quot;reason&quot;: &quot;首日必需任务尚未完成。&quot;
+    }
+  ],
+  &quot;answer&quot;: &quot;完成 Authenticator 配置后可重置密码。&quot;,
+  &quot;cards&quot;: [
+    {
+      &quot;type&quot;: &quot;TASK&quot;,
+      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+      &quot;stage_id&quot;: &quot;d1&quot;,
+      &quot;node_id&quot;: &quot;mfa&quot;,
+      &quot;task_ref&quot;: &quot;t2&quot;,
+      &quot;title&quot;: &quot;Authenticator 配置&quot;,
+      &quot;description&quot;: &quot;按指引绑定 K 账号。&quot;,
+      &quot;reason&quot;: &quot;K 账号已可用&quot;,
+      &quot;matched_rule_ids&quot;: [
+        &quot;account&quot;
+      ],
+      &quot;actions&quot;: [
+        {
+          &quot;code&quot;: &quot;COMPLETE_TASK&quot;,
+          &quot;label&quot;: &quot;确认完成&quot;
+        }
+      ]
+    }
+  ]
+}</pre></div><h3>HTTP 400</h3><div class="example"><div>INVALID_REQUEST · 请求字段或格式无效<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;INVALID_REQUEST&quot;
+}</pre></div><h3>HTTP 401</h3><div class="example"><div>INVALID_SIGNATURE · 签名无效、已超时或 nonce 重放<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;INVALID_SIGNATURE&quot;
+}</pre></div><h3>HTTP 404</h3><div class="example"><div>CONFIG_NOT_FOUND · 配置版本不存在<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;CONFIG_NOT_FOUND&quot;
+}</pre></div><h3>HTTP 409</h3><div class="example"><div>VERSION_MISMATCH · 配置版本与事实版本不一致<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;VERSION_MISMATCH&quot;
+}</pre></div><div class="example"><div>conflict · 幂等键冲突<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;IDEMPOTENCY_CONFLICT&quot;
+}</pre></div><h3>HTTP 410</h3><div class="example"><div>FACTS_EXPIRED · 事实快照已过期或不存在<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;FACTS_EXPIRED&quot;
+}</pre></div><h3>HTTP 503</h3><div class="example"><div>SERVICE_UNAVAILABLE · 依赖服务暂不可用<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ask&quot;,
+  &quot;error&quot;: &quot;SERVICE_UNAVAILABLE&quot;
+}</pre></div><div class="example"><div>shortcut · 外部机器人尚未开通<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-shortcut&quot;,
+  &quot;error&quot;: &quot;SHORTCUT_UNAVAILABLE&quot;
+}</pre></div></div></details><details class="endpoint POST" id="events" data-search="/v3/dec/events员工事实变更后重新判断事件变更后重新判断。时间带 +08:00，subject_ref 可选。无需展示时返回空字符串 answer 和空数组 cards，仍返回旅程判断。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。&lt;p&gt;gsi → ai · gsi-service&lt;/p&gt;&lt;p&gt;事件变更后重新判断。时间带 +08:00，subject_ref 可选。无需展示时返回空字符串 answer 和空数组 cards，仍返回旅程判断。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，"><summary><span class="method">POST</span><span class="url">/v3/dec/events</span><span class="title">员工事实变更后重新判断</span></summary><div class="opbody"><p>GSI → AI · gsi-service</p><p>事件变更后重新判断。时间带 +08:00，subject_ref 可选。无需展示时返回空字符串 answer 和空数组 cards，仍返回旅程判断。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。</p><h3>请求</h3><div class="example"><div>完整样例<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000019&quot;,
+  &quot;event&quot;: {
+    &quot;id&quot;: &quot;ev-1&quot;,
+    &quot;type&quot;: &quot;DEVICE_CHANGED&quot;,
+    &quot;subject_ref&quot;: &quot;d-ipad&quot;,
+    &quot;occurred_at&quot;: &quot;2026-12-16T09:00:00+08:00&quot;
+  }
+}</pre></div><h3>HTTP 200</h3><div class="example"><div>完整样例<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+  &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000019&quot;,
+  &quot;journeys&quot;: [
+    {
+      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+      &quot;current_stage_ids&quot;: [
+        &quot;w1&quot;
+      ],
+      &quot;completed&quot;: false,
+      &quot;reason&quot;: &quot;首日必需任务已完成，常用工具介绍待办理。&quot;
+    }
+  ],
+  &quot;answer&quot;: &quot;已进入第一周。可查看常用工具介绍，收到 iPad 后请确认签收。&quot;,
+  &quot;cards&quot;: [
+    {
+      &quot;type&quot;: &quot;TASK&quot;,
+      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+      &quot;stage_id&quot;: &quot;w1&quot;,
+      &quot;node_id&quot;: &quot;tools&quot;,
+      &quot;task_ref&quot;: &quot;t4&quot;,
+      &quot;title&quot;: &quot;常用 IT 工具介绍&quot;,
+      &quot;description&quot;: &quot;查看服务台和常用工具说明。&quot;,
+      &quot;reason&quot;: &quot;已满足办理条件&quot;,
+      &quot;matched_rule_ids&quot;: [
+        &quot;mix&quot;
+      ],
+      &quot;actions&quot;: [
+        {
+          &quot;code&quot;: &quot;COMPLETE_TASK&quot;,
+          &quot;label&quot;: &quot;确认完成&quot;
+        }
+      ]
+    },
+    {
+      &quot;type&quot;: &quot;TASK&quot;,
+      &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+      &quot;stage_id&quot;: &quot;w1&quot;,
+      &quot;node_id&quot;: &quot;receipt&quot;,
+      &quot;task_ref&quot;: &quot;t5&quot;,
+      &quot;title&quot;: &quot;iPad 签收&quot;,
+      &quot;description&quot;: &quot;核对资产编号，收到 iPad 后确认签收。&quot;,
+      &quot;reason&quot;: &quot;已满足办理条件&quot;,
+      &quot;matched_rule_ids&quot;: [
+        &quot;ipad&quot;
+      ],
+      &quot;actions&quot;: [
+        {
+          &quot;code&quot;: &quot;CONFIRM_RECEIPT&quot;,
+          &quot;label&quot;: &quot;确认签收&quot;
+        }
+      ]
+    }
   ],
   &quot;event_id&quot;: &quot;ev-1&quot;
-}</pre></div></div></details><details class="endpoint GET" id="config" data-search="/gsi-api/internal/ai/dec-configs/v3/{version} AI 查询旅程、任务和规则配置 version 取请求中的 config_version。返回该版本下本次旅程范围的完整配置，覆盖阶段顺序、节点、前置依赖、说明、附件元数据、规则和绑定关系。AI 按版本缓存。"><summary><span class="method">GET</span><span class="url">/gsi-api/internal/ai/dec-configs/v3/{version}</span><span class="title">AI 查询旅程、任务和规则配置</span></summary><div class="opbody"><p>提供方 GSI，调用身份 ai-service</p><p>version 取请求中的 config_version。返回该版本下本次旅程范围的完整配置，覆盖阶段顺序、节点、前置依赖、说明、附件元数据、规则和绑定关系。AI 按版本缓存。</p><h3>请求</h3><pre>GET /gsi-api/internal/ai/dec-configs/v3/68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b</pre><p>无 Query 参数，请求正文为空。</p><h3>响应</h3><div class="example"><div>HTTP 200<button class="copy">复制 JSON</button></div><pre>{
+}</pre></div><h3>HTTP 400</h3><div class="example"><div>INVALID_REQUEST · 请求字段或格式无效<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;INVALID_REQUEST&quot;
+}</pre></div><h3>HTTP 401</h3><div class="example"><div>INVALID_SIGNATURE · 签名无效、已超时或 nonce 重放<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;INVALID_SIGNATURE&quot;
+}</pre></div><h3>HTTP 404</h3><div class="example"><div>CONFIG_NOT_FOUND · 配置版本不存在<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;CONFIG_NOT_FOUND&quot;
+}</pre></div><h3>HTTP 409</h3><div class="example"><div>VERSION_MISMATCH · 配置版本与事实版本不一致<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;VERSION_MISMATCH&quot;
+}</pre></div><div class="example"><div>conflict · 幂等键冲突<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;IDEMPOTENCY_CONFLICT&quot;
+}</pre></div><h3>HTTP 410</h3><div class="example"><div>FACTS_EXPIRED · 事实快照已过期或不存在<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;FACTS_EXPIRED&quot;
+}</pre></div><h3>HTTP 503</h3><div class="example"><div>SERVICE_UNAVAILABLE · 依赖服务暂不可用<button class="copy">复制 JSON</button></div><pre>{
+  &quot;request_id&quot;: &quot;req-ev-1&quot;,
+  &quot;error&quot;: &quot;SERVICE_UNAVAILABLE&quot;
+}</pre></div></div></details><details class="endpoint GET" id="config" data-search="/gsi-api/internal/ai/dec-configs/v3/{version}ai 查询旅程、任务和规则配置gsi 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 sha-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 jsonb 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓存。conditions[i].join 连接组内累计值与第 i 条条件，groups[i].join 连接外层累计值与第 i 组结果。两个数组各自首项的 join 忽略，建议填 and。先组内再组间，均从左向右，无 and 优先级。组和条件均不能为空。相同节点、相同动作的启用规则按 or，强制父节点必须全部完成。每次固定一台设备计算整条规则，再对设备取 or。无设备时以空设备计算一次，缺值条件即使 ne 或 out 也为假。&lt;p&gt;ai → gsi · ai-service&lt;/p&gt;&lt;p&gt;gsi 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 sha-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 jsonb 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓"><summary><span class="method">GET</span><span class="url">/gsi-api/internal/ai/dec-configs/v3/{version}</span><span class="title">AI 查询旅程、任务和规则配置</span></summary><div class="opbody"><p>AI → GSI · ai-service</p><p>GSI 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 SHA-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 JSONB 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓存。conditions[i].join 连接组内累计值与第 i 条条件，groups[i].join 连接外层累计值与第 i 组结果。两个数组各自首项的 join 忽略，建议填 AND。先组内再组间，均从左向右，无 AND 优先级。组和条件均不能为空。相同节点、相同动作的启用规则按 OR，强制父节点必须全部完成。每次固定一台设备计算整条规则，再对设备取 OR。无设备时以空设备计算一次，缺值条件即使 ne 或 out 也为假。</p><h3>请求</h3><pre>GET /gsi-api/internal/ai/dec-configs/v3/990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6</pre><p>无查询参数，正文为空。</p><h3>HTTP 200</h3><div class="example"><div>config · 配置快照<button class="copy">复制 JSON</button></div><pre>{
   &quot;code&quot;: 200,
   &quot;data&quot;: {
     &quot;timezone&quot;: &quot;Asia/Shanghai&quot;,
@@ -242,7 +385,9 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
         &quot;completion&quot;: &quot;EMPLOYEE_CONFIRM&quot;,
         &quot;parent_ids&quot;: [],
         &quot;instructions&quot;: &quot;阅读入职欢迎指引。&quot;,
-        &quot;attachments&quot;: []
+        &quot;attachments&quot;: [],
+        &quot;order&quot;: 1,
+        &quot;due&quot;: &quot;&quot;
       },
       {
         &quot;id&quot;: &quot;mfa&quot;,
@@ -253,7 +398,14 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
         &quot;completion&quot;: &quot;EMPLOYEE_CONFIRM&quot;,
         &quot;parent_ids&quot;: [],
         &quot;instructions&quot;: &quot;按指引绑定 K 账号。&quot;,
-        &quot;attachments&quot;: []
+        &quot;attachments&quot;: [
+          {
+            &quot;file_ref&quot;: &quot;file-demo-1&quot;,
+            &quot;name&quot;: &quot;Authenticator 配置指引.pdf&quot;
+          }
+        ],
+        &quot;order&quot;: 2,
+        &quot;due&quot;: &quot;&quot;
       },
       {
         &quot;id&quot;: &quot;password&quot;,
@@ -266,7 +418,9 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
           &quot;mfa&quot;
         ],
         &quot;instructions&quot;: &quot;完成 MFA 后重置密码。&quot;,
-        &quot;attachments&quot;: []
+        &quot;attachments&quot;: [],
+        &quot;order&quot;: 3,
+        &quot;due&quot;: &quot;&quot;
       },
       {
         &quot;id&quot;: &quot;tools&quot;,
@@ -279,7 +433,24 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
           &quot;welcome&quot;
         ],
         &quot;instructions&quot;: &quot;查看服务台和常用工具说明。&quot;,
-        &quot;attachments&quot;: []
+        &quot;attachments&quot;: [],
+        &quot;order&quot;: 4,
+        &quot;due&quot;: &quot;&quot;
+      },
+      {
+        &quot;id&quot;: &quot;receipt&quot;,
+        &quot;journey_id&quot;: &quot;it&quot;,
+        &quot;stage_id&quot;: &quot;w1&quot;,
+        &quot;title&quot;: &quot;iPad 签收&quot;,
+        &quot;required&quot;: false,
+        &quot;completion&quot;: &quot;HYBRID&quot;,
+        &quot;parent_ids&quot;: [
+          &quot;welcome&quot;
+        ],
+        &quot;instructions&quot;: &quot;核对资产编号，收到 iPad 后确认签收。&quot;,
+        &quot;attachments&quot;: [],
+        &quot;order&quot;: 5,
+        &quot;due&quot;: &quot;&quot;
       }
     ],
     &quot;rules&quot;: [
@@ -297,9 +468,103 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
               {
                 &quot;join&quot;: &quot;AND&quot;,
                 &quot;source&quot;: &quot;employee&quot;,
-                &quot;field&quot;: &quot;account_status&quot;,
+                &quot;field&quot;: &quot;accountStatus&quot;,
                 &quot;op&quot;: &quot;eq&quot;,
-                &quot;value&quot;: &quot;ACTIVE&quot;
+                &quot;value&quot;: &quot;有效&quot;
+              }
+            ]
+          }
+        ]
+      },
+      {
+        &quot;id&quot;: &quot;mix&quot;,
+        &quot;version&quot;: 1,
+        &quot;action&quot;: &quot;UNLOCK_TASK&quot;,
+        &quot;target_node_ids&quot;: [
+          &quot;tools&quot;
+        ],
+        &quot;groups&quot;: [
+          {
+            &quot;join&quot;: &quot;AND&quot;,
+            &quot;conditions&quot;: [
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;region&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;上海&quot;
+              },
+              {
+                &quot;join&quot;: &quot;OR&quot;,
+                &quot;field&quot;: &quot;position&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;Sales&quot;
+              },
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;days&quot;,
+                &quot;op&quot;: &quot;ge&quot;,
+                &quot;value&quot;: 2
+              }
+            ]
+          },
+          {
+            &quot;join&quot;: &quot;OR&quot;,
+            &quot;conditions&quot;: [
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;status&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;在职&quot;
+              },
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;position&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;Engineer&quot;
+              }
+            ]
+          },
+          {
+            &quot;join&quot;: &quot;AND&quot;,
+            &quot;conditions&quot;: [
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;accountStatus&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;有效&quot;
+              }
+            ]
+          }
+        ]
+      },
+      {
+        &quot;id&quot;: &quot;ipad&quot;,
+        &quot;version&quot;: 1,
+        &quot;action&quot;: &quot;ALLOW_MANUAL&quot;,
+        &quot;target_node_ids&quot;: [
+          &quot;receipt&quot;
+        ],
+        &quot;groups&quot;: [
+          {
+            &quot;join&quot;: &quot;AND&quot;,
+            &quot;conditions&quot;: [
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;deviceType&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;iPad&quot;
+              },
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;deviceStatus&quot;,
+                &quot;op&quot;: &quot;eq&quot;,
+                &quot;value&quot;: &quot;已发放&quot;
+              },
+              {
+                &quot;join&quot;: &quot;AND&quot;,
+                &quot;field&quot;: &quot;sentDays&quot;,
+                &quot;op&quot;: &quot;ge&quot;,
+                &quot;value&quot;: 3
               }
             ]
           }
@@ -307,11 +572,23 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
       }
     ]
   }
-}</pre></div></div></details><details class="endpoint GET" id="facts" data-search="/gsi-api/internal/ai/dec-facts/v3/{facts_ref} AI 查询员工进度事实 facts_ref 是 GSI 为本次请求签发的不可猜测快照引用。限已签名 AI 服务读取，绑定员工入职周期、配置版本与有效期。返回同一时点的任务完成记录、设备、员工属性和时间。任务引用可供 AI 推荐；实际办理时由 GSI 校验。过期返回 410，由 GSI 重新取快照并使用新请求编号。"><summary><span class="method">GET</span><span class="url">/gsi-api/internal/ai/dec-facts/v3/{facts_ref}</span><span class="title">AI 查询员工进度事实</span></summary><div class="opbody"><p>提供方 GSI，调用身份 ai-service</p><p>facts_ref 是 GSI 为本次请求签发的不可猜测快照引用。限已签名 AI 服务读取，绑定员工入职周期、配置版本与有效期。返回同一时点的任务完成记录、设备、员工属性和时间。任务引用可供 AI 推荐；实际办理时由 GSI 校验。过期返回 410，由 GSI 重新取快照并使用新请求编号。</p><h3>请求</h3><pre>GET /gsi-api/internal/ai/dec-facts/v3/fx-017</pre><p>无 Query 参数，请求正文为空。</p><h3>响应</h3><div class="example"><div>HTTP 200<button class="copy">复制 JSON</button></div><pre>{
+}</pre></div><div class="example"><div>business400 · 业务错误 400<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 400,
+  &quot;msg&quot;: &quot;请求字段或格式无效&quot;
+}</pre></div><div class="example"><div>business401 · 业务错误 401<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 401,
+  &quot;msg&quot;: &quot;签名无效、已超时或 nonce 重放&quot;
+}</pre></div><div class="example"><div>business404 · 业务错误 404<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 404,
+  &quot;msg&quot;: &quot;配置版本不存在&quot;
+}</pre></div><div class="example"><div>business503 · 业务错误 503<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 503,
+  &quot;msg&quot;: &quot;依赖服务暂不可用&quot;
+}</pre></div></div></details><details class="endpoint GET" id="facts" data-search="/gsi-api/internal/ai/dec-facts/v3/{facts_ref}ai 查询员工进度事实04 自签发起有效 15 分钟。收到业务码 410 后 ai 向 01/02 返回 http 410。目标流程为 gsi 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 http 请求重新签名。 04 仅按路径签发引用查询。两条 get 均先检查 http，再检查业务 code。&lt;p&gt;ai → gsi · ai-service&lt;/p&gt;&lt;p&gt;04 自签发起有效 15 分钟。收到业务码 410 后 ai 向 01/02 返回 http 410。目标流程为 gsi 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 http 请求重新签名。 04 仅按路径签发引用查询。两条 get 均先检查 http，再检查业务 code。&lt;/p&gt;&lt;h"><summary><span class="method">GET</span><span class="url">/gsi-api/internal/ai/dec-facts/v3/{facts_ref}</span><span class="title">AI 查询员工进度事实</span></summary><div class="opbody"><p>AI → GSI · ai-service</p><p>04 自签发起有效 15 分钟。收到业务码 410 后 AI 向 01/02 返回 HTTP 410。目标流程为 GSI 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 HTTP 请求重新签名。 04 仅按路径签发引用查询。两条 GET 均先检查 HTTP，再检查业务 code。</p><h3>请求</h3><pre>GET /gsi-api/internal/ai/dec-facts/v3/00000000-0000-4000-8000-000000000017</pre><p>无查询参数，正文为空。</p><p>reopen 和 device 请求分别将最后一段替换为 00000000-0000-4000-8000-000000000018 和 00000000-0000-4000-8000-000000000019。</p><h3>HTTP 200</h3><div class="example"><div>firstOpen · 首次打开 Chat<button class="copy">复制 JSON</button></div><pre>{
   &quot;code&quot;: 200,
   &quot;data&quot;: {
-    &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-    &quot;facts_ref&quot;: &quot;fx-017&quot;,
+    &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+    &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000017&quot;,
     &quot;cycle_ref&quot;: &quot;cycle-demo&quot;,
     &quot;as_of&quot;: &quot;2026-12-13T09:00:00+08:00&quot;,
     &quot;employee&quot;: {
@@ -323,7 +600,11 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
       &quot;region&quot;: &quot;上海&quot;,
       &quot;entry_date&quot;: &quot;2026-12-13&quot;,
       &quot;employment_status&quot;: &quot;ACTIVE&quot;,
-      &quot;account_status&quot;: &quot;ACTIVE&quot;
+      &quot;account_status&quot;: &quot;ACTIVE&quot;,
+      &quot;department_ids&quot;: [
+        &quot;sales&quot;,
+        &quot;east&quot;
+      ]
     },
     &quot;journeys&quot;: [
       {
@@ -355,15 +636,21 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
         &quot;journey_instance_id&quot;: &quot;ji1&quot;,
         &quot;node_id&quot;: &quot;tools&quot;,
         &quot;completed&quot;: false
+      },
+      {
+        &quot;task_ref&quot;: &quot;t5&quot;,
+        &quot;node_id&quot;: &quot;receipt&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;completed&quot;: false
       }
     ],
     &quot;devices&quot;: []
   }
-}</pre></div><div class="example"><div>再次打开 Chat · 同一入职周期的最新事实<button class="copy">复制 JSON</button></div><pre>{
+}</pre></div><div class="example"><div>reopen · 完成 Authenticator 后再次进入<button class="copy">复制 JSON</button></div><pre>{
   &quot;code&quot;: 200,
   &quot;data&quot;: {
-    &quot;config_version&quot;: &quot;68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b&quot;,
-    &quot;facts_ref&quot;: &quot;fx-018&quot;,
+    &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+    &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000018&quot;,
     &quot;cycle_ref&quot;: &quot;cycle-demo&quot;,
     &quot;as_of&quot;: &quot;2026-12-13T14:00:00+08:00&quot;,
     &quot;employee&quot;: {
@@ -375,7 +662,11 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
       &quot;region&quot;: &quot;上海&quot;,
       &quot;entry_date&quot;: &quot;2026-12-13&quot;,
       &quot;employment_status&quot;: &quot;ACTIVE&quot;,
-      &quot;account_status&quot;: &quot;ACTIVE&quot;
+      &quot;account_status&quot;: &quot;ACTIVE&quot;,
+      &quot;department_ids&quot;: [
+        &quot;sales&quot;,
+        &quot;east&quot;
+      ]
     },
     &quot;journeys&quot;: [
       {
@@ -407,11 +698,106 @@ X-AI-Signature: d6929c63179bcd133de3d42f40aff3617bf02347a26559108a0a68cc5bc23303
         &quot;journey_instance_id&quot;: &quot;ji1&quot;,
         &quot;node_id&quot;: &quot;tools&quot;,
         &quot;completed&quot;: false
+      },
+      {
+        &quot;task_ref&quot;: &quot;t5&quot;,
+        &quot;node_id&quot;: &quot;receipt&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;completed&quot;: false
       }
     ],
     &quot;devices&quot;: []
   }
-}</pre></div></div></details><section class="intro" id="status"><h2>版本状态与联调验收</h2><p>2026-12-13 已使用新建联调员工在 DEC-WEB 完成两次独立浏览器会话。首次打开，AI Mock 通过签名查询配置和员工事实，返回「入职前」及 4 张任务卡。完成「办公设备申请」后再次登录，同一旅程进入「入职首日」，显示 3 张卡和已完成记录。随后完成 Authenticator 配置，首页返回「密码重置」，任务完成事件经 /v3/dec/events 投递成功，员工端读取到同一张后续任务卡。这些结果已在 119 联调库验证。正式 AI 服务仍待双方联调。</p><p>验收用例：首次登录同时返回欢迎指引和 Authenticator 卡片；完成绑定后返回密码重置卡片；首日必需任务完成后进入第一周；设备数据缺失时返回等待原因；重复事件只展示一次；并行旅程和不同员工的数据分别隔离。</p></section></main><script type="application/json" id="openapi">{"openapi": "3.0.3", "info": {"title": "GSI × AI · 旅程阶段判断与卡片推荐", "version": "3.0.0-design"}, "paths": {"/v3/dec/chat": {"post": {"operationId": "chat", "summary": "首页与问答", "description": "打开首页或员工提问时调用。scene 为 HOME 或 CHAT。type=1 用于首页、输入问题和点击任务卡；卡片追问可附 selected_task_ref。type=2 用于快捷链接，附 shortcut_id，外部机器人本轮预留；未接入时明确返回不可用。 首次与再次打开均为 HOME 场景。GSI 从 SSO 的 K 账号定位员工并初始化或读取旅程实例后调用。AI 通过 facts_ref 获取员工进度。", "parameters": [{"name": "X-AI-Signature-Version", "in": "header", "required": true, "schema": {"type": "string"}, "description": "v1"}, {"name": "X-AI-Client-Id", "in": "header", "required": true, "schema": {"type": "string"}, "description": "gsi-service"}, {"name": "X-AI-Timestamp", "in": "header", "required": true, "schema": {"type": "string"}, "description": "Unix 毫秒"}, {"name": "X-AI-Nonce", "in": "header", "required": true, "schema": {"type": "string"}, "description": "独立随机值"}, {"name": "X-AI-Signature", "in": "header", "required": true, "schema": {"type": "string"}, "description": "HMAC-SHA256"}, {"name": "X-Request-Id", "in": "header", "required": true, "schema": {"type": "string"}, "description": "等于 request_id"}], "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "config_version": {"type": "string"}, "facts_ref": {"type": "string"}, "journeys": {"type": "array", "items": {"type": "object", "properties": {"journey_instance_id": {"type": "string"}, "current_stage_ids": {"type": "array", "items": {"type": "string"}}, "completed": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["journey_instance_id", "current_stage_ids", "completed", "reason"]}}, "answer": {"type": "string"}, "cards": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}, "journey_instance_id": {"type": "string"}, "stage_id": {"type": "string"}, "node_id": {"type": "string"}, "task_ref": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"}, "reason": {"type": "string"}, "matched_rule_ids": {"type": "array", "items": {"type": "string"}}, "actions": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "string"}, "label": {"type": "string"}}, "required": ["code", "label"]}}}, "required": ["type", "journey_instance_id", "stage_id", "node_id", "task_ref", "title", "description", "reason", "matched_rule_ids", "actions"]}}}, "required": ["request_id", "config_version", "facts_ref", "journeys", "answer", "cards"]}, "examples": {"firstOpen": {"summary": "首次打开 Chat", "value": {"request_id": "req-home-1", "config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-017", "journeys": [{"journey_instance_id": "ji1", "current_stage_ids": ["d1"], "completed": false, "reason": "首日必需任务尚未完成。"}], "answer": "今天可以先阅读欢迎指引，然后配置 Authenticator。完成绑定后，就可以重置密码。", "cards": [{"type": "TASK", "journey_instance_id": "ji1", "stage_id": "d1", "node_id": "welcome", "task_ref": "t1", "title": "首次触达用户", "description": "阅读入职欢迎指引。", "reason": "入职首日可办理", "matched_rule_ids": [], "actions": [{"code": "COMPLETE_TASK", "label": "确认完成"}]}, {"type": "TASK", "journey_instance_id": "ji1", "stage_id": "d1", "node_id": "mfa", "task_ref": "t2", "title": "Authenticator 配置", "description": "按指引绑定 K 账号。", "reason": "K 账号已可用", "matched_rule_ids": ["account"], "actions": [{"code": "COMPLETE_TASK", "label": "确认完成"}]}]}}, "reopen": {"summary": "完成 Authenticator 后再次进入", "value": {"request_id": "req-home-2", "config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-018", "journeys": [{"journey_instance_id": "ji1", "current_stage_ids": ["d1"], "completed": false, "reason": "首日必需任务尚未完成。"}], "answer": "Authenticator 已配置完成，可以重置密码。首日欢迎指引仍可办理。", "cards": [{"type": "TASK", "journey_instance_id": "ji1", "stage_id": "d1", "node_id": "password", "task_ref": "t3", "title": "密码重置", "description": "完成 MFA 后重置密码。", "reason": "前置任务 Authenticator 配置已完成", "matched_rule_ids": [], "actions": [{"code": "COMPLETE_TASK", "label": "确认完成"}]}, {"type": "TASK", "journey_instance_id": "ji1", "stage_id": "d1", "node_id": "welcome", "task_ref": "t1", "title": "首次触达用户", "description": "阅读入职欢迎指引。", "reason": "入职首日可办理", "matched_rule_ids": [], "actions": [{"code": "COMPLETE_TASK", "label": "确认完成"}]}]}}}}}}, "400": {"description": "参数无效"}, "401": {"description": "身份或签名无效"}, "404": {"description": "引用不存在"}, "409": {"description": "配置与事实版本不一致"}, "410": {"description": "快照已过期"}, "503": {"description": "依赖暂不可用"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "config_version": {"type": "string"}, "facts_ref": {"type": "string"}, "type": {"type": "integer"}, "scene": {"type": "string"}, "message": {"type": "string"}, "selected_task_ref": {"type": "string"}, "shortcut_id": {"type": "string"}}, "required": ["request_id", "config_version", "facts_ref", "type", "scene", "message"]}, "examples": {"firstOpen": {"summary": "首次打开 Chat", "value": {"request_id": "req-home-1", "config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-017", "type": 1, "scene": "HOME", "message": ""}}, "reopen": {"summary": "完成 Authenticator 后再次进入", "value": {"request_id": "req-home-2", "config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-018", "type": 1, "scene": "HOME", "message": ""}}}}}}}}, "/v3/dec/events": {"post": {"operationId": "events", "summary": "员工事实变更后重新判断", "description": "任务完成、设备状态变更、员工资料变更、配置生效、时间到达时触发。event.type 取 TASK_COMPLETED、DEVICE_CHANGED、EMPLOYEE_FACT_CHANGED、CONFIG_CHANGED 或 TIME_TICK。已知变更对象时附 event.subject_ref。GSI 传事实引用，AI 判断是否进入新阶段、是否应在 Chat 出卡。同一 event.id 重试返回同一结果。无需展示时允许 answer 为空、cards 为空。", "parameters": [{"name": "X-AI-Signature-Version", "in": "header", "required": true, "schema": {"type": "string"}, "description": "v1"}, {"name": "X-AI-Client-Id", "in": "header", "required": true, "schema": {"type": "string"}, "description": "gsi-service"}, {"name": "X-AI-Timestamp", "in": "header", "required": true, "schema": {"type": "string"}, "description": "Unix 毫秒"}, {"name": "X-AI-Nonce", "in": "header", "required": true, "schema": {"type": "string"}, "description": "独立随机值"}, {"name": "X-AI-Signature", "in": "header", "required": true, "schema": {"type": "string"}, "description": "HMAC-SHA256"}, {"name": "X-Request-Id", "in": "header", "required": true, "schema": {"type": "string"}, "description": "等于 request_id"}], "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "config_version": {"type": "string"}, "facts_ref": {"type": "string"}, "journeys": {"type": "array", "items": {"type": "object", "properties": {"journey_instance_id": {"type": "string"}, "current_stage_ids": {"type": "array", "items": {"type": "string"}}, "completed": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["journey_instance_id", "current_stage_ids", "completed", "reason"]}}, "answer": {"type": "string"}, "cards": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}, "journey_instance_id": {"type": "string"}, "stage_id": {"type": "string"}, "node_id": {"type": "string"}, "task_ref": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"}, "reason": {"type": "string"}, "matched_rule_ids": {"type": "array", "items": {"type": "string"}}, "actions": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "string"}, "label": {"type": "string"}}, "required": ["code", "label"]}}}, "required": ["type", "journey_instance_id", "stage_id", "node_id", "task_ref", "title", "description", "reason", "matched_rule_ids", "actions"]}}, "event_id": {"type": "string"}}, "required": ["request_id", "config_version", "facts_ref", "journeys", "answer", "cards", "event_id"]}, "example": {"request_id": "req-ev-1", "config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-017", "journeys": [{"journey_instance_id": "ji1", "current_stage_ids": ["d1"], "completed": false, "reason": "首日必需任务尚未完成。"}], "answer": "今天可以先阅读欢迎指引，然后配置 Authenticator。完成绑定后，就可以重置密码。", "cards": [{"type": "TASK", "journey_instance_id": "ji1", "stage_id": "d1", "node_id": "welcome", "task_ref": "t1", "title": "首次触达用户", "description": "阅读入职欢迎指引。", "reason": "入职首日可办理", "matched_rule_ids": [], "actions": [{"code": "COMPLETE_TASK", "label": "确认完成"}]}, {"type": "TASK", "journey_instance_id": "ji1", "stage_id": "d1", "node_id": "mfa", "task_ref": "t2", "title": "Authenticator 配置", "description": "按指引绑定 K 账号。", "reason": "K 账号已可用", "matched_rule_ids": ["account"], "actions": [{"code": "COMPLETE_TASK", "label": "确认完成"}]}], "event_id": "ev-1"}}}}, "400": {"description": "参数无效"}, "401": {"description": "身份或签名无效"}, "404": {"description": "引用不存在"}, "409": {"description": "配置与事实版本不一致"}, "410": {"description": "快照已过期"}, "503": {"description": "依赖暂不可用"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "config_version": {"type": "string"}, "facts_ref": {"type": "string"}, "event": {"type": "object", "properties": {"id": {"type": "string"}, "type": {"type": "string"}, "occurred_at": {"type": "string"}, "subject_ref": {"type": "string"}}, "required": ["id", "type", "occurred_at"]}}, "required": ["request_id", "config_version", "facts_ref", "event"]}, "example": {"request_id": "req-ev-1", "config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-017", "event": {"id": "ev-1", "type": "EMPLOYEE_FACT_CHANGED", "occurred_at": "2026-12-13T09:00:00+08:00"}}}}}}}, "/gsi-api/internal/ai/dec-configs/v3/{version}": {"get": {"operationId": "config", "summary": "AI 查询旅程、任务和规则配置", "description": "version 取请求中的 config_version。返回该版本下本次旅程范围的完整配置，覆盖阶段顺序、节点、前置依赖、说明、附件元数据、规则和绑定关系。AI 按版本缓存。", "parameters": [{"name": "X-AI-Signature-Version", "in": "header", "required": true, "schema": {"type": "string"}, "description": "v1"}, {"name": "X-AI-Client-Id", "in": "header", "required": true, "schema": {"type": "string"}, "description": "ai-service"}, {"name": "X-AI-Timestamp", "in": "header", "required": true, "schema": {"type": "string"}, "description": "Unix 毫秒"}, {"name": "X-AI-Nonce", "in": "header", "required": true, "schema": {"type": "string"}, "description": "独立随机值"}, {"name": "X-AI-Signature", "in": "header", "required": true, "schema": {"type": "string"}, "description": "HMAC-SHA256"}, {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "properties": {"code": {"type": "integer"}, "data": {"type": "object", "properties": {"timezone": {"type": "string"}, "journeys": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "department_scope": {"type": "array", "items": {"type": "string"}}, "position_scope": {"type": "array", "items": {"type": "string"}}, "stages": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "order": {"type": "integer"}}, "required": ["id", "name", "order"]}}}, "required": ["id", "name", "department_scope", "position_scope", "stages"]}}, "nodes": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "journey_id": {"type": "string"}, "stage_id": {"type": "string"}, "title": {"type": "string"}, "required": {"type": "boolean"}, "completion": {"type": "string"}, "parent_ids": {"type": "array", "items": {"type": "string"}}, "instructions": {"type": "string"}, "attachments": {"type": "array", "items": {"type": "object", "properties": {"file_ref": {"type": "string"}, "name": {"type": "string"}}, "required": ["file_ref", "name"]}}}, "required": ["id", "journey_id", "stage_id", "title", "required", "completion", "parent_ids", "instructions", "attachments"]}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "version": {"type": "integer"}, "action": {"type": "string"}, "target_node_ids": {"type": "array", "items": {"type": "string"}}, "groups": {"type": "array", "items": {"type": "object", "properties": {"join": {"type": "string"}, "conditions": {"type": "array", "items": {"type": "object", "properties": {"join": {"type": "string"}, "source": {"type": "string"}, "field": {"type": "string"}, "op": {"type": "string"}, "value": {"type": "string"}}, "required": ["join", "source", "field", "op", "value"]}}}, "required": ["join", "conditions"]}}}, "required": ["id", "version", "action", "target_node_ids", "groups"]}}}, "required": ["timezone", "journeys", "nodes", "rules"]}}, "required": ["code", "data"]}, "example": {"code": 200, "data": {"timezone": "Asia/Shanghai", "journeys": [{"id": "it", "name": "新员工 IT 准备", "department_scope": ["*"], "position_scope": ["*"], "stages": [{"id": "d1", "name": "入职首日", "order": 1}, {"id": "w1", "name": "第一周", "order": 2}]}], "nodes": [{"id": "welcome", "journey_id": "it", "stage_id": "d1", "title": "首次触达用户", "required": true, "completion": "EMPLOYEE_CONFIRM", "parent_ids": [], "instructions": "阅读入职欢迎指引。", "attachments": []}, {"id": "mfa", "journey_id": "it", "stage_id": "d1", "title": "Authenticator 配置", "required": true, "completion": "EMPLOYEE_CONFIRM", "parent_ids": [], "instructions": "按指引绑定 K 账号。", "attachments": []}, {"id": "password", "journey_id": "it", "stage_id": "d1", "title": "密码重置", "required": true, "completion": "EMPLOYEE_CONFIRM", "parent_ids": ["mfa"], "instructions": "完成 MFA 后重置密码。", "attachments": []}, {"id": "tools", "journey_id": "it", "stage_id": "w1", "title": "常用 IT 工具介绍", "required": true, "completion": "EMPLOYEE_CONFIRM", "parent_ids": ["welcome"], "instructions": "查看服务台和常用工具说明。", "attachments": []}], "rules": [{"id": "account", "version": 1, "action": "UNLOCK_TASK", "target_node_ids": ["mfa"], "groups": [{"join": "AND", "conditions": [{"join": "AND", "source": "employee", "field": "account_status", "op": "eq", "value": "ACTIVE"}]}]}]}}}}}, "400": {"description": "参数无效"}, "401": {"description": "身份或签名无效"}, "404": {"description": "引用不存在"}, "409": {"description": "配置与事实版本不一致"}, "410": {"description": "快照已过期"}, "503": {"description": "依赖暂不可用"}}}}, "/gsi-api/internal/ai/dec-facts/v3/{facts_ref}": {"get": {"operationId": "facts", "summary": "AI 查询员工进度事实", "description": "facts_ref 是 GSI 为本次请求签发的不可猜测快照引用。限已签名 AI 服务读取，绑定员工入职周期、配置版本与有效期。返回同一时点的任务完成记录、设备、员工属性和时间。任务引用可供 AI 推荐；实际办理时由 GSI 校验。过期返回 410，由 GSI 重新取快照并使用新请求编号。", "parameters": [{"name": "X-AI-Signature-Version", "in": "header", "required": true, "schema": {"type": "string"}, "description": "v1"}, {"name": "X-AI-Client-Id", "in": "header", "required": true, "schema": {"type": "string"}, "description": "ai-service"}, {"name": "X-AI-Timestamp", "in": "header", "required": true, "schema": {"type": "string"}, "description": "Unix 毫秒"}, {"name": "X-AI-Nonce", "in": "header", "required": true, "schema": {"type": "string"}, "description": "独立随机值"}, {"name": "X-AI-Signature", "in": "header", "required": true, "schema": {"type": "string"}, "description": "HMAC-SHA256"}, {"name": "facts_ref", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "properties": {"code": {"type": "integer"}, "data": {"type": "object", "properties": {"config_version": {"type": "string"}, "facts_ref": {"type": "string"}, "cycle_ref": {"type": "string"}, "as_of": {"type": "string"}, "employee": {"type": "object", "properties": {"department_path": {"type": "array", "items": {"type": "string"}}, "position": {"type": "string"}, "region": {"type": "string"}, "entry_date": {"type": "string"}, "employment_status": {"type": "string"}, "account_status": {"type": "string"}}, "required": ["department_path", "position", "region", "entry_date", "employment_status", "account_status"]}, "journeys": {"type": "array", "items": {"type": "object", "properties": {"instance_id": {"type": "string"}, "template_id": {"type": "string"}}, "required": ["instance_id", "template_id"]}}, "tasks": {"type": "array", "items": {"type": "object", "properties": {"task_ref": {"type": "string"}, "journey_instance_id": {"type": "string"}, "node_id": {"type": "string"}, "completed": {"type": "boolean"}}, "required": ["task_ref", "journey_instance_id", "node_id", "completed"]}}, "devices": {"type": "array", "items": {"type": "object", "properties": {"device_ref": {"type": "string"}, "type": {"type": "string"}, "status": {"type": "string"}, "issued_on": {"type": "string"}}, "required": ["device_ref", "type", "status", "issued_on"]}}}, "required": ["config_version", "facts_ref", "cycle_ref", "as_of", "employee", "journeys", "tasks", "devices"]}}, "required": ["code", "data"]}, "examples": {"firstOpen": {"summary": "首次打开 Chat", "value": {"code": 200, "data": {"config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-017", "cycle_ref": "cycle-demo", "as_of": "2026-12-13T09:00:00+08:00", "employee": {"department_path": ["销售部", "华东区"], "position": "Sales", "region": "上海", "entry_date": "2026-12-13", "employment_status": "ACTIVE", "account_status": "ACTIVE"}, "journeys": [{"instance_id": "ji1", "template_id": "it"}], "tasks": [{"task_ref": "t1", "journey_instance_id": "ji1", "node_id": "welcome", "completed": false}, {"task_ref": "t2", "journey_instance_id": "ji1", "node_id": "mfa", "completed": false}, {"task_ref": "t3", "journey_instance_id": "ji1", "node_id": "password", "completed": false}, {"task_ref": "t4", "journey_instance_id": "ji1", "node_id": "tools", "completed": false}], "devices": []}}}, "reopen": {"summary": "完成 Authenticator 后再次进入", "value": {"code": 200, "data": {"config_version": "68277cbccbc47323b43fd5408ba39a9eeecc76b3bf787ebdcc0926a9df964c1b", "facts_ref": "fx-018", "cycle_ref": "cycle-demo", "as_of": "2026-12-13T14:00:00+08:00", "employee": {"department_path": ["销售部", "华东区"], "position": "Sales", "region": "上海", "entry_date": "2026-12-13", "employment_status": "ACTIVE", "account_status": "ACTIVE"}, "journeys": [{"instance_id": "ji1", "template_id": "it"}], "tasks": [{"task_ref": "t1", "journey_instance_id": "ji1", "node_id": "welcome", "completed": false}, {"task_ref": "t2", "journey_instance_id": "ji1", "node_id": "mfa", "completed": true}, {"task_ref": "t3", "journey_instance_id": "ji1", "node_id": "password", "completed": false}, {"task_ref": "t4", "journey_instance_id": "ji1", "node_id": "tools", "completed": false}], "devices": []}}}}}}}, "400": {"description": "参数无效"}, "401": {"description": "身份或签名无效"}, "404": {"description": "引用不存在"}, "409": {"description": "配置与事实版本不一致"}, "410": {"description": "快照已过期"}, "503": {"description": "依赖暂不可用"}}}}}}</script><script>
+}</pre></div><div class="example"><div>device · 首日完成，iPad 发放满三天<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 200,
+  &quot;data&quot;: {
+    &quot;config_version&quot;: &quot;990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6&quot;,
+    &quot;facts_ref&quot;: &quot;00000000-0000-4000-8000-000000000019&quot;,
+    &quot;cycle_ref&quot;: &quot;cycle-demo&quot;,
+    &quot;as_of&quot;: &quot;2026-12-16T09:00:00+08:00&quot;,
+    &quot;employee&quot;: {
+      &quot;department_path&quot;: [
+        &quot;销售部&quot;,
+        &quot;华东区&quot;
+      ],
+      &quot;position&quot;: &quot;Sales&quot;,
+      &quot;region&quot;: &quot;上海&quot;,
+      &quot;entry_date&quot;: &quot;2026-12-13&quot;,
+      &quot;employment_status&quot;: &quot;ACTIVE&quot;,
+      &quot;account_status&quot;: &quot;ACTIVE&quot;,
+      &quot;department_ids&quot;: [
+        &quot;sales&quot;,
+        &quot;east&quot;
+      ]
+    },
+    &quot;journeys&quot;: [
+      {
+        &quot;instance_id&quot;: &quot;ji1&quot;,
+        &quot;template_id&quot;: &quot;it&quot;
+      }
+    ],
+    &quot;tasks&quot;: [
+      {
+        &quot;task_ref&quot;: &quot;t1&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;node_id&quot;: &quot;welcome&quot;,
+        &quot;completed&quot;: true
+      },
+      {
+        &quot;task_ref&quot;: &quot;t2&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;node_id&quot;: &quot;mfa&quot;,
+        &quot;completed&quot;: true
+      },
+      {
+        &quot;task_ref&quot;: &quot;t3&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;node_id&quot;: &quot;password&quot;,
+        &quot;completed&quot;: true
+      },
+      {
+        &quot;task_ref&quot;: &quot;t4&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;node_id&quot;: &quot;tools&quot;,
+        &quot;completed&quot;: false
+      },
+      {
+        &quot;task_ref&quot;: &quot;t5&quot;,
+        &quot;node_id&quot;: &quot;receipt&quot;,
+        &quot;journey_instance_id&quot;: &quot;ji1&quot;,
+        &quot;completed&quot;: false
+      }
+    ],
+    &quot;devices&quot;: [
+      {
+        &quot;device_ref&quot;: &quot;d-ipad&quot;,
+        &quot;type&quot;: &quot;iPad&quot;,
+        &quot;status&quot;: &quot;已发放&quot;,
+        &quot;issued_on&quot;: &quot;2026-12-13&quot;,
+        &quot;received_on&quot;: &quot;&quot;
+      },
+      {
+        &quot;device_ref&quot;: &quot;d-pc&quot;,
+        &quot;type&quot;: &quot;电脑&quot;,
+        &quot;status&quot;: &quot;已签收&quot;,
+        &quot;issued_on&quot;: &quot;2026-12-12&quot;,
+        &quot;received_on&quot;: &quot;2026-12-13&quot;
+      }
+    ]
+  }
+}</pre></div><div class="example"><div>business400 · 业务错误 400<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 400,
+  &quot;msg&quot;: &quot;请求字段或格式无效&quot;
+}</pre></div><div class="example"><div>business401 · 业务错误 401<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 401,
+  &quot;msg&quot;: &quot;签名无效、已超时或 nonce 重放&quot;
+}</pre></div><div class="example"><div>business410 · 业务错误 410<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 410,
+  &quot;msg&quot;: &quot;事实快照已过期或不存在&quot;
+}</pre></div><div class="example"><div>business503 · 业务错误 503<button class="copy">复制 JSON</button></div><pre>{
+  &quot;code&quot;: 503,
+  &quot;msg&quot;: &quot;依赖服务暂不可用&quot;
+}</pre></div></div></details><section class="intro" id="status"><h2>版本状态与联调验收</h2><p>以下为另一套包含「入职前」阶段的演示模板记录。2026-12-13 已使用新建联调员工在 DEC-WEB 完成两次独立浏览器会话。首次打开，AI Mock 通过签名查询配置和员工事实，返回「入职前」及 4 张任务卡。完成「办公设备申请」后再次登录，同一旅程进入「入职首日」，显示 3 张卡和已完成记录。随后完成 Authenticator 配置，首页返回「密码重置」，任务完成事件经 /v3/dec/events 投递成功，员工端读取到同一张后续任务卡。这些结果已在 119 联调库验证。正式 AI 服务仍待双方联调。</p><p>2026-12-15 在本机 GSI、DEC-WEB、独立 AI Mock 与联调库完成六项验收。浏览器验证首次双卡、完成绑定后出现密码重置、重新登录保留进度和重复事件仅展示一次。接口验证第一周切换、设备缺失提示与补录、并行旅程和跨员工拒绝。另验证签名防重放、同键冲突、失效引用的 410 传导和 GSI 换引用重发。正式 AI 服务与 UAT 验收待双方安排。</p><p>验收用例：首次登录同时返回欢迎指引和 Authenticator 卡片；完成绑定后返回密码重置卡片；首日必需任务完成后进入第一周；设备数据缺失时返回等待原因；重复事件只展示一次；并行旅程和不同员工的数据分别隔离。</p></section><section id="round2"><h2>第二轮接口补充约定</h2><p><b>D-15</b>　以 field 判定来源，source 可省略。value 仅字符串或数字。status 对应 employment_status ACTIVE（在职），accountStatus 对应 account_status ACTIVE（有效）。department 比对 department_ids 中的单个 ID。due、task 引用节点，journey、progress 引用模板，stage 引用阶段。缺失事实不命中，未知字段、非法类型或缺少必需 ref 时告警并停止推荐该节点。</p><p><b>D-16</b>　以 04 实例及 completed 为准。ASSIGN_TASK 仅说明分配范围。规则 COMPLETE_TASK 不产生手动动作，不替代前置或解锁条件。自动或混合节点命中时等待 GSI 回写，期间不出办理卡。员工确认节点的同名按钮动作独立于自动完成规则。</p><p><b>D-17</b>　同 event.id 的类型、主体、发生时间或入职周期不一致，返回 HTTP 409 IDEMPOTENCY_CONFLICT。配置版本冲突另用 VERSION_MISMATCH。</p><p><b>D-18</b>　03 版本不存在返回业务码 404。04 合法 UUID 不存在或过期均返回业务码 410。03 的 410 和 04 的 404 仅为兼容示例，按依赖失败处理，01/02 返回 503。</p><p><b>DC-02</b>　按仓库 UAT 网关配置，外部路径 /gsi-test-api/internal/ai/dec-configs/v3/{version} 和 /gsi-test-api/internal/ai/dec-facts/v3/{facts_ref}。签名第六行将外部前缀 /gsi-test-api 替换为 /gsi-api，使用 GSI 收到的完整路径。直连沿用实际路径。上线前双方验证。</p><h3>18 个字段的独立条件示例（省略 source）</h3><table><tr><th>来源</th><th>条件 JSON</th></tr><tr><td>employee</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;department&quot;, &quot;op&quot;: &quot;in&quot;, &quot;value&quot;: &quot;sales&quot;}</code></td></tr><tr><td>employee</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;department&quot;, &quot;op&quot;: &quot;out&quot;, &quot;value&quot;: &quot;west&quot;}</code></td></tr><tr><td>employee</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;position&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;Sales&quot;}</code></td></tr><tr><td>employee</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;region&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;上海&quot;}</code></td></tr><tr><td>employee</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;status&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;在职&quot;}</code></td></tr><tr><td>employee</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;accountStatus&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;有效&quot;}</code></td></tr><tr><td>time</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;today&quot;, &quot;op&quot;: &quot;ge&quot;, &quot;value&quot;: &quot;2026-12-15&quot;}</code></td></tr><tr><td>time</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;onboardDate&quot;, &quot;op&quot;: &quot;le&quot;, &quot;value&quot;: &quot;today&quot;}</code></td></tr><tr><td>time</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;days&quot;, &quot;op&quot;: &quot;ge&quot;, &quot;value&quot;: 2}</code></td></tr><tr><td>time</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;due&quot;, &quot;op&quot;: &quot;ge&quot;, &quot;value&quot;: &quot;today&quot;, &quot;ref&quot;: &quot;tools&quot;}</code></td></tr><tr><td>journey</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;journey&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;active&quot;, &quot;ref&quot;: &quot;it&quot;}</code></td></tr><tr><td>journey</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;progress&quot;, &quot;op&quot;: &quot;ge&quot;, &quot;value&quot;: 50, &quot;ref&quot;: &quot;it&quot;}</code></td></tr><tr><td>stage</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;stage&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;current&quot;, &quot;ref&quot;: &quot;d1&quot;}</code></td></tr><tr><td>task</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;task&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;completed&quot;, &quot;ref&quot;: &quot;mfa&quot;}</code></td></tr><tr><td>device</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;deviceType&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;iPad&quot;}</code></td></tr><tr><td>device</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;deviceStatus&quot;, &quot;op&quot;: &quot;eq&quot;, &quot;value&quot;: &quot;已发放&quot;}</code></td></tr><tr><td>device</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;sent&quot;, &quot;op&quot;: &quot;le&quot;, &quot;value&quot;: &quot;today&quot;}</code></td></tr><tr><td>device</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;received&quot;, &quot;op&quot;: &quot;le&quot;, &quot;value&quot;: &quot;today&quot;}</code></td></tr><tr><td>device</td><td><code>{&quot;join&quot;: &quot;AND&quot;, &quot;field&quot;: &quot;sentDays&quot;, &quot;op&quot;: &quot;ge&quot;, &quot;value&quot;: 3}</code></td></tr></table></section></main><script type="application/json" id="openapi">{"openapi":"3.0.3","info":{"title":"GSI × AI · 旅程阶段判断与卡片推荐","version":"3.0.1","description":"2026-12-15 第一轮契约修订。路径保持 v3。独立 JSON 为接口定义，HTML 内嵌同一份定义。"},"paths":{"/v3/dec/chat":{"post":{"operationId":"chat","summary":"首页与问答","description":"HOME 或 CHAT 使用 type=1，HOME 的 message 可为空字符串。CHAT 需提供非空 message，卡片追问可带 selected_task_ref。快捷链接使用 CHAT、type=2 和 shortcut_id，当前返回 503。按阶段 order 升序选择最早尚未完成的计分阶段，同序按数组顺序。每旅程 current_stage_ids 至多一个元素。以 04 的任务实例为准，有必需项只计必需项，否则计全部适用项。计分项非空且全部完成时 completed=true，阶段数组为空。空旅程为 false 和 []。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。","parameters":[{"name":"X-AI-Signature-Version","in":"header","required":true,"schema":{"type":"string"},"description":"v1"},{"name":"X-AI-Client-Id","in":"header","required":true,"schema":{"type":"string"},"description":"gsi-service"},{"name":"X-AI-Timestamp","in":"header","required":true,"schema":{"type":"string"},"description":"Unix 毫秒"},{"name":"X-AI-Nonce","in":"header","required":true,"schema":{"type":"string"},"description":"独立随机值"},{"name":"X-AI-Signature","in":"header","required":true,"schema":{"type":"string"},"description":"HMAC-SHA256"},{"name":"X-Request-Id","in":"header","required":true,"schema":{"type":"string"},"description":"等于 request_id"}],"responses":{"200":{"description":"成功","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"config_version":{"type":"string","pattern":"^[a-f0-9]{64}$"},"facts_ref":{"type":"string","format":"uuid"},"journeys":{"type":"array","items":{"type":"object","properties":{"journey_instance_id":{"type":"string"},"current_stage_ids":{"type":"array","items":{"type":"string"},"maxItems":1},"completed":{"type":"boolean"},"reason":{"type":"string"}},"required":["journey_instance_id","current_stage_ids","completed","reason"]}},"answer":{"type":"string"},"cards":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["TASK"]},"journey_instance_id":{"type":"string"},"stage_id":{"type":"string"},"node_id":{"type":"string"},"task_ref":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"reason":{"type":"string"},"matched_rule_ids":{"type":"array","items":{"type":"string"}},"actions":{"type":"array","items":{"type":"object","properties":{"code":{"type":"string","enum":["COMPLETE_TASK","CONFIRM_RECEIPT"]},"label":{"type":"string"}},"required":["code","label"]}}},"required":["type","journey_instance_id","stage_id","node_id","task_ref","title","description","reason","matched_rule_ids","actions"]}}},"required":["request_id","config_version","facts_ref","journeys","answer","cards"]},"examples":{"firstOpen":{"summary":"首次打开 Chat","value":{"request_id":"req-home-1","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","journeys":[{"journey_instance_id":"ji1","current_stage_ids":["d1"],"completed":false,"reason":"首日必需任务尚未完成。"}],"answer":"今天可以先阅读欢迎指引，然后配置 Authenticator。完成绑定后，就可以重置密码。","cards":[{"type":"TASK","journey_instance_id":"ji1","stage_id":"d1","node_id":"welcome","task_ref":"t1","title":"首次触达用户","description":"阅读入职欢迎指引。","reason":"入职首日可办理","matched_rule_ids":[],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]},{"type":"TASK","journey_instance_id":"ji1","stage_id":"d1","node_id":"mfa","task_ref":"t2","title":"Authenticator 配置","description":"按指引绑定 K 账号。","reason":"K 账号已可用","matched_rule_ids":["account"],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]}]}},"reopen":{"summary":"完成 Authenticator 后再次进入","value":{"request_id":"req-home-2","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000018","journeys":[{"journey_instance_id":"ji1","current_stage_ids":["d1"],"completed":false,"reason":"首日必需任务尚未完成。"}],"answer":"Authenticator 已配置完成，可以重置密码。首日欢迎指引仍可办理。","cards":[{"type":"TASK","journey_instance_id":"ji1","stage_id":"d1","node_id":"welcome","task_ref":"t1","title":"首次触达用户","description":"阅读入职欢迎指引。","reason":"入职首日可办理","matched_rule_ids":[],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]},{"type":"TASK","journey_instance_id":"ji1","stage_id":"d1","node_id":"password","task_ref":"t3","title":"密码重置","description":"完成 MFA 后重置密码。","reason":"前置任务 Authenticator 配置已完成","matched_rule_ids":[],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]}]}},"ask":{"summary":"普通 CHAT","value":{"request_id":"req-ask","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","journeys":[{"journey_instance_id":"ji1","current_stage_ids":["d1"],"completed":false,"reason":"首日必需任务尚未完成。"}],"answer":"请按指引绑定 K 账号，附件可在任务详情查看。","cards":[{"type":"TASK","journey_instance_id":"ji1","stage_id":"d1","node_id":"mfa","task_ref":"t2","title":"Authenticator 配置","description":"按指引绑定 K 账号。","reason":"K 账号已可用","matched_rule_ids":["account"],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]}]}},"follow":{"summary":"卡片追问","value":{"request_id":"req-follow","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","journeys":[{"journey_instance_id":"ji1","current_stage_ids":["d1"],"completed":false,"reason":"首日必需任务尚未完成。"}],"answer":"完成 Authenticator 配置后可重置密码。","cards":[{"type":"TASK","journey_instance_id":"ji1","stage_id":"d1","node_id":"mfa","task_ref":"t2","title":"Authenticator 配置","description":"按指引绑定 K 账号。","reason":"K 账号已可用","matched_rule_ids":["account"],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]}]}}}}}},"400":{"description":"请求字段或格式无效","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["INVALID_REQUEST"]}},"required":["request_id","error"]},"examples":{"INVALID_REQUEST":{"summary":"请求字段或格式无效","value":{"request_id":"req-ask","error":"INVALID_REQUEST"}}}}}},"401":{"description":"签名无效、已超时或 nonce 重放","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["INVALID_SIGNATURE"]}},"required":["request_id","error"]},"examples":{"INVALID_SIGNATURE":{"summary":"签名无效、已超时或 nonce 重放","value":{"request_id":"req-ask","error":"INVALID_SIGNATURE"}}}}}},"404":{"description":"配置版本不存在","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["CONFIG_NOT_FOUND"]}},"required":["request_id","error"]},"examples":{"CONFIG_NOT_FOUND":{"summary":"配置版本不存在","value":{"request_id":"req-ask","error":"CONFIG_NOT_FOUND"}}}}}},"409":{"description":"配置版本与事实版本不一致","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["VERSION_MISMATCH","IDEMPOTENCY_CONFLICT"]}},"required":["request_id","error"]},"examples":{"VERSION_MISMATCH":{"summary":"配置版本与事实版本不一致","value":{"request_id":"req-ask","error":"VERSION_MISMATCH"}},"conflict":{"summary":"幂等键冲突","value":{"request_id":"req-ask","error":"IDEMPOTENCY_CONFLICT"}}}}}},"410":{"description":"事实快照已过期或不存在","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["FACTS_EXPIRED"]}},"required":["request_id","error"]},"examples":{"FACTS_EXPIRED":{"summary":"事实快照已过期或不存在","value":{"request_id":"req-ask","error":"FACTS_EXPIRED"}}}}}},"503":{"description":"依赖服务暂不可用","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["SERVICE_UNAVAILABLE","SHORTCUT_UNAVAILABLE"]}},"required":["request_id","error"]},"examples":{"SERVICE_UNAVAILABLE":{"summary":"依赖服务暂不可用","value":{"request_id":"req-ask","error":"SERVICE_UNAVAILABLE"}},"shortcut":{"summary":"外部机器人尚未开通","value":{"request_id":"req-shortcut","error":"SHORTCUT_UNAVAILABLE"}}}}}}},"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"config_version":{"type":"string","pattern":"^[a-f0-9]{64}$"},"facts_ref":{"type":"string","format":"uuid"},"type":{"type":"integer","enum":[1,2]},"scene":{"type":"string","enum":["HOME","CHAT"]},"message":{"type":"string"},"selected_task_ref":{"type":"string"},"shortcut_id":{"type":"string"}},"required":["request_id","config_version","facts_ref","type","scene","message"],"oneOf":[{"properties":{"type":{"type":"integer","enum":[1]}},"not":{"required":["shortcut_id"]}},{"properties":{"type":{"type":"integer","enum":[2]},"scene":{"type":"string","enum":["CHAT"]}},"required":["shortcut_id"],"not":{"required":["selected_task_ref"]}}]},"examples":{"firstOpen":{"summary":"首次打开 Chat","value":{"request_id":"req-home-1","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","type":1,"scene":"HOME","message":""}},"reopen":{"summary":"完成 Authenticator 后再次进入","value":{"request_id":"req-home-2","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000018","type":1,"scene":"HOME","message":""}},"ask":{"summary":"普通 CHAT","value":{"request_id":"req-ask","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","type":1,"scene":"CHAT","message":"如何配置 Authenticator？"}},"follow":{"summary":"卡片追问","value":{"request_id":"req-follow","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","type":1,"scene":"CHAT","message":"这一步完成后做什么？","selected_task_ref":"t2"}},"shortcut":{"summary":"快捷链接，预期 HTTP 503","value":{"request_id":"req-shortcut","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","type":2,"scene":"CHAT","message":"IT 服务入口","shortcut_id":"s1"}}}}}}}},"/v3/dec/events":{"post":{"operationId":"events","summary":"员工事实变更后重新判断","description":"事件变更后重新判断。时间带 +08:00，subject_ref 可选。无需展示时返回空字符串 answer 和空数组 cards，仍返回旅程判断。01 以 request_id 和原始正文摘要判重，同键同体回放，同键异体 409。02 以 event.id 判重，事件类型、主体、发生时间和周期共同标识原事件。已成功的决定只执行一次，重试回显本次请求引用，旧决定与新配置冲突时返回 409。410 和瞬时失败不缓存为成功。 同 event.id 的类型、主体、发生时间或入职周期不一致，返回 HTTP 409 IDEMPOTENCY_CONFLICT。配置版本冲突另用 VERSION_MISMATCH。","parameters":[{"name":"X-AI-Signature-Version","in":"header","required":true,"schema":{"type":"string"},"description":"v1"},{"name":"X-AI-Client-Id","in":"header","required":true,"schema":{"type":"string"},"description":"gsi-service"},{"name":"X-AI-Timestamp","in":"header","required":true,"schema":{"type":"string"},"description":"Unix 毫秒"},{"name":"X-AI-Nonce","in":"header","required":true,"schema":{"type":"string"},"description":"独立随机值"},{"name":"X-AI-Signature","in":"header","required":true,"schema":{"type":"string"},"description":"HMAC-SHA256"},{"name":"X-Request-Id","in":"header","required":true,"schema":{"type":"string"},"description":"等于 request_id"}],"responses":{"200":{"description":"成功","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"config_version":{"type":"string","pattern":"^[a-f0-9]{64}$"},"facts_ref":{"type":"string","format":"uuid"},"journeys":{"type":"array","items":{"type":"object","properties":{"journey_instance_id":{"type":"string"},"current_stage_ids":{"type":"array","items":{"type":"string"},"maxItems":1},"completed":{"type":"boolean"},"reason":{"type":"string"}},"required":["journey_instance_id","current_stage_ids","completed","reason"]}},"answer":{"type":"string"},"cards":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["TASK"]},"journey_instance_id":{"type":"string"},"stage_id":{"type":"string"},"node_id":{"type":"string"},"task_ref":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"reason":{"type":"string"},"matched_rule_ids":{"type":"array","items":{"type":"string"}},"actions":{"type":"array","items":{"type":"object","properties":{"code":{"type":"string","enum":["COMPLETE_TASK","CONFIRM_RECEIPT"]},"label":{"type":"string"}},"required":["code","label"]}}},"required":["type","journey_instance_id","stage_id","node_id","task_ref","title","description","reason","matched_rule_ids","actions"]}},"event_id":{"type":"string"}},"required":["request_id","config_version","facts_ref","journeys","answer","cards","event_id"]},"example":{"request_id":"req-ev-1","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000019","journeys":[{"journey_instance_id":"ji1","current_stage_ids":["w1"],"completed":false,"reason":"首日必需任务已完成，常用工具介绍待办理。"}],"answer":"已进入第一周。可查看常用工具介绍，收到 iPad 后请确认签收。","cards":[{"type":"TASK","journey_instance_id":"ji1","stage_id":"w1","node_id":"tools","task_ref":"t4","title":"常用 IT 工具介绍","description":"查看服务台和常用工具说明。","reason":"已满足办理条件","matched_rule_ids":["mix"],"actions":[{"code":"COMPLETE_TASK","label":"确认完成"}]},{"type":"TASK","journey_instance_id":"ji1","stage_id":"w1","node_id":"receipt","task_ref":"t5","title":"iPad 签收","description":"核对资产编号，收到 iPad 后确认签收。","reason":"已满足办理条件","matched_rule_ids":["ipad"],"actions":[{"code":"CONFIRM_RECEIPT","label":"确认签收"}]}],"event_id":"ev-1"}}}},"400":{"description":"请求字段或格式无效","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["INVALID_REQUEST"]}},"required":["request_id","error"]},"examples":{"INVALID_REQUEST":{"summary":"请求字段或格式无效","value":{"request_id":"req-ev-1","error":"INVALID_REQUEST"}}}}}},"401":{"description":"签名无效、已超时或 nonce 重放","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["INVALID_SIGNATURE"]}},"required":["request_id","error"]},"examples":{"INVALID_SIGNATURE":{"summary":"签名无效、已超时或 nonce 重放","value":{"request_id":"req-ev-1","error":"INVALID_SIGNATURE"}}}}}},"404":{"description":"配置版本不存在","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["CONFIG_NOT_FOUND"]}},"required":["request_id","error"]},"examples":{"CONFIG_NOT_FOUND":{"summary":"配置版本不存在","value":{"request_id":"req-ev-1","error":"CONFIG_NOT_FOUND"}}}}}},"409":{"description":"配置版本与事实版本不一致","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["VERSION_MISMATCH","IDEMPOTENCY_CONFLICT"]}},"required":["request_id","error"]},"examples":{"VERSION_MISMATCH":{"summary":"配置版本与事实版本不一致","value":{"request_id":"req-ev-1","error":"VERSION_MISMATCH"}},"conflict":{"summary":"幂等键冲突","value":{"request_id":"req-ev-1","error":"IDEMPOTENCY_CONFLICT"}}}}}},"410":{"description":"事实快照已过期或不存在","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["FACTS_EXPIRED"]}},"required":["request_id","error"]},"examples":{"FACTS_EXPIRED":{"summary":"事实快照已过期或不存在","value":{"request_id":"req-ev-1","error":"FACTS_EXPIRED"}}}}}},"503":{"description":"依赖服务暂不可用","content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"error":{"type":"string","enum":["SERVICE_UNAVAILABLE"]}},"required":["request_id","error"]},"examples":{"SERVICE_UNAVAILABLE":{"summary":"依赖服务暂不可用","value":{"request_id":"req-ev-1","error":"SERVICE_UNAVAILABLE"}}}}}}},"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"request_id":{"type":"string"},"config_version":{"type":"string","pattern":"^[a-f0-9]{64}$"},"facts_ref":{"type":"string","format":"uuid"},"event":{"type":"object","properties":{"id":{"type":"string"},"type":{"type":"string","enum":["TASK_COMPLETED","DEVICE_CHANGED","CONFIG_CHANGED","EMPLOYEE_FACT_CHANGED","TIME_TICK"]},"occurred_at":{"type":"string","format":"date-time"},"subject_ref":{"type":"string"}},"required":["id","type","occurred_at"]}},"required":["request_id","config_version","facts_ref","event"]},"example":{"request_id":"req-ev-1","config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000019","event":{"id":"ev-1","type":"DEVICE_CHANGED","subject_ref":"d-ipad","occurred_at":"2026-12-16T09:00:00+08:00"}}}}}}},"/gsi-api/internal/ai/dec-configs/v3/{version}":{"get":{"operationId":"config","summary":"AI 查询旅程、任务和规则配置","description":"GSI 按当前入职周期已分配的旅程模板集合生成静态快照，包含仍在办理的停用模板、阶段、启用节点及其启用规则，规则目标仅保留范围内节点。config_version 为快照序列化字节的 SHA-256，按环境和版本缓存，同版本内容不可变。直接使用返回的版本值，勿对 JSONB 回读结果重新散列。04 按实例和任务引用关联，事实禁止跨请求缓存。conditions[i].join 连接组内累计值与第 i 条条件，groups[i].join 连接外层累计值与第 i 组结果。两个数组各自首项的 join 忽略，建议填 AND。先组内再组间，均从左向右，无 AND 优先级。组和条件均不能为空。相同节点、相同动作的启用规则按 OR，强制父节点必须全部完成。每次固定一台设备计算整条规则，再对设备取 OR。无设备时以空设备计算一次，缺值条件即使 ne 或 out 也为假。 03 版本不存在返回业务码 404。04 合法 UUID 不存在或过期均返回业务码 410。03 的 410 和 04 的 404 仅为兼容示例，按依赖失败处理，01/02 返回 503。 按仓库 UAT 网关配置，外部路径 /gsi-test-api/internal/ai/dec-configs/v3/{version} 和 /gsi-test-api/internal/ai/dec-facts/v3/{facts_ref}。签名第六行将外部前缀 /gsi-test-api 替换为 /gsi-api，使用 GSI 收到的完整路径。直连沿用实际路径。上线前双方验证。 以 field 判定来源，source 可省略。value 仅字符串或数字。status 对应 employment_status ACTIVE（在职），accountStatus 对应 account_status ACTIVE（有效）。department 比对 department_ids 中的单个 ID。due、task 引用节点，journey、progress 引用模板，stage 引用阶段。缺失事实不命中，未知字段、非法类型或缺少必需 ref 时告警并停止推荐该节点。 以 04 实例及 completed 为准。ASSIGN_TASK 仅说明分配范围。规则 COMPLETE_TASK 不产生手动动作，不替代前置或解锁条件。自动或混合节点命中时等待 GSI 回写，期间不出办理卡。员工确认节点的同名按钮动作独立于自动完成规则。","parameters":[{"name":"X-AI-Signature-Version","in":"header","required":true,"schema":{"type":"string"},"description":"v1"},{"name":"X-AI-Client-Id","in":"header","required":true,"schema":{"type":"string"},"description":"ai-service"},{"name":"X-AI-Timestamp","in":"header","required":true,"schema":{"type":"string"},"description":"Unix 毫秒"},{"name":"X-AI-Nonce","in":"header","required":true,"schema":{"type":"string"},"description":"独立随机值"},{"name":"X-AI-Signature","in":"header","required":true,"schema":{"type":"string"},"description":"HMAC-SHA256"},{"name":"version","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-f0-9]{64}$"}}],"responses":{"200":{"description":"成功","content":{"application/json":{"schema":{"oneOf":[{"type":"object","properties":{"code":{"type":"integer","enum":[200]},"data":{"type":"object","properties":{"timezone":{"type":"string"},"journeys":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"department_scope":{"type":"array","items":{"type":"string"}},"position_scope":{"type":"array","items":{"type":"string"}},"stages":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"order":{"type":"integer"}},"required":["id","name","order"]}}},"required":["id","name","department_scope","position_scope","stages"]}},"nodes":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"journey_id":{"type":"string"},"stage_id":{"type":"string"},"title":{"type":"string"},"required":{"type":"boolean"},"completion":{"type":"string","enum":["EMPLOYEE_CONFIRM","EXTERNAL_EVENT","HYBRID"]},"parent_ids":{"type":"array","items":{"type":"string"}},"instructions":{"type":"string"},"attachments":{"type":"array","items":{"type":"object","properties":{"file_ref":{"type":"string"},"name":{"type":"string"}},"required":["file_ref","name"]}},"order":{"type":"integer"},"due":{"type":"string"}},"required":["id","journey_id","stage_id","title","required","completion","parent_ids","instructions","attachments"]}},"rules":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"integer"},"action":{"type":"string","enum":["ASSIGN_TASK","UNLOCK_TASK","COMPLETE_TASK","ALLOW_MANUAL"]},"target_node_ids":{"type":"array","items":{"type":"string"}},"groups":{"type":"array","items":{"type":"object","properties":{"join":{"type":"string","enum":["AND","OR"]},"conditions":{"type":"array","items":{"type":"object","properties":{"join":{"type":"string","enum":["AND","OR"]},"field":{"type":"string","enum":["region","department","position","status","accountStatus","onboardDate","days","today","due","journey","progress","stage","task","deviceType","deviceStatus","sent","received","sentDays"]},"op":{"type":"string","enum":["eq","ne","gt","ge","lt","le","in","out"]},"value":{"oneOf":[{"type":"string"},{"type":"number"}]},"ref":{"type":"string"},"source":{"type":"string","enum":["employee","device","time","journey","stage","task"],"x-field-sources":{"department":"employee","position":"employee","region":"employee","status":"employee","accountStatus":"employee","today":"time","onboardDate":"time","days":"time","due":"time","journey":"journey","progress":"journey","stage":"stage","task":"task","deviceType":"device","deviceStatus":"device","sent":"device","received":"device","sentDays":"device"}}},"required":["join","field","op","value"],"x-condition-examples":[{"join":"AND","field":"department","op":"in","value":"sales"},{"join":"AND","field":"department","op":"out","value":"west"},{"join":"AND","field":"position","op":"eq","value":"Sales"},{"join":"AND","field":"region","op":"eq","value":"上海"},{"join":"AND","field":"status","op":"eq","value":"在职"},{"join":"AND","field":"accountStatus","op":"eq","value":"有效"},{"join":"AND","field":"today","op":"ge","value":"2026-12-15"},{"join":"AND","field":"onboardDate","op":"le","value":"today"},{"join":"AND","field":"days","op":"ge","value":2},{"join":"AND","field":"due","op":"ge","value":"today","ref":"tools"},{"join":"AND","field":"journey","op":"eq","value":"active","ref":"it"},{"join":"AND","field":"progress","op":"ge","value":50,"ref":"it"},{"join":"AND","field":"stage","op":"eq","value":"current","ref":"d1"},{"join":"AND","field":"task","op":"eq","value":"completed","ref":"mfa"},{"join":"AND","field":"deviceType","op":"eq","value":"iPad"},{"join":"AND","field":"deviceStatus","op":"eq","value":"已发放"},{"join":"AND","field":"sent","op":"le","value":"today"},{"join":"AND","field":"received","op":"le","value":"today"},{"join":"AND","field":"sentDays","op":"ge","value":3}]},"minItems":1}},"required":["join","conditions"]},"minItems":1}},"required":["id","version","action","target_node_ids","groups"]}}},"required":["timezone","journeys","nodes","rules"]},"msg":{"type":"string"}},"required":["code","data"]},{"type":"object","properties":{"code":{"type":"integer","enum":[400,401,404,410,503]},"msg":{"type":"string"}},"required":["code","msg"]}]},"examples":{"config":{"summary":"配置快照","value":{"code":200,"data":{"timezone":"Asia/Shanghai","journeys":[{"id":"it","name":"新员工 IT 准备","department_scope":["*"],"position_scope":["*"],"stages":[{"id":"d1","name":"入职首日","order":1},{"id":"w1","name":"第一周","order":2}]}],"nodes":[{"id":"welcome","journey_id":"it","stage_id":"d1","title":"首次触达用户","required":true,"completion":"EMPLOYEE_CONFIRM","parent_ids":[],"instructions":"阅读入职欢迎指引。","attachments":[],"order":1,"due":""},{"id":"mfa","journey_id":"it","stage_id":"d1","title":"Authenticator 配置","required":true,"completion":"EMPLOYEE_CONFIRM","parent_ids":[],"instructions":"按指引绑定 K 账号。","attachments":[{"file_ref":"file-demo-1","name":"Authenticator 配置指引.pdf"}],"order":2,"due":""},{"id":"password","journey_id":"it","stage_id":"d1","title":"密码重置","required":true,"completion":"EMPLOYEE_CONFIRM","parent_ids":["mfa"],"instructions":"完成 MFA 后重置密码。","attachments":[],"order":3,"due":""},{"id":"tools","journey_id":"it","stage_id":"w1","title":"常用 IT 工具介绍","required":true,"completion":"EMPLOYEE_CONFIRM","parent_ids":["welcome"],"instructions":"查看服务台和常用工具说明。","attachments":[],"order":4,"due":""},{"id":"receipt","journey_id":"it","stage_id":"w1","title":"iPad 签收","required":false,"completion":"HYBRID","parent_ids":["welcome"],"instructions":"核对资产编号，收到 iPad 后确认签收。","attachments":[],"order":5,"due":""}],"rules":[{"id":"account","version":1,"action":"UNLOCK_TASK","target_node_ids":["mfa"],"groups":[{"join":"AND","conditions":[{"join":"AND","source":"employee","field":"accountStatus","op":"eq","value":"有效"}]}]},{"id":"mix","version":1,"action":"UNLOCK_TASK","target_node_ids":["tools"],"groups":[{"join":"AND","conditions":[{"join":"AND","field":"region","op":"eq","value":"上海"},{"join":"OR","field":"position","op":"eq","value":"Sales"},{"join":"AND","field":"days","op":"ge","value":2}]},{"join":"OR","conditions":[{"join":"AND","field":"status","op":"eq","value":"在职"},{"join":"AND","field":"position","op":"eq","value":"Engineer"}]},{"join":"AND","conditions":[{"join":"AND","field":"accountStatus","op":"eq","value":"有效"}]}]},{"id":"ipad","version":1,"action":"ALLOW_MANUAL","target_node_ids":["receipt"],"groups":[{"join":"AND","conditions":[{"join":"AND","field":"deviceType","op":"eq","value":"iPad"},{"join":"AND","field":"deviceStatus","op":"eq","value":"已发放"},{"join":"AND","field":"sentDays","op":"ge","value":3}]}]}]}}},"business400":{"summary":"业务错误 400","value":{"code":400,"msg":"请求字段或格式无效"}},"business401":{"summary":"业务错误 401","value":{"code":401,"msg":"签名无效、已超时或 nonce 重放"}},"business404":{"summary":"业务错误 404","value":{"code":404,"msg":"配置版本不存在"}},"business503":{"summary":"业务错误 503","value":{"code":503,"msg":"依赖服务暂不可用"}},"business410":{"summary":"兼容示例，当前 GSI 不返回该组合","value":{"code":410,"msg":"配置已失效"}}}}}}}}},"/gsi-api/internal/ai/dec-facts/v3/{facts_ref}":{"get":{"operationId":"facts","summary":"AI 查询员工进度事实","description":"04 自签发起有效 15 分钟。收到业务码 410 后 AI 向 01/02 返回 HTTP 410。目标流程为 GSI 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 HTTP 请求重新签名。 04 仅按路径签发引用查询。两条 GET 均先检查 HTTP，再检查业务 code。 03 版本不存在返回业务码 404。04 合法 UUID 不存在或过期均返回业务码 410。03 的 410 和 04 的 404 仅为兼容示例，按依赖失败处理，01/02 返回 503。 按仓库 UAT 网关配置，外部路径 /gsi-test-api/internal/ai/dec-configs/v3/{version} 和 /gsi-test-api/internal/ai/dec-facts/v3/{facts_ref}。签名第六行将外部前缀 /gsi-test-api 替换为 /gsi-api，使用 GSI 收到的完整路径。直连沿用实际路径。上线前双方验证。","parameters":[{"name":"X-AI-Signature-Version","in":"header","required":true,"schema":{"type":"string"},"description":"v1"},{"name":"X-AI-Client-Id","in":"header","required":true,"schema":{"type":"string"},"description":"ai-service"},{"name":"X-AI-Timestamp","in":"header","required":true,"schema":{"type":"string"},"description":"Unix 毫秒"},{"name":"X-AI-Nonce","in":"header","required":true,"schema":{"type":"string"},"description":"独立随机值"},{"name":"X-AI-Signature","in":"header","required":true,"schema":{"type":"string"},"description":"HMAC-SHA256"},{"name":"facts_ref","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"成功","content":{"application/json":{"schema":{"oneOf":[{"type":"object","properties":{"code":{"type":"integer","enum":[200]},"data":{"type":"object","properties":{"config_version":{"type":"string"},"facts_ref":{"type":"string","format":"uuid"},"cycle_ref":{"type":"string"},"as_of":{"type":"string","format":"date-time"},"employee":{"type":"object","properties":{"department_path":{"type":"array","items":{"type":"string"}},"position":{"type":"string"},"region":{"type":"string"},"entry_date":{"type":"string"},"employment_status":{"type":"string"},"account_status":{"type":"string"},"department_ids":{"type":"array","items":{"type":"string"}}},"required":["department_path","position","region","entry_date","employment_status","account_status"]},"journeys":{"type":"array","items":{"type":"object","properties":{"instance_id":{"type":"string"},"template_id":{"type":"string"}},"required":["instance_id","template_id"]}},"tasks":{"type":"array","items":{"type":"object","properties":{"task_ref":{"type":"string"},"journey_instance_id":{"type":"string"},"node_id":{"type":"string"},"completed":{"type":"boolean"}},"required":["task_ref","journey_instance_id","node_id","completed"]}},"devices":{"type":"array","items":{"type":"object","properties":{"device_ref":{"type":"string"},"type":{"type":"string"},"status":{"type":"string","enum":["待发放","已发放","已签收"]},"issued_on":{"type":"string"},"received_on":{"type":"string"}},"required":["device_ref","type","status","issued_on","received_on"]}}},"required":["config_version","facts_ref","cycle_ref","as_of","employee","journeys","tasks","devices"]},"msg":{"type":"string"}},"required":["code","data"]},{"type":"object","properties":{"code":{"type":"integer","enum":[400,401,404,410,503]},"msg":{"type":"string"}},"required":["code","msg"]}]},"examples":{"firstOpen":{"summary":"首次打开 Chat","value":{"code":200,"data":{"config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000017","cycle_ref":"cycle-demo","as_of":"2026-12-13T09:00:00+08:00","employee":{"department_path":["销售部","华东区"],"position":"Sales","region":"上海","entry_date":"2026-12-13","employment_status":"ACTIVE","account_status":"ACTIVE","department_ids":["sales","east"]},"journeys":[{"instance_id":"ji1","template_id":"it"}],"tasks":[{"task_ref":"t1","journey_instance_id":"ji1","node_id":"welcome","completed":false},{"task_ref":"t2","journey_instance_id":"ji1","node_id":"mfa","completed":false},{"task_ref":"t3","journey_instance_id":"ji1","node_id":"password","completed":false},{"task_ref":"t4","journey_instance_id":"ji1","node_id":"tools","completed":false},{"task_ref":"t5","node_id":"receipt","journey_instance_id":"ji1","completed":false}],"devices":[]}}},"reopen":{"summary":"完成 Authenticator 后再次进入","value":{"code":200,"data":{"config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000018","cycle_ref":"cycle-demo","as_of":"2026-12-13T14:00:00+08:00","employee":{"department_path":["销售部","华东区"],"position":"Sales","region":"上海","entry_date":"2026-12-13","employment_status":"ACTIVE","account_status":"ACTIVE","department_ids":["sales","east"]},"journeys":[{"instance_id":"ji1","template_id":"it"}],"tasks":[{"task_ref":"t1","journey_instance_id":"ji1","node_id":"welcome","completed":false},{"task_ref":"t2","journey_instance_id":"ji1","node_id":"mfa","completed":true},{"task_ref":"t3","journey_instance_id":"ji1","node_id":"password","completed":false},{"task_ref":"t4","journey_instance_id":"ji1","node_id":"tools","completed":false},{"task_ref":"t5","node_id":"receipt","journey_instance_id":"ji1","completed":false}],"devices":[]}}},"device":{"summary":"首日完成，iPad 发放满三天","value":{"code":200,"data":{"config_version":"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6","facts_ref":"00000000-0000-4000-8000-000000000019","cycle_ref":"cycle-demo","as_of":"2026-12-16T09:00:00+08:00","employee":{"department_path":["销售部","华东区"],"position":"Sales","region":"上海","entry_date":"2026-12-13","employment_status":"ACTIVE","account_status":"ACTIVE","department_ids":["sales","east"]},"journeys":[{"instance_id":"ji1","template_id":"it"}],"tasks":[{"task_ref":"t1","journey_instance_id":"ji1","node_id":"welcome","completed":true},{"task_ref":"t2","journey_instance_id":"ji1","node_id":"mfa","completed":true},{"task_ref":"t3","journey_instance_id":"ji1","node_id":"password","completed":true},{"task_ref":"t4","journey_instance_id":"ji1","node_id":"tools","completed":false},{"task_ref":"t5","node_id":"receipt","journey_instance_id":"ji1","completed":false}],"devices":[{"device_ref":"d-ipad","type":"iPad","status":"已发放","issued_on":"2026-12-13","received_on":""},{"device_ref":"d-pc","type":"电脑","status":"已签收","issued_on":"2026-12-12","received_on":"2026-12-13"}]}}},"business400":{"summary":"业务错误 400","value":{"code":400,"msg":"请求字段或格式无效"}},"business401":{"summary":"业务错误 401","value":{"code":401,"msg":"签名无效、已超时或 nonce 重放"}},"business410":{"summary":"业务错误 410","value":{"code":410,"msg":"事实快照已过期或不存在"}},"business503":{"summary":"业务错误 503","value":{"code":503,"msg":"依赖服务暂不可用"}},"business404":{"summary":"兼容示例，当前 GSI 不返回该组合","value":{"code":404,"msg":"未找到事实记录"}}}}}}}}}},"x-signature-example":{"raw_body":"{\"request_id\":\"req-ask\",\"config_version\":\"990618729dc2ff331834ea3258917b7589687e448dfc79edd000908a52ca04a6\",\"facts_ref\":\"00000000-0000-4000-8000-000000000017\",\"type\":1,\"scene\":\"CHAT\",\"message\":\"如何配置 Authenticator？\"}","canonical":"v1\ngsi-service\n1797033600000\nexample-dec-nonce-0001\nPOST\n/v3/dec/chat\nbd7a7ed6112c13aeccc5bbde2ba69288a186a48119f61d6848c5421f02dde2cb","test_key":"example-only-dec-signing-key","signature":"22af94f42000c0c01466a9e2644ea988cbbe23affdb3b0120981e2dd714bd91d"},"x-integration-policy":{"timeout":"01/02 连接 3 秒，请求 20 秒。01 普通超时由用户重试。02 通过持久队列退避重试，最多 8 次，首次失败后约 60 秒再试。建议 03/04 并行，每次最多 5 秒，仅网络或暂时性服务错误可在总预算内再试 2 次。","expiry":"04 自签发起有效 15 分钟。收到业务码 410 后 AI 向 01/02 返回 HTTP 410。目标流程为 GSI 重新获取事实并换 request_id，最多立即重发一次，02 保留 event.id。每次 HTTP 请求重新签名。","stages":"按阶段 order 升序选择最早尚未完成的计分阶段，同序按数组顺序。每旅程 current_stage_ids 至多一个元素。以 04 的任务实例为准，有必需项只计必需项，否则计全部适用项。计分项非空且全部完成时 completed=true，阶段数组为空。空旅程为 false 和 []。"}}</script><script>
 const endpoints=[...document.querySelectorAll('.endpoint')];
 document.getElementById('search').addEventListener('input',e=>{const q=e.target.value.trim().toLowerCase();let n=0;for(const d of endpoints){d.hidden=!d.dataset.search.includes(q);if(!d.hidden)n++;}document.getElementById('count').textContent=n+' / 4 个接口';});
 document.getElementById('expand').onclick=()=>endpoints.filter(x=>!x.hidden).forEach(x=>x.open=true);

@@ -1,0 +1,104 @@
+{
+  "code": 200,
+  "msg": "操作成功",
+  "data": {
+    "schema_version": "4.0",
+    "scoring_model": "category_rule",
+    "score_owner": "ai",
+    "time_basis": "ticket_close_time",
+    "source": "category_releases",
+    "generated_at": "2026-11-25T15:00:00",
+    "thresholds": {
+      "improve": 60,
+      "pass": 70
+    },
+    "teams": [
+      {
+        "bus_team_id": 5,
+        "team_name": "示例团队",
+        "status": "1",
+        "categories": [
+          {
+            "category_id": "cat-demo",
+            "name": "服务规范",
+            "releases": [
+              {
+                "category_id": "cat-demo",
+                "name": "服务规范",
+                "weight": 100,
+                "pass_score": 70,
+                "max_score": 100,
+                "release_id": "101",
+                "version_no": 1,
+                "rules": [
+                  {
+                    "rule_id": "rule-fixed-demo",
+                    "version_no": "V1.0",
+                    "name": "固定规则示例",
+                    "kind": "fixed",
+                    "category_id": "cat-demo",
+                    "scenarios": [
+                      "Incident"
+                    ],
+                    "max_score": 100,
+                    "config": {
+                      "kind": "fixed",
+                      "team_id": 5,
+                      "category": "cat-demo",
+                      "name": "固定规则示例",
+                      "scenarios": [
+                        "Incident"
+                      ],
+                      "thresholds": {
+                        "improve": 60,
+                        "pass": 70
+                      },
+                      "groups": [
+                        {
+                          "logic": "AND",
+                          "rows": [
+                            {
+                              "standard_id": 1001,
+                              "category": "cat-demo",
+                              "channel": "Phone",
+                              "target": "工单",
+                              "field": "contact_type",
+                              "judge": "eq",
+                              "value": "Phone",
+                              "logic": "AND"
+                            },
+                            {
+                              "standard_id": 1002,
+                              "category": "cat-demo",
+                              "channel": "Phone",
+                              "target": "工单",
+                              "field": "short_description",
+                              "judge": "contains",
+                              "value": "VPN",
+                              "logic": "AND"
+                            },
+                            {
+                              "standard_id": 1003,
+                              "category": "cat-demo",
+                              "channel": "Phone",
+                              "target": "工单",
+                              "field": "short_description",
+                              "judge": "not_contains",
+                              "value": "测试",
+                              "logic": "AND"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "effective_at": "2026-11-20T09:00:00"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
