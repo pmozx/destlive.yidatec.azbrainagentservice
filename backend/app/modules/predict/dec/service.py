@@ -1,12 +1,16 @@
-"""预测决策业务编排：并行回查 03/04 → 确定性引擎 → 确定性话术。
+"""预测决策业务编排：并行回查 03/04 → 确定性引擎 → 场景话术生成。
 
 01 对话决策与 02 事件决策共用回查与判定；02 回放另走只查 04 的比对入口，
-不拉 03、不跑引擎、不调话术。模型话术在后续票接入，本票话术仍为确定性路径。
+不拉 03、不跑引擎、不调话术。话术生成计入整请求总预算：先扣出站与判定耗时，
+再把剩余预算交给 ``dec-answer`` 场景；生成失败降级确定性模板且不影响判定结果。
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+
+from app.config.setting import settings
 
 from .answer import generate_answer
 from .engine import evaluate
@@ -28,6 +32,12 @@ class DecChatResult:
     answer: str
 
 
+def _remaining_budget(started_at: float, budget_seconds: float | None) -> float:
+    """计算整请求剩余预算（秒）：显式覆盖优先，否则取 ``DEC_TOTAL_BUDGET_SECONDS``。"""
+    total = float(settings.DEC_TOTAL_BUDGET_SECONDS if budget_seconds is None else budget_seconds)
+    return max(0.0, total - (time.monotonic() - started_at))
+
+
 async def evaluate_chat(
     *,
     config_version: str,
@@ -43,17 +53,18 @@ async def evaluate_chat(
         config_version: 请求配置版本（64 位小写十六进制）。
         facts_ref: 事实快照引用（UUID）。
         scene: 视角场景，``HOME`` 或 ``CHAT``。
-        message: 员工消息原文；票 02 的确定性话术不使用，但原样保留给后续模型话术。
+        message: 员工消息原文；写入只读视图供模型话术参考，不落日志。
         selected_task_ref: CHAT 卡片追问任务引用；HOME 或空串按未提供处理。
-        budget_seconds: 出站回查总预算覆盖值（秒）；不传沿用配置。
+        budget_seconds: 整请求总预算覆盖值（秒）；不传沿用配置。
 
     Returns:
-        DecChatResult: 旅程状态、按场景过滤后的卡片与确定性话术。
+        DecChatResult: 旅程状态、按场景过滤后的卡片与话术。
 
     Raises:
         DecDecisionError: 03/04 回查失败的领域异常子类，由契约适配层翻译成错误码。
     """
     effective_ref = selected_task_ref if scene == "CHAT" and selected_task_ref else None
+    started_at = time.monotonic()
     snapshot, facts = await load_decision_inputs(
         config_version,
         facts_ref,
@@ -70,7 +81,11 @@ async def evaluate_chat(
         scene=scene,
         cards=decision.cards,
         journeys=decision.journeys,
+        gaps=decision.gaps,
+        message=message,
+        selected_task_ref=effective_ref,
         event=False,
+        remaining_budget=_remaining_budget(started_at, budget_seconds),
     )
     return DecChatResult(
         journeys=decision.journeys,
@@ -97,13 +112,13 @@ async def evaluate_event(
 ) -> DecEventResult:
     """执行一次 02 事件决策：回查输入、运行确定性引擎并按有无卡片决定是否生成话术。
 
-    卡片非空时沿用确定性话术路径生成回答；卡片为空时 ``answer`` 为空串且不调用话术生成；
+    卡片非空时经 ``dec-answer`` 场景生成回答；卡片为空时 ``answer`` 为空串且不调用话术生成；
     ``journeys`` 始终返回全部可评估实例。
 
     Args:
         config_version: 请求配置版本（64 位小写十六进制）。
         facts_ref: 事实快照引用（UUID）。
-        budget_seconds: 出站回查总预算覆盖值（秒）；不传沿用配置。
+        budget_seconds: 整请求总预算覆盖值（秒）；不传沿用配置。
 
     Returns:
         DecEventResult: 旅程状态、可推荐卡片全集、话术与本次事实的周期引用。
@@ -111,6 +126,7 @@ async def evaluate_event(
     Raises:
         DecDecisionError: 03/04 回查失败的领域异常子类，由契约适配层翻译成错误码。
     """
+    started_at = time.monotonic()
     snapshot, facts = await load_decision_inputs(
         config_version,
         facts_ref,
@@ -122,7 +138,11 @@ async def evaluate_event(
             scene="HOME",
             cards=decision.cards,
             journeys=decision.journeys,
+            gaps=decision.gaps,
+            message="",
+            selected_task_ref=None,
             event=True,
+            remaining_budget=_remaining_budget(started_at, budget_seconds),
         )
     else:
         answer = ""

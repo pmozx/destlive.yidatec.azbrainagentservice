@@ -76,5 +76,18 @@
     "enabled": true,
     "is_default": false,
     "sort": 50
+  },
+  {
+    "agent_key": "dec-answer",
+    "agent_name": "旅程话术",
+    "model_config_key": "deepseek-v4-flash",
+    "prompt_template_name": "dec_answer",
+    "prompt_template_version": 0,
+    "tools_json": [],
+    "middleware_json": [],
+    "description": "员工旅程引导话术：骨架 dec_answer，只依据判定只读视图生成纯文本 answer，不改变旅程与卡片；模型或场景不可用时降级确定性模板；不装配成图，经 AgentRuntime.scene 取用。",
+    "enabled": true,
+    "is_default": false,
+    "sort": 60
   }
 ]

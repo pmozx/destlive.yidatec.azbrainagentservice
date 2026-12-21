@@ -17,9 +17,11 @@ import httpx
 import pytest
 
 from app.config.setting import settings
+from app.core.agents.scenes import unavailable_error
 from app.core.clients import gsi_contract
 from app.core.router_class import _REDACTED, _SENSITIVE_KEYS
 from app.core.security_signature import build_signed_headers
+from app.modules.predict.dec import answer as answer_module
 from app.modules.predict.dec import config_cache
 from app.modules_api.base import deps as deps_module
 from app.modules_api.predict.dec.schema import REQUEST_ID_HEADER
@@ -438,6 +440,15 @@ def dec_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[DecEndpointEnv]
     monkeypatch.setattr(deps_module, "nonce_store", nonce_store)
     ledger = install_idempotency_ledger(monkeypatch)
     calls = install_dec_transport(monkeypatch)
+
+    class _UnavailableAnswerRuntime:
+        """默认把话术场景置为不可用：接口用例走确定性降级，不触网触库。"""
+
+        async def scene(self, key: str) -> object:
+            """任何场景取用都按不可用失败，由 answer 层降级。"""
+            raise unavailable_error(key)
+
+    monkeypatch.setattr(answer_module, "get_agent_runtime", lambda: _UnavailableAnswerRuntime())
     try:
         yield DecEndpointEnv(ledger=ledger, nonce_store=nonce_store, calls=calls)
     finally:

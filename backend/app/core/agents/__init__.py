@@ -50,6 +50,7 @@ from .model_runtime import (
 from .profiles import (
     ALLOWED_CONFIG_KEYS,
     PURPOSES,
+    PURPOSE_DEC_ANSWER,
     PURPOSE_GRADE_JUDGE,
     PURPOSE_KB_ANSWER,
     PURPOSE_PARSE_FAQ,
@@ -70,6 +71,7 @@ from .registry import (
 from .scenes import (
     DEFAULT_MODEL_KEY,
     SCENES,
+    SCENE_DEC_ANSWER,
     SCENE_GRADE_JUDGE,
     SCENE_KB_ANSWER,
     SCENE_PARSE_FAQ,
@@ -87,6 +89,7 @@ __all__ = [
     "ALLOWED_CONFIG_KEYS",
     "DEFAULT_MODEL_KEY",
     "PURPOSES",
+    "PURPOSE_DEC_ANSWER",
     "PURPOSE_GRADE_JUDGE",
     "PURPOSE_KB_ANSWER",
     "PURPOSE_PARSE_FAQ",
@@ -94,6 +97,7 @@ __all__ = [
     "PURPOSE_QC_REPORT_SUMMARY",
     "PURPOSE_QC_RULE_JUDGE",
     "SCENES",
+    "SCENE_DEC_ANSWER",
     "SCENE_GRADE_JUDGE",
     "SCENE_KB_ANSWER",
     "SCENE_PARSE_FAQ",

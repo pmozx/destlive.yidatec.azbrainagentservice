@@ -168,11 +168,11 @@ async def test_unpublished_template_gives_readable_reason(monkeypatch: pytest.Mo
 
 
 def test_seed_templates_are_renderable_and_registered() -> None:
-    """种子：五个场景的骨架都能渲染，且已登记进 ``prepare_init_models``。
+    """种子：各场景的骨架都能渲染，且已登记进 ``prepare_init_models``。
 
     一条渲染不了的模板会让装配期直接失败（``PromptTemplateError``），所以「默认值能不能
     把自己渲染完」是种子自身必须满足的硬条件；KB 答题那条还要守住格式与安全边界；
-    规则判定 v2 还要守住三态与无证据口径变量化。
+    规则判定 v2 还要守住三态与无证据口径变量化，旅程话术还要守住纯文本与事实边界。
     """
     from app.scripts.initialize import InitializeData
 
@@ -186,6 +186,7 @@ def test_seed_templates_are_renderable_and_registered() -> None:
         "kb_grade_judge",
         "qc_rule_judge",
         "qc_report_summary",
+        "dec_answer",
     }
 
     rendered: dict[str, str] = {}
@@ -221,4 +222,10 @@ def test_seed_templates_are_renderable_and_registered() -> None:
     assert "不要输出 knowledge 范围条目" in qc_report_summary
     assert "不得检索或臆造授权知识库" in qc_report_summary
     assert "中文" in qc_report_summary
+    dec_answer = rendered["dec_answer"]
+    assert "纯文本" in dec_answer and "2 至 3 句" in dec_answer
+    assert "Markdown" in dec_answer and "列表" in dec_answer and "表情" in dec_answer
+    assert "不得新增、删除或修改任务、状态与动作" in dec_answer
+    assert "只依据给定的旅程、卡片与等待原因" in dec_answer
+    assert "中文" in dec_answer
     assert SystemPromptTemplateModel in InitializeData.prepare_init_models

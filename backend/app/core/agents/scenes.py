@@ -32,6 +32,7 @@ from app.core.logger import logger
 
 from .profiles import (
     ModelProfile,
+    PURPOSE_DEC_ANSWER,
     PURPOSE_GRADE_JUDGE,
     PURPOSE_KB_ANSWER,
     PURPOSE_PARSE_FAQ,
@@ -50,6 +51,7 @@ SCENE_PARSE_SUGGEST = "parse-suggest"
 SCENE_GRADE_JUDGE = "kb-grade-judge"
 SCENE_QC_RULE_JUDGE = "qc-rule-judge"
 SCENE_QC_REPORT_SUMMARY = "qc-report-summary"
+SCENE_DEC_ANSWER = "dec-answer"
 
 #: 契约 ``model_key`` 的「未指定」写法：该字段已废弃，只有这个取值不带任何语义
 DEFAULT_MODEL_KEY = "default"
@@ -84,6 +86,12 @@ SCENES: Mapping[str, SceneSpec] = MappingProxyType(
             purpose=PURPOSE_QC_REPORT_SUMMARY,
             graph=False,
             label="报告摘要",
+        ),
+        SCENE_DEC_ANSWER: SceneSpec(
+            key=SCENE_DEC_ANSWER,
+            purpose=PURPOSE_DEC_ANSWER,
+            graph=False,
+            label="旅程话术",
         ),
     }
 )
@@ -175,6 +183,7 @@ def ignore_model_key(value: str | None, *, surface: str) -> None:
 __all__ = [
     "DEFAULT_MODEL_KEY",
     "SCENES",
+    "SCENE_DEC_ANSWER",
     "SCENE_GRADE_JUDGE",
     "SCENE_KB_ANSWER",
     "SCENE_PARSE_FAQ",

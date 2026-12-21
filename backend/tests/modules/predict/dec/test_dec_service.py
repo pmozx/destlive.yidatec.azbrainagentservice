@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from app.config.setting import settings
 from app.modules.predict.dec import service as service_module
+from app.modules.predict.dec.answer import fallback_answer
 from app.modules.predict.dec.engine import evaluate as real_evaluate
 from app.modules.predict.dec.schema import (
     DecConfigNotFoundError,
@@ -33,7 +36,7 @@ def _install_stubs(
     facts_obj: Any = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """替换回查与引擎接缝：记录入参并委托真实引擎，隔离出站网络。"""
-    records: dict[str, list[dict[str, Any]]] = {"load": [], "evaluate": []}
+    records: dict[str, list[dict[str, Any]]] = {"load": [], "evaluate": [], "answer": []}
     resolved_snapshot = snapshot() if snapshot_obj is None else snapshot_obj
     resolved_facts = facts() if facts_obj is None else facts_obj
 
@@ -77,6 +80,29 @@ def _install_stubs(
 
     monkeypatch.setattr(service_module, "load_decision_inputs", fake_load)
     monkeypatch.setattr(service_module, "evaluate", spy_evaluate)
+    calls: list[dict[str, Any]] = []
+
+    async def fake_answer(**kwargs: Any) -> str:
+        """记录话术入参并按确定性降级文案返回，隔离模型场景。"""
+        calls.append(
+            {
+                "scene": kwargs["scene"],
+                "message": kwargs.get("message", ""),
+                "selected_task_ref": kwargs.get("selected_task_ref"),
+                "gaps": list(kwargs.get("gaps", ())),
+                "event": kwargs.get("event", False),
+                "remaining_budget": kwargs.get("remaining_budget"),
+            }
+        )
+        return fallback_answer(
+            scene=kwargs["scene"],
+            cards=kwargs["cards"],
+            journeys=kwargs["journeys"],
+            event=kwargs.get("event", False),
+        )
+
+    monkeypatch.setattr(service_module, "generate_answer", fake_answer)
+    records["answer"] = calls
     return records
 
 
@@ -197,6 +223,45 @@ async def test_budget_seconds_forwarded(
         budget_seconds=budget_seconds,
     )
     assert records["load"][0]["budget_seconds"] == expected
+
+
+@pytest.mark.parametrize(
+    ("budget_seconds", "total", "elapsed", "expected_remaining"),
+    [
+        (None, 15.0, 3.0, 12.0),
+        (10.0, 10.0, 2.5, 7.5),
+        (10.0, 10.0, 20.0, 0.0),
+    ],
+    ids=["default-total", "explicit-total", "exhausted-clamped-zero"],
+)
+async def test_answer_remaining_budget_deducts_elapsed_from_total(
+    monkeypatch: pytest.MonkeyPatch,
+    budget_seconds: float | None,
+    total: float,
+    elapsed: float,
+    expected_remaining: float,
+) -> None:
+    """话术剩余预算 = 整请求总预算 - 回查与判定耗时；耗尽按 0 交给生成侧降级。"""
+    monkeypatch.setattr(settings, "DEC_TOTAL_BUDGET_SECONDS", total)
+    records = _install_stubs(monkeypatch)
+    ticks = iter([100.0, 100.0 + elapsed])
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+
+    await service_module.evaluate_chat(
+        config_version=CONFIG_VERSION,
+        facts_ref=FACTS_REF_OPEN_FIRST,
+        scene="CHAT",
+        message="怎么绑定？",
+        selected_task_ref="t2",
+        budget_seconds=budget_seconds,
+    )
+
+    answer_call = records["answer"][0]
+    assert answer_call["remaining_budget"] == pytest.approx(expected_remaining)
+    assert answer_call["message"] == "怎么绑定？"
+    assert answer_call["selected_task_ref"] == "t2"
+    assert answer_call["gaps"] == ["前置任务尚未完成"]
+    assert answer_call["event"] is False
 
 
 @pytest.mark.parametrize(
