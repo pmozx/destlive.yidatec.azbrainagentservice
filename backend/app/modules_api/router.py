@@ -6,8 +6,12 @@
 协议基座（验签、幂等、nonce、错误体）在 ``app/modules_api/base/``；本表只登记业务域。
 
 路径 / 方法与手册 §五「接口总览」逐条对齐：kb 22 条 + 语音质检 qc01/qc02/qc06 3 条 +
-座席辅助 CTI 匹配 1 条，共 26 条：解析 #01–#02、知识 #03–#07 与 #16–#20、会话与生成 #08–#15、
-v3 新增的 D06 切片查重（2 条）、语音质检 qc01/qc02/qc06，以及座席辅助 CTI 接口 01。
+座席辅助 CTI 匹配 1 条 + AI 预测 v3 接口 01 1 条，共 27 条：解析 #01–#02、知识 #03–#07 与 #16–#20、
+会话与生成 #08–#15、v3 新增的 D06 切片查重（2 条）、语音质检 qc01/qc02/qc06、座席辅助 CTI 接口 01，
+以及 AI 预测 `/v3/dec/chat`。
+
+`/v3` 契约接口（AI 预测）与 `/v1` 共用挂载开关 `CONTRACT_V1_ENABLE`，但**不带 `/v1` 前缀**：
+单独登记在 `DEC_DOMAIN_CONTROLLERS` 并收口到 `dec_router`，由 `register_api` 与 `/v1` 一起挂载。
 """
 
 from fastapi import APIRouter
@@ -17,6 +21,7 @@ from app.modules_api.kb.chat.controller import ChatRouter
 from app.modules_api.kb.duplicate.controller import DuplicateRouter
 from app.modules_api.kb.knowledge.controller import KnowledgeRouter
 from app.modules_api.kb.parse.controller import ParseRouter
+from app.modules_api.predict.dec.controller import DecRouter
 from app.modules_api.voice.qc.controller import VoiceQcRouter
 
 API_PREFIX = "/v1"
@@ -39,6 +44,14 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
     ],
 }
 
+#: `/v3` 契约接口按域登记（与 `/v1` 共用 `CONTRACT_V1_ENABLE` 开关，但不套 `/v1` 前缀）
+DEC_DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
+    "predict": [
+        # AI 预测域（/v3/dec）：接口 01 对话决策，路径严格对齐 v3 契约
+        DecRouter,
+    ],
+}
+
 
 def _build_router(controllers: list[APIRouter]) -> APIRouter:
     """把同一域下的多个 controller 收口到一个总表 Router。"""
@@ -51,3 +64,8 @@ def _build_router(controllers: list[APIRouter]) -> APIRouter:
 api_router = APIRouter(prefix=API_PREFIX)
 for _controllers in DOMAIN_CONTROLLERS.values():
     api_router.include_router(_build_router(_controllers))
+
+# /v3 契约接口不套 /v1 前缀：单独收口，由 register_api 与 api_router 一起挂载
+dec_router = APIRouter()
+for _dec_controllers in DEC_DOMAIN_CONTROLLERS.values():
+    dec_router.include_router(_build_router(_dec_controllers))

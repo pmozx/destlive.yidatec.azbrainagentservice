@@ -44,7 +44,7 @@ from app.modules_api.base.errors import (
 )
 from app.modules_api.cti.cti_match import controller as controller_module
 from app.modules_api.cti.cti_match.controller import CtiContractApiRoute, CtiRouter
-from app.modules_api.router import DOMAIN_CONTROLLERS
+from app.modules_api.router import DEC_DOMAIN_CONTROLLERS, DOMAIN_CONTROLLERS
 from tests.modules_api.cti.cti_support import (
     CATALOG_UNAVAILABLE_MESSAGE,
     CLIENT_ID,
@@ -73,8 +73,8 @@ from tests.modules_api.cti.cti_support import (
 )
 from tests.support import call
 
-#: 契约 /v1 当前实测路由总数（kb 22 + 语音质检 3 + CTI 1）
-_LIVE_ROUTE_COUNT = 26
+#: 契约当前实测路由总数（/v1：kb 22 + 语音质检 3 + CTI 1；/v3：AI 预测 1）
+_LIVE_ROUTE_COUNT = 27
 
 
 @pytest.fixture(autouse=True)
@@ -89,14 +89,15 @@ def _cti_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def test_cti_router_registered_and_route_count_log_uses_live_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """路由总表登记 cti、路由数日志按实测 26 条输出、缺密钥告警点名 cti 映射。"""
+    """路由总表登记 cti、路由数日志按实测 27 条输出、缺密钥告警点名 cti 与 /v3 映射。"""
     assert DOMAIN_CONTROLLERS["cti"] == [CtiRouter]
     assert CtiRouter.route_class is CtiContractApiRoute
     assert [route.path for route in CtiRouter.routes] == ["/tickets/cti/match"]
     assert isinstance(CtiRouter.routes[0], CtiContractApiRoute)
     live_count = sum(
         len(controller.routes)
-        for controllers in DOMAIN_CONTROLLERS.values()
+        for routers in (DOMAIN_CONTROLLERS, DEC_DOMAIN_CONTROLLERS)
+        for controllers in routers.values()
         for controller in controllers
     )
     assert live_count == _LIVE_ROUTE_COUNT
@@ -120,6 +121,7 @@ def test_cti_router_registered_and_route_count_log_uses_live_count(monkeypatch: 
     monkeypatch.setattr(settings, "CONTRACT_V1_SHARED_SECRET", "")
     register_api(FastAPI())
     assert any("cti 为 CATALOG_UNAVAILABLE" in line for line in logs.records)
+    assert any("/v3/dec 为 SERVICE_UNAVAILABLE" in line for line in logs.records)
 
 
 async def test_cti_route_not_mounted_when_contract_v1_disabled(monkeypatch: pytest.MonkeyPatch) -> None:

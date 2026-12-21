@@ -484,8 +484,8 @@ class Settings(BaseSettings):
         description="不参与审计的路径前缀：接口文档、前端产物与静态资源",
     )
     API_LOG_FORCE_PATHS: list[str] = Field(
-        default=["/v1"],
-        description="命中即忽略方法白名单的路径前缀：契约 /v1 的 GET（如 #02 轮询）也必须全量留痕",
+        default=["/v1", "/v3"],
+        description="命中即忽略方法白名单的路径前缀：契约 /v1 与 /v3 的请求均必须全量留痕",
     )
     API_LOG_USER_HEADER: str = Field(
         default="",
@@ -512,7 +512,7 @@ class Settings(BaseSettings):
 
     # ==================== 正式接入层（/v1，T1.1–T1.5，app/modules_api/base） ====================
     CONTRACT_V1_ENABLE: bool = Field(
-        default=True, description="是否挂载正式 /v1 契约路由；关闭后 /v1 完全不挂载（404）"
+        default=True, description="是否挂载正式 /v1 与 /v3 契约路由；关闭后 /v1、/v3 完全不挂载（404）"
     )
     CONTRACT_TEST_ENABLE: bool = Field(
         default=False, description="是否挂载测试辅助路由（/v1/test/*）；生产环境必须关闭"

@@ -22,8 +22,10 @@ app/modules_api/
 │   └── chat/                  # #08–#15
 ├── voice/                     # 语音质检子模块
 │   └── qc/                    # qc01–qc06
-└── cti/                       # 座席辅助 CTI 匹配子模块
-    └── cti_match/             # 接口 01 /v1/tickets/cti/match
+├── cti/                       # 座席辅助 CTI 匹配子模块
+│   └── cti_match/             # 接口 01 /v1/tickets/cti/match
+└── predict/                   # AI 预测子模块（/v3）
+    └── dec/                   # 接口 01 /v3/dec/chat
 ```
 
 协议口径只写一份：新增业务域时直接用 `base.common.make_contract_router()` 构造 Router，
@@ -38,38 +40,41 @@ from fastapi import FastAPI
 from app.config.setting import settings
 from app.core.logger import logger
 
-from .router import DOMAIN_CONTROLLERS, api_router
+from .router import DEC_DOMAIN_CONTROLLERS, DOMAIN_CONTROLLERS, api_router, dec_router
 
 
 def register_api(app: FastAPI) -> None:
-    """挂载 `/v1` 契约路由（CONTRACT_V1_ENABLE=false 时整体跳过）。
+    """挂载 `/v1`、`/v3` 契约路由（CONTRACT_V1_ENABLE=false 时整体跳过）。
 
     Args:
         app: 应用实例，路由挂到它的根上。
     """
     if not settings.CONTRACT_V1_ENABLE:
-        logger.info("==== 契约 /v1 未启用（CONTRACT_V1_ENABLE=false）====")
+        logger.info("==== 契约 /v1、/v3 未启用（CONTRACT_V1_ENABLE=false）====")
         return
 
     # FastAPI 的 include_router 是延迟挂载，api_router.routes 只有域级占位；真实路由数按各 controller 求和
     route_count = sum(
         len(controller.routes)
-        for controllers in DOMAIN_CONTROLLERS.values()
+        for routers in (DOMAIN_CONTROLLERS, DEC_DOMAIN_CONTROLLERS)
+        for controllers in routers.values()
         for controller in controllers
     )
     app.include_router(api_router)
+    app.include_router(dec_router)
     logger.info(
-        "==== 契约 /v1 已挂载：{} 条路由 client_id={} 时间窗 ±{}ms nonce TTL {}s ====",
+        "==== 契约 /v1、/v3 已挂载：{} 条路由 client_id={} 时间窗 ±{}ms nonce TTL {}s ====",
         route_count,
         settings.CONTRACT_V1_CLIENT_ID,
         settings.CONTRACT_CLOCK_SKEW_MS,
         settings.CONTRACT_NONCE_TTL_SECONDS,
     )
     if not settings.CONTRACT_V1_SHARED_SECRET.strip():
-        # 不阻断启动（其余 /api/v1 业务照常可用），但把后果写清楚：/v1 会一律 503
+        # 不阻断启动（其余 /api/v1 业务照常可用），但把后果写清楚：/v1、/v3 会一律 503
         logger.warning(
             "==== CONTRACT_V1_SHARED_SECRET 未配置：/v1 接口将返回 503"
-            "（kb/voice 为 AUTHORIZATION_UNAVAILABLE，cti 为 CATALOG_UNAVAILABLE）===="
+            "（kb/voice 为 AUTHORIZATION_UNAVAILABLE，cti 为 CATALOG_UNAVAILABLE），"
+            "/v3/dec 为 SERVICE_UNAVAILABLE ===="
         )
     if settings.CONTRACT_NONCE_TTL_SECONDS * 1000 < 2 * settings.CONTRACT_CLOCK_SKEW_MS:
         # 覆盖不足时窗口内的重放可能漏判：只告警，不改默认值（调大 TTL 属运维决策）
@@ -87,4 +92,4 @@ def register_api(app: FastAPI) -> None:
         logger.info("==== 测试辅助路由已挂载（/v1/test/*）：生产环境请关闭 CONTRACT_TEST_ENABLE ====")
 
 
-__all__ = ["DOMAIN_CONTROLLERS", "api_router", "register_api"]
+__all__ = ["DEC_DOMAIN_CONTROLLERS", "DOMAIN_CONTROLLERS", "api_router", "dec_router", "register_api"]
