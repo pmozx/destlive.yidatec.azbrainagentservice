@@ -228,5 +228,9 @@ class DecVersionMismatchError(DecDecisionError):
     """04 事实的 ``config_version`` 与请求配置版本不一致（→ ``VERSION_MISMATCH``）。"""
 
 
+class DecEventIdentityConflictError(DecDecisionError):
+    """02 回放时 04 的 ``cycle_ref`` 与首次回执不一致（→ ``IDEMPOTENCY_CONFLICT``）。"""
+
+
 class DecServiceUnavailableError(DecDecisionError):
     """其余依赖失败、结构非法或预算耗尽（→ ``SERVICE_UNAVAILABLE``）。"""

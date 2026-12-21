@@ -25,7 +25,7 @@ app/modules_api/
 ├── cti/                       # 座席辅助 CTI 匹配子模块
 │   └── cti_match/             # 接口 01 /v1/tickets/cti/match
 └── predict/                   # AI 预测子模块（/v3）
-    └── dec/                   # 接口 01 /v3/dec/chat
+    └── dec/                   # 接口 01/02 /v3/dec/chat、/v3/dec/events
 ```
 
 协议口径只写一份：新增业务域时直接用 `base.common.make_contract_router()` 构造 Router，

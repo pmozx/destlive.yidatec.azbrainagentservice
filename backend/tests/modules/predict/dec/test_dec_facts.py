@@ -526,3 +526,71 @@ async def test_config_cached_across_requests_but_facts_fetched_every_time(
     await facts_module.load_decision_inputs(CONFIG_VERSION, FACTS_REF_OPEN_FIRST)
 
     assert counts == {"config": 1, "facts": 2}
+
+
+async def test_load_facts_snapshot_only_fetches_facts_and_returns_dec_facts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """02 回放专用单拉：只调用 04，不触碰 03。"""
+
+    async def fail_config(config_version: str):
+        raise AssertionError("回放不应回查 03")
+
+    async def fake_facts(facts_ref: str):
+        return facts()
+
+    _install_fetch_stubs(monkeypatch, config_loader=fail_config, facts_loader=fake_facts)
+
+    result = await facts_module.load_facts_snapshot(FACTS_REF_OPEN_FIRST)
+
+    assert result == facts()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [DecFactsExpiredError(), DecServiceUnavailableError()],
+    ids=["facts-expired", "service-unavailable"],
+)
+async def test_load_facts_snapshot_propagates_facts_domain_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """04 单拉的领域异常原样上抛（410 / 503 由调用方映射）。"""
+
+    async def fail_config(config_version: str):
+        raise AssertionError("回放不应回查 03")
+
+    async def failing_facts(facts_ref: str):
+        raise error
+
+    _install_fetch_stubs(monkeypatch, config_loader=fail_config, facts_loader=failing_facts)
+
+    with pytest.raises(type(error)) as exc_info:
+        await facts_module.load_facts_snapshot(FACTS_REF_OPEN_FIRST)
+
+    assert exc_info.value is error
+
+
+async def test_load_facts_snapshot_budget_exhaustion_raises_service_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """04 单拉总预算耗尽时在预算时刻附近中止并归为 503。"""
+
+    async def fail_config(config_version: str):
+        raise AssertionError("回放不应回查 03")
+
+    async def slow_facts(facts_ref: str):
+        await asyncio.sleep(0.5)
+        return facts()
+
+    _install_fetch_stubs(monkeypatch, config_loader=fail_config, facts_loader=slow_facts)
+
+    started = time.perf_counter()
+    with pytest.raises(DecServiceUnavailableError):
+        await facts_module.load_facts_snapshot(
+            FACTS_REF_OPEN_FIRST,
+            budget_seconds=0.02,
+        )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.4

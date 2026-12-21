@@ -86,8 +86,8 @@ from tests.modules_api.predict.dec_support import (
 )
 from tests.support import call
 
-#: 契约路由总数（/v1 26 条 + /v3 1 条）
-_LIVE_ROUTE_COUNT = 27
+#: 契约路由总数（/v1 26 条 + /v3 2 条）
+_LIVE_ROUTE_COUNT = 28
 #: 非对象 JSON 正文的 Pydantic 固定文案
 _NON_OBJECT_MESSAGE = "Input should be a valid dictionary or object to extract fields from"
 
@@ -136,7 +136,7 @@ def test_dec_router_registered_with_v3_prefix_and_openapi(monkeypatch: pytest.Mo
     configure_dec_settings(monkeypatch)
     assert DEC_DOMAIN_CONTROLLERS["predict"] == [DecRouter]
     assert DecRouter.route_class is DecContractApiRoute
-    assert [route.path for route in DecRouter.routes] == [ENDPOINT]
+    assert [route.path for route in DecRouter.routes] == [ENDPOINT, "/v3/dec/events"]
     assert isinstance(DecRouter.routes[0], DecContractApiRoute)
     live_count = sum(
         len(controller.routes)

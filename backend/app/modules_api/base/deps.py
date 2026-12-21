@@ -281,6 +281,7 @@ async def record_receipt(
     status_code: int,
     body: BaseModel,
     tombstone: bool = False,
+    extra: dict[str, Any] | None = None,
 ) -> None:
     """登记幂等回执并**立即提交**：路由成功时必须调用。
 
@@ -298,6 +299,7 @@ async def record_receipt(
         status_code: 首次响应的状态码，回放时原样发回。
         body: 已构造好的响应模型。
         tombstone: 删除类传 `True`，台账永不清理。
+        extra: 可选的额外回执元信息（合入 `result_ref`）；默认不附加，保持既有回执形状不变。
 
     Returns:
         None: 回执已立即提交。
@@ -305,6 +307,8 @@ async def record_receipt(
     if reservation.is_replay:
         return
     result = {"status_code": int(status_code), "body": body.model_dump(mode="json")}
+    if extra:
+        result.update(extra)
     await complete(
         scope=reservation.scope,
         biz_id=reservation.biz_id,

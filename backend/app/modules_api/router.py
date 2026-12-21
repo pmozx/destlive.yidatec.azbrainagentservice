@@ -6,9 +6,9 @@
 协议基座（验签、幂等、nonce、错误体）在 ``app/modules_api/base/``；本表只登记业务域。
 
 路径 / 方法与手册 §五「接口总览」逐条对齐：kb 22 条 + 语音质检 qc01/qc02/qc06 3 条 +
-座席辅助 CTI 匹配 1 条 + AI 预测 v3 接口 01 1 条，共 27 条：解析 #01–#02、知识 #03–#07 与 #16–#20、
+座席辅助 CTI 匹配 1 条 + AI 预测 v3 接口 01/02 2 条，共 28 条：解析 #01–#02、知识 #03–#07 与 #16–#20、
 会话与生成 #08–#15、v3 新增的 D06 切片查重（2 条）、语音质检 qc01/qc02/qc06、座席辅助 CTI 接口 01，
-以及 AI 预测 `/v3/dec/chat`。
+以及 AI 预测 `/v3/dec/chat`、`/v3/dec/events`。
 
 `/v3` 契约接口（AI 预测）与 `/v1` 共用挂载开关 `CONTRACT_V1_ENABLE`，但**不带 `/v1` 前缀**：
 单独登记在 `DEC_DOMAIN_CONTROLLERS` 并收口到 `dec_router`，由 `register_api` 与 `/v1` 一起挂载。
@@ -47,7 +47,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
 #: `/v3` 契约接口按域登记（与 `/v1` 共用 `CONTRACT_V1_ENABLE` 开关，但不套 `/v1` 前缀）
 DEC_DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
     "predict": [
-        # AI 预测域（/v3/dec）：接口 01 对话决策，路径严格对齐 v3 契约
+        # AI 预测域（/v3/dec）：接口 01 对话决策与接口 02 事件决策，路径严格对齐 v3 契约
         DecRouter,
     ],
 }

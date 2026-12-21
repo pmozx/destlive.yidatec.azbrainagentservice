@@ -246,3 +246,33 @@ async def load_decision_inputs(
         )
         raise DecVersionMismatchError()
     return snapshot, facts
+
+
+async def load_facts_snapshot(
+    facts_ref: str,
+    *,
+    budget_seconds: float | None = None,
+) -> DecFacts:
+    """在总预算内实拉 04 事实快照（02 回放专用：只查 04，不查 03、不做版本校验）。
+
+    Args:
+        facts_ref: 事实快照引用（UUID）。
+        budget_seconds: 本次回查总预算（秒）；不传沿用 ``DEC_TOTAL_BUDGET_SECONDS``。
+
+    Returns:
+        DecFacts: 通过结构校验的事实快照；周期与版本比对由调用方按回放口径完成。
+
+    Raises:
+        DecFactsExpiredError: 04 返回业务码 410。
+        DecServiceUnavailableError: 其余依赖失败、响应结构非法或总预算耗尽。
+    """
+    budget = float(settings.DEC_TOTAL_BUDGET_SECONDS if budget_seconds is None else budget_seconds)
+    try:
+        return await asyncio.wait_for(_fetch_facts(facts_ref), timeout=budget)
+    except TimeoutError as exc:
+        logger.warning(
+            "预测 04 事实回查总预算耗尽：facts_ref={} budget={}s",
+            facts_ref,
+            budget,
+        )
+        raise DecServiceUnavailableError() from exc

@@ -73,8 +73,8 @@ from tests.modules_api.cti.cti_support import (
 )
 from tests.support import call
 
-#: 契约当前实测路由总数（/v1：kb 22 + 语音质检 3 + CTI 1；/v3：AI 预测 1）
-_LIVE_ROUTE_COUNT = 27
+#: 契约当前实测路由总数（/v1：kb 22 + 语音质检 3 + CTI 1；/v3：AI 预测 2）
+_LIVE_ROUTE_COUNT = 28
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +89,7 @@ def _cti_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def test_cti_router_registered_and_route_count_log_uses_live_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """路由总表登记 cti、路由数日志按实测 27 条输出、缺密钥告警点名 cti 与 /v3 映射。"""
+    """路由总表登记 cti、路由数日志按实测 28 条输出、缺密钥告警点名 cti 与 /v3 映射。"""
     assert DOMAIN_CONTROLLERS["cti"] == [CtiRouter]
     assert CtiRouter.route_class is CtiContractApiRoute
     assert [route.path for route in CtiRouter.routes] == ["/tickets/cti/match"]
