@@ -196,6 +196,32 @@ def test_chat_known_but_unrecommended_task_ref_returns_empty_cards_without_warni
     assert logs.records == []
 
 
+def test_chat_task_ref_ignored_by_engine_logs_not_found_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CHAT 引用因实例 / 节点无效被忽略的 04 任务：按任务引用不存在告警并返回空卡片。"""
+    logs = _install_logger(monkeypatch)
+    orphan_task = {
+        "task_ref": "t-orphan",
+        "journey_instance_id": "ji-missing",
+        "node_id": "welcome",
+        "completed": False,
+    }
+    tasks = [*facts_data()["tasks"], orphan_task]
+    decision = _decision(
+        snapshot(),
+        facts(facts_data(tasks=tasks)),
+        scene="CHAT",
+        message="怎么办？",
+        selected_task_ref="t-orphan",
+    )
+    assert decision["cards"] == []
+    assert logs.records == [
+        "预测 04 任务所属旅程实例无效，已忽略：task_ref=t-orphan journey_instance_id=ji-missing",
+        "预测 01 CHAT 指定的任务引用不存在：task_ref=t-orphan",
+    ]
+
+
 def test_home_ignores_selected_task_ref(monkeypatch: pytest.MonkeyPatch) -> None:
     """HOME 场景忽略 selected_task_ref，仍返回可推荐全集。"""
     logs = _install_logger(monkeypatch)

@@ -18,7 +18,7 @@ import pytest
 
 from app.config.setting import settings
 from app.core.clients import gsi_contract
-from app.core.router_class import _REDACTED
+from app.core.router_class import _REDACTED, _SENSITIVE_KEYS
 from app.core.security_signature import build_signed_headers
 from app.modules.predict.dec import config_cache
 from app.modules_api.base import deps as deps_module
@@ -151,10 +151,14 @@ def chat_payload(**overrides: Any) -> dict[str, Any]:
 
 
 def redacted_body(value: Any) -> Any:
-    """按 DEC 请求级脱敏口径递归复刻审计载荷：``message`` 键一律落掩码。"""
+    """按全局敏感键 + DEC 请求级脱敏口径递归复刻审计载荷：``message`` 与敏感键落掩码。"""
     if isinstance(value, dict):
         return {
-            key: _REDACTED if str(key).lower() == "message" else redacted_body(item)
+            key: (
+                _REDACTED
+                if str(key).lower() == "message" or str(key).lower() in _SENSITIVE_KEYS
+                else redacted_body(item)
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):

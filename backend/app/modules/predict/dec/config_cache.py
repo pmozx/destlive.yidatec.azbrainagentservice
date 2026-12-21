@@ -39,12 +39,20 @@ def _max_entries() -> int:
 
 
 def _store(key: ConfigCacheKey, snapshot: DecConfigSnapshot) -> None:
-    """写入快照并执行 LRU 淘汰（最近使用的保留，最久未用的先出）。"""
+    """写入快照并执行 LRU 淘汰（最近使用的保留，最久未用的先出，同时回收空闲锁）。
+
+    Args:
+        key: 缓存键（环境指纹三元组 + 配置版本）。
+        snapshot: 解析后的配置快照。
+    """
     _CONFIG_CACHE[key] = snapshot
     _CONFIG_CACHE.move_to_end(key)
     limit = _max_entries()
     while len(_CONFIG_CACHE) > limit:
-        _CONFIG_CACHE.popitem(last=False)
+        evicted, _ = _CONFIG_CACHE.popitem(last=False)
+        lock = _LOCKS.get(evicted)
+        if lock is not None and not lock.locked():
+            _LOCKS.pop(evicted, None)
 
 
 async def get_or_load(

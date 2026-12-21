@@ -518,8 +518,6 @@ class _Evaluator:
             self._tasks_by_instance.setdefault(instance.instance_id, {})
             self._template_first_instance.setdefault(instance.template_id, instance)
 
-        for task in self._facts.tasks:
-            self._known_task_refs.add(task.task_ref)
         seen_tasks: set[tuple[str, str]] = set()
         for task in self._facts.tasks:
             instance = accepted_by_id.get(task.journey_instance_id)
@@ -549,6 +547,7 @@ class _Evaluator:
                 continue
             seen_tasks.add(key)
             self._tasks_by_instance[instance.instance_id][task.node_id] = task
+            self._known_task_refs.add(task.task_ref)
 
     def _compute_journey_metrics(self) -> None:
         """按 D-19 计算每个接受实例的进度、完成态、当前阶段与判断原因。"""

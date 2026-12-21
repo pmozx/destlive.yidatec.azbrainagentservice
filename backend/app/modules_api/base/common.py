@@ -58,6 +58,7 @@ def make_contract_router(
     signature_log_body: bool = True,
     route_class: type[ContractApiRoute] = ContractApiRoute,
     responses: dict[int | str, dict[str, Any]] = COMMON_RESPONSES,
+    check_authorization: bool = True,
 ) -> APIRouter:
     """构造契约 Router：路由类、验签依赖与错误响应声明一次配齐。
 
@@ -70,6 +71,7 @@ def make_contract_router(
         signature_log_body: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
         route_class: 路由类；默认 `ContractApiRoute`（既有行为），需在请求进入处理链前做请求级特殊处理时传子类。
         responses: OpenAPI 错误响应声明；默认 `COMMON_RESPONSES`（既有行为），预测契约传字符串错误体声明。
+        check_authorization: 是否挂载正文 `authorization` 时效校验依赖；默认 True（既有 `/v1` 行为），`/v3` 预测契约无授权块且多余字段一律 400，传 False。
 
     Returns:
         APIRouter: 已装配契约路由类、验签/授权依赖与公共错误声明的 Router。
@@ -91,6 +93,10 @@ def make_contract_router(
         prefix=prefix,
         tags=tags,
         route_class=route_class,
-        dependencies=[Depends(signature_dependency), Depends(enforced_authorization)],
+        dependencies=(
+            [Depends(signature_dependency), Depends(enforced_authorization)]
+            if check_authorization
+            else [Depends(signature_dependency)]
+        ),
         responses=responses,
     )

@@ -133,7 +133,7 @@ def _dec_failed(request: Request, error: ContractApiError) -> Response:
 
 
 def _dec_from_status(status_code: int) -> ContractApiError:
-    """把基座异常的状态码归口到预测域错误码（≥500 → 503，401 / 409 语义保留，其余 400）。
+    """把基座异常的状态码归口到预测域错误码（≥500 / 429 → 503，404 → 配置不存在，401 / 409 语义保留，其余 400）。
 
     Args:
         status_code: 基座 `CustomException` / `HTTPException` 携带的 HTTP 状态码。
@@ -141,8 +141,10 @@ def _dec_from_status(status_code: int) -> ContractApiError:
     Returns:
         ContractApiError: 已映射状态码与契约码的预测域异常。
     """
-    if status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+    if status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR or status_code == status.HTTP_429_TOO_MANY_REQUESTS:
         return ContractApiError(SERVICE_UNAVAILABLE, retryable=True)
+    if status_code == status.HTTP_404_NOT_FOUND:
+        return ContractApiError(CONFIG_NOT_FOUND)
     if status_code == status.HTTP_401_UNAUTHORIZED:
         return ContractApiError(INVALID_SIGNATURE)
     if status_code == status.HTTP_409_CONFLICT:
@@ -215,4 +217,5 @@ DecRouter = make_contract_router(
     signature_log_body=False,
     route_class=DecContractApiRoute,
     responses=DEC_COMMON_RESPONSES,
+    check_authorization=False,
 )
