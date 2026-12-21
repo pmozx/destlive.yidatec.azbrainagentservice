@@ -1064,6 +1064,37 @@ def test_build_result_chunks_defaults_to_page_one_without_markers() -> None:
     ]
 
 
+def test_build_result_chunks_drops_marker_only_pieces() -> None:
+    """页标记紧挨结构块起头时切出的纯标记分片剥离后为空，不得占一条空切片。
+
+    真实症状（UAT 文档任务 99cfb899）：第 1 页以 ``<<<PAGE 1>>>`` + Markdown 标题起头，
+    标题强制开启新粗块，标记行被单独装成一个分片；它是首片、无法并回前一片，
+    剥离标记后 content 为空，产物第 1 页出现一条空切片。
+    """
+    marked = "<<<PAGE 1>>>\n# 标题\n\n正文。\n\n<<<PAGE 2>>>\n## 第二节\n\n第二节正文。"
+    pieces = split_text(marked, chunk_size=800, overlap=120, min_chars=120)
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert all(row["content"].strip() for row in rows)
+    assert [row["seq"] for row in rows] == list(range(1, len(rows) + 1))
+    assert [row["page_from"] for row in rows] == [1, 2]
+
+
+def test_build_result_chunks_cursor_advances_past_dropped_marker_piece() -> None:
+    """中间页的纯标记分片被丢弃时，页码游标仍按标记推进，后一片接上正确页码。"""
+    pieces = [
+        _piece(0, "<<<PAGE 4>>>\n页 4 正文。"),
+        _piece(1, "<<<PAGE 5>>>"),
+        _piece(2, "页 5 正文。"),
+    ]
+
+    rows = pipeline.build_result_chunks(pieces, enabled=True)
+
+    assert [(row["seq"], row["page_from"]) for row in rows] == [(1, 4), (2, 5)]
+    assert all(row["content"].strip() for row in rows)
+
+
 def _stub_scenes(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
     """把场景取用换成固定资产：解析用例只验编排与产物，不依赖集成库补过场景行。
 

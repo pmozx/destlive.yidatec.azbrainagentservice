@@ -160,6 +160,10 @@ def build_result_chunks(
 
     标记是定位用的脚手架：投影前必须剥离，``content`` 与向量都不能带它。
 
+    剥离后为空的片（整片只有页标记）不占 seq：页标记紧挨标题/表格/代码/公式起头时，
+    块化会把标记行切成一个独立分片，首片或前一片已接近合并上限时它无法并回前一片；
+    丢弃它但页码游标照旧前进，后续无标记分片仍落在正确页码。
+
     Args:
         pieces: 有序分片（切块策略在 ``core.rag``，本函数只做投影）。
         enabled: 调用方是否要切片；关掉时返回空列表。
@@ -177,8 +181,11 @@ def build_result_chunks(
         page_from = start_page if start_page is not None else current_page
         # 游标照旧按片内最后一个标记前进；page_to 不参与引用，收敛为 page_from
         current_page = max([page_from, *pages]) if pages else page_from
+        if not content.strip():
+            # 纯标记片（剥离后无正文）：不占 seq，但游标已按它的页标记前进
+            continue
         item: dict[str, Any] = {
-            "seq": chunk.index + 1,
+            "seq": len(rows) + 1,
             "content": content,
             "source_type": "text",
             "page_from": page_from,
