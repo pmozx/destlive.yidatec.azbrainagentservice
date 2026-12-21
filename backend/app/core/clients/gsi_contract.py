@@ -1,4 +1,4 @@
-"""GSI 契约出站收口（ADR-0013）：语音质检回调/规则目录与 CTI 目录读取只有这一个实现。
+"""GSI 契约出站收口（ADR-0013 / ADR-0017）：语音质检回调/规则目录、CTI 目录与预测 03/04 回查只有这一个实现。
 
 三条硬边界：
 
@@ -11,13 +11,16 @@
 签名与入站同源：同用 :func:`build_signed_headers`；请求正文先序列化成同一份字节，
 签名摘要与发送实体不会出现「两次序列化不一样」。签名路径支持按网关重写口径替换前缀
 （如 UAT 外部 `/gsi-test-api/` 经 Nginx 重写为 `/gsi-api/`，签名第 6 行取重写后路径）。
+预测 03/04（``dec-configs/v3/{version}`` / ``dec-facts/v3/{facts_ref}``）复用同一签名与重写口径，
+并支持调用级 ``timeout``（不传沿用 ``GSI_CONTRACT_TIMEOUT``，不改变既有函数默认行为）。
 """
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -30,6 +33,15 @@ from app.core.security_signature import build_signed_headers
 QC_RULES_PATH = "/internal/ai/qc-rules"
 QC_CALLBACK_PATH = "/internal/ai/qc-callback"
 CTI_CATALOG_PATH = "/internal/ai/cti-catalog"
+#: 预测 03 配置快照 / 04 事实快照路径前缀（后接版本或事实引用，均做路径段校验与转义）
+DEC_CONFIGS_PATH_PREFIX = "/internal/ai/dec-configs/v3/"
+DEC_FACTS_PATH_PREFIX = "/internal/ai/dec-facts/v3/"
+
+#: 预测路径段允许格式：配置版本为 64 位小写十六进制，事实引用为 UUID（防路径穿越）
+_DEC_VERSION_RE = re.compile(r"^[a-f0-9]{64}$")
+_DEC_FACTS_REF_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 #: 出站成功业务码：HTTP 2xx 且 JSON 对象外层 code 命中其一才算成功
 BUSINESS_SUCCESS_CODES: tuple[int, ...] = (200, 0)
@@ -75,14 +87,15 @@ class GsiContractError(Exception):
         self.response_body = response_body
 
 
-def build_http_client(url: str) -> httpx.AsyncClient:
+def build_http_client(url: str, timeout: float | None = None) -> httpx.AsyncClient:
     """按目标地址构造出站客户端（S2 注入缝：单测替换本函数以挂载假传输层）。
 
     Args:
         url: 目标地址，决定是否读取系统代理环境变量（内网与回环直连）。
+        timeout: 调用级出站超时（秒）；不传沿用 ``GSI_CONTRACT_TIMEOUT``。
     """
     return httpx.AsyncClient(
-        timeout=settings.GSI_CONTRACT_TIMEOUT,
+        timeout=settings.GSI_CONTRACT_TIMEOUT if timeout is None else timeout,
         trust_env=trust_env_for_url(url),
     )
 
@@ -171,12 +184,36 @@ def _retryable_business_code(code: int | None) -> bool:
     return code is not None and (code == 429 or code >= 500)
 
 
+def _dec_segment(value: str, *, pattern: re.Pattern[str], prefix: str, field: str) -> str:
+    """校验并转义 03/04 路径段，拒绝不符合约定格式的输入（防路径穿越）。
+
+    Args:
+        value: 待拼入路径的原始值（配置版本或事实引用）。
+        pattern: 允许格式的完整匹配正则。
+        prefix: 路径前缀，仅用于错误文案定位。
+        field: 字段名，仅用于错误文案定位。
+
+    Returns:
+        str: 可安全拼入 URL 路径的转义段。
+
+    Raises:
+        GsiContractError: 值不符合约定格式时拒绝拼接，不发起出站。
+    """
+    if not pattern.fullmatch(value):
+        raise GsiContractError(
+            "GSI_REQUEST_INVALID",
+            f"GSI 契约出站路径段 {field} 格式非法，拒绝拼接：{prefix}",
+        )
+    return quote(value, safe="")
+
+
 async def _send(
     method: str,
     url: str,
     body: bytes,
     *,
     client: httpx.AsyncClient | None = None,
+    timeout: float | None = None,
 ) -> GsiContractResponse:
     """签名并发送一次出站请求；失败统一翻译成 :class:`GsiContractError`，不重试。
 
@@ -188,6 +225,7 @@ async def _send(
         url: 目标地址。
         body: 已序列化的请求正文字节。
         client: 可注入的异步客户端；为空时按地址临时建一个并在返回前关闭。
+        timeout: 调用级出站超时（秒）；不传沿用 ``GSI_CONTRACT_TIMEOUT``，不改默认行为。
 
     Returns:
         GsiContractResponse: 成功响应投影（含业务码）。
@@ -208,9 +246,12 @@ async def _send(
     headers["Content-Type"] = "application/json"
 
     owns_client = client is None
+    # 工厂保持单参调用，兼容既有测试把 build_http_client 桩成 lambda url 的约定；
+    # 调用级超时在请求级覆盖，对本函数临时客户端与建客户端时设超时等价。
     http_client = client if client is not None else build_http_client(url)
+    request_kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
     try:
-        response = await http_client.request(method, url, content=body, headers=headers)
+        response = await http_client.request(method, url, content=body, headers=headers, **request_kwargs)
     except httpx.TimeoutException as exc:
         raise GsiContractError(
             "GSI_TIMEOUT",
@@ -315,6 +356,64 @@ async def get_cti_catalog(*, client: httpx.AsyncClient | None = None) -> GsiCont
     return await _send("GET", url, b"", client=client)
 
 
+async def get_dec_config(
+    version: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    timeout: float | None = None,
+) -> GsiContractResponse:
+    """读取 GSI 03 配置快照（预测 01/02 的依赖回查口）：GET + 空正文签名，不重试。
+
+    Args:
+        version: 配置版本，须为 64 位小写十六进制（校验并做路径段转义）。
+        client: 可注入的异步客户端；不传时按地址临时建一个并在返回前关闭。
+        timeout: 调用级出站超时（秒）；不传沿用 ``GSI_CONTRACT_TIMEOUT``。
+
+    Returns:
+        GsiContractResponse: 成功响应投影（含业务码与解析后的 JSON 对象）。
+
+    Raises:
+        GsiContractError: 版本格式非法、未配置服务地址/密钥、HTTP 非 2xx、业务码失败或网络超时。
+    """
+    segment = _dec_segment(
+        version,
+        pattern=_DEC_VERSION_RE,
+        prefix=DEC_CONFIGS_PATH_PREFIX,
+        field="version",
+    )
+    url = f"{_base_url()}{DEC_CONFIGS_PATH_PREFIX}{segment}"
+    return await _send("GET", url, b"", client=client, timeout=timeout)
+
+
+async def get_dec_facts(
+    facts_ref: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    timeout: float | None = None,
+) -> GsiContractResponse:
+    """读取 GSI 04 事实快照（预测 01/02 的依赖回查口）：GET + 空正文签名，不重试。
+
+    Args:
+        facts_ref: 事实引用，须为 UUID（校验并做路径段转义）。
+        client: 可注入的异步客户端；不传时按地址临时建一个并在返回前关闭。
+        timeout: 调用级出站超时（秒）；不传沿用 ``GSI_CONTRACT_TIMEOUT``。
+
+    Returns:
+        GsiContractResponse: 成功响应投影（含业务码与解析后的 JSON 对象）。
+
+    Raises:
+        GsiContractError: 事实引用格式非法、未配置服务地址/密钥、HTTP 非 2xx、业务码失败或网络超时。
+    """
+    segment = _dec_segment(
+        facts_ref,
+        pattern=_DEC_FACTS_REF_RE,
+        prefix=DEC_FACTS_PATH_PREFIX,
+        field="facts_ref",
+    )
+    url = f"{_base_url()}{DEC_FACTS_PATH_PREFIX}{segment}"
+    return await _send("GET", url, b"", client=client, timeout=timeout)
+
+
 async def post_qc_callback(
     job_id: str,
     body: Mapping[str, Any],
@@ -342,12 +441,16 @@ async def post_qc_callback(
 __all__ = [
     "BUSINESS_SUCCESS_CODES",
     "CTI_CATALOG_PATH",
+    "DEC_CONFIGS_PATH_PREFIX",
+    "DEC_FACTS_PATH_PREFIX",
     "QC_CALLBACK_PATH",
     "QC_RULES_PATH",
     "GsiContractError",
     "GsiContractResponse",
     "build_http_client",
     "get_cti_catalog",
+    "get_dec_config",
+    "get_dec_facts",
     "get_qc_rules",
     "post_qc_callback",
 ]

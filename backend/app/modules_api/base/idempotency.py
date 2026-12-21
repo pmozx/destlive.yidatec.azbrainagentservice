@@ -133,6 +133,7 @@ async def reserve(
     conflict_code: str | None = None,
     conflict_message: str | None = None,
     processing_message: str | None = None,
+    store_unavailable_code: str | None = None,
 ) -> Reservation:
     """预约幂等键：首用返回 `new`，命中已完成记录返回 `replay`，异正文/处理中直接拒绝。
 
@@ -144,6 +145,7 @@ async def reserve(
         conflict_code: 异正文 / 处理中时落的契约码；不传沿用 `IDEMPOTENCY_CONFLICT`（409）。
         conflict_message: 异正文时的文案；不传沿用默认文案。
         processing_message: 原请求仍在处理中时的文案；不传沿用默认文案。
+        store_unavailable_code: 幂等台账不可用时落的契约码；不传沿用 `INTERNAL_ERROR`（500）。
 
     Returns:
         Reservation: 预约结果；命中已完成记录时带首次回执 `result`。
@@ -151,7 +153,9 @@ async def reserve(
     try:
         outcome = await _SERVICE.reserve(scope=scope, biz_id=biz_id, body_hash=body_hash, ttl_days=ttl_days)
     except SQLAlchemyError as exc:
-        raise ContractApiError(INTERNAL_ERROR, "幂等台账暂不可用，请稍后重试。", retryable=True) from exc
+        raise ContractApiError(
+            store_unavailable_code or INTERNAL_ERROR, "幂等台账暂不可用，请稍后重试。", retryable=True
+        ) from exc
 
     if outcome.state == STATE_BODY_CONFLICT:
         _raise_conflict(scope, biz_id, conflict_message, code=conflict_code or IDEMPOTENCY_CONFLICT)
@@ -173,12 +177,15 @@ async def reserve(
     )
 
 
-async def lookup_result(*, scope: str, biz_id: str) -> dict[str, Any] | None:
+async def lookup_result(
+    *, scope: str, biz_id: str, store_unavailable_code: str | None = None
+) -> dict[str, Any] | None:
     """读取已完成幂等台账的首次结果；记录不存在或仍在处理中返回 None。
 
     Args:
         scope: 幂等域标识。
         biz_id: 幂等业务 ID。
+        store_unavailable_code: 幂等台账不可用时落的契约码；不传沿用 `INTERNAL_ERROR`（500）。
 
     Returns:
         dict[str, Any] | None: 首次回执投影；不存在或尚未完成返回 None。
@@ -186,7 +193,9 @@ async def lookup_result(*, scope: str, biz_id: str) -> dict[str, Any] | None:
     try:
         return await _SERVICE.get_result(scope=scope, biz_id=biz_id)
     except SQLAlchemyError as exc:
-        raise ContractApiError(INTERNAL_ERROR, "幂等台账暂不可用，请稍后重试。", retryable=True) from exc
+        raise ContractApiError(
+            store_unavailable_code or INTERNAL_ERROR, "幂等台账暂不可用，请稍后重试。", retryable=True
+        ) from exc
 
 
 async def complete(
@@ -238,6 +247,7 @@ async def reserve_with_verify(
     biz_id: str,
     digest: str,
     verify_existing: VerifyExisting | None,
+    store_unavailable_code: str | None = None,
 ) -> Reservation:
     """预约幂等键；回放前先确认业务行还在，否则作废台账按首次请求重跑。
 
@@ -246,16 +256,21 @@ async def reserve_with_verify(
         biz_id: 幂等业务 ID。
         digest: 正文摘要，用于判定「同 ID 是否同正文」。
         verify_existing: 可选的业务存活校验；不传时命中台账直接回放。
+        store_unavailable_code: 幂等台账不可用时落的契约码；不传沿用 `INTERNAL_ERROR`。
 
     Returns:
         Reservation: 本次预约；校验不通过时为作废重约后的新预约。
     """
-    reservation = await reserve(scope=scope, biz_id=biz_id, body_hash=digest)
+    reservation = await reserve(
+        scope=scope, biz_id=biz_id, body_hash=digest, store_unavailable_code=store_unavailable_code
+    )
     if reservation.is_replay and verify_existing is not None and not await verify_existing(biz_id):
         # 台账在、业务行没了：不回放，否则回执与业务永远脉络不对（#02 会一直 404）
         logger.warning("幂等回放目标已不存在，作废台账重新受理: scope={} biz_id={}", scope, biz_id)
         await release(scope=scope, biz_id=biz_id, body_hash=digest)
-        reservation = await reserve(scope=scope, biz_id=biz_id, body_hash=digest)
+        reservation = await reserve(
+            scope=scope, biz_id=biz_id, body_hash=digest, store_unavailable_code=store_unavailable_code
+        )
     return reservation
 
 
@@ -278,11 +293,13 @@ class IdempotencyGuard:
         verify_existing: VerifyExisting | None = None,
         extract_id: Callable[[Any], str | None] | None = None,
         digest_payload: Callable[[JsonValue], JsonValue] | None = None,
+        store_unavailable_code: str | None = None,
     ) -> None:
         self._scope = scope
         self._verify_existing = verify_existing
         self._extract_id = extract_id
         self._digest_payload = idempotency_payload if digest_payload is None else digest_payload
+        self._store_unavailable_code = store_unavailable_code
 
     async def enter(self, payload: JsonValue) -> GuardEntry:
         """受理一次写请求：抽取幂等键、算摘要并预约幂等键。
@@ -301,7 +318,11 @@ class IdempotencyGuard:
             )
         digest = canonical_json_sha256(self._digest_payload(payload))
         reservation = await reserve_with_verify(
-            scope=self._scope, biz_id=biz_id, digest=digest, verify_existing=self._verify_existing
+            scope=self._scope,
+            biz_id=biz_id,
+            digest=digest,
+            verify_existing=self._verify_existing,
+            store_unavailable_code=self._store_unavailable_code,
         )
         return GuardEntry(biz_id=biz_id, digest=digest, reservation=reservation)
 

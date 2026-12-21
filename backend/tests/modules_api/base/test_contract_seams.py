@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config.setting import settings
 from app.modules.system.idempotency import service as idempotency_service
@@ -16,10 +17,17 @@ from app.modules_api.base import common, deps, idempotency
 from app.modules_api.base.errors import (
     AUTHORIZATION_UNAVAILABLE,
     CATALOG_UNAVAILABLE,
+    CONFIG_NOT_FOUND,
     ERROR_CODE_STATUS,
+    FACTS_EXPIRED,
     IDEMPOTENCY_CONFLICT,
+    INTERNAL_ERROR,
     INVALID_REQUEST,
+    INVALID_SIGNATURE,
     RETRYABLE_CODES,
+    SERVICE_UNAVAILABLE,
+    SHORTCUT_UNAVAILABLE,
+    VERSION_MISMATCH,
     ContractApiError,
     code_for_status,
 )
@@ -38,6 +46,33 @@ def test_catalog_unavailable_code_keeps_503_default_mapping() -> None:
     assert CATALOG_UNAVAILABLE in RETRYABLE_CODES
     assert code_for_status(503) == AUTHORIZATION_UNAVAILABLE
     assert ERROR_CODE_STATUS[AUTHORIZATION_UNAVAILABLE] == 503
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_status", "expected_message", "expected_retryable"),
+    [
+        (INVALID_SIGNATURE, 401, "签名无效、已超时或 nonce 重放，请重新签名后重试。", False),
+        (CONFIG_NOT_FOUND, 404, "配置版本不存在。", False),
+        (VERSION_MISMATCH, 409, "配置版本与事实版本不一致。", False),
+        (FACTS_EXPIRED, 410, "事实快照已过期或不存在，请刷新事实后重试。", False),
+        (SERVICE_UNAVAILABLE, 503, "依赖服务暂不可用，请稍后重试。", True),
+        (SHORTCUT_UNAVAILABLE, 503, "外部机器人尚未开通。", False),
+    ],
+)
+def test_dec_error_code_contract_mapping(
+    code: str,
+    expected_status: int,
+    expected_message: str,
+    expected_retryable: bool,
+) -> None:
+    """预测六码：状态码、默认文案与可重试标记符合契约（仅 SERVICE_UNAVAILABLE 可重试）。"""
+    exc = ContractApiError(code)
+
+    assert ERROR_CODE_STATUS[code] == expected_status
+    assert exc.status_code == expected_status
+    assert exc.message == expected_message
+    assert exc.retryable is expected_retryable
+    assert (code in RETRYABLE_CODES) is expected_retryable
 
 
 def test_contract_router_default_keeps_verified_signature_dependency() -> None:
@@ -77,6 +112,7 @@ async def test_contract_router_forwards_signature_specialization(monkeypatch: py
         {
             "unavailable_code": CATALOG_UNAVAILABLE,
             "unavailable_message": "开单目录暂不可用（特化）",
+            "unauthorized_code": None,
             "log_body_on_failure": False,
         }
     ]
@@ -89,10 +125,53 @@ async def test_contract_router_forwards_signature_specialization(monkeypatch: py
         {
             "unavailable_code": None,
             "unavailable_message": None,
+            "unauthorized_code": None,
             "log_body_on_failure": False,
         }
     ]
     assert router.dependencies[0].dependency is sentinel
+
+
+def test_contract_router_forwards_unauthorized_code_and_custom_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预测特化：未授权码传给验签工厂，自定义响应声明与路由类装到 Router。"""
+    captured: list[dict[str, object]] = []
+
+    async def sentinel() -> None:
+        return None
+
+    def fake_factory(**kwargs: object) -> Callable[..., Awaitable[SignatureMaterial]]:
+        captured.append(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(common, "make_verified_signature", fake_factory)
+    custom_responses = {401: {"description": "预测字符串错误体（INVALID_SIGNATURE）"}}
+
+    class _CustomRoute(common.ContractApiRoute):
+        """仅用于验证预测路由类透传的路由类子类。"""
+
+    router = common.make_contract_router(
+        prefix="/v3/dec",
+        tags=["predict"],
+        signature_unavailable_code=SERVICE_UNAVAILABLE,
+        signature_unauthorized_code=INVALID_SIGNATURE,
+        signature_log_body=False,
+        route_class=_CustomRoute,
+        responses=custom_responses,
+    )
+
+    assert captured == [
+        {
+            "unavailable_code": SERVICE_UNAVAILABLE,
+            "unavailable_message": None,
+            "unauthorized_code": INVALID_SIGNATURE,
+            "log_body_on_failure": False,
+        }
+    ]
+    assert router.dependencies[0].dependency is sentinel
+    assert router.route_class is _CustomRoute
+    assert router.responses == custom_responses
 
 
 class _FakeLedgerService:
@@ -116,6 +195,51 @@ def _patch_service(
     service = _FakeLedgerService(outcomes)
     monkeypatch.setattr(idempotency, "_SERVICE", service)
     return service
+
+
+class _BrokenLedgerService:
+    """台账服务桩：预约与查询均抛 SQLAlchemyError，模拟数据库不可用。"""
+
+    async def reserve(self, **kwargs: object) -> IdempotencyOutcome:
+        raise SQLAlchemyError("ledger down")
+
+    async def get_result(self, **kwargs: object) -> dict[str, object] | None:
+        raise SQLAlchemyError("ledger down")
+
+
+async def test_store_unavailable_code_defaults_to_internal_and_honors_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """幂等台账不可用：不传码仍 500 INTERNAL_ERROR，传 SERVICE_UNAVAILABLE 则 503 且可重试。"""
+    monkeypatch.setattr(idempotency, "_SERVICE", _BrokenLedgerService())
+
+    with pytest.raises(ContractApiError) as default_reserve:
+        await idempotency.reserve(scope="request", biz_id="req-1", body_hash="h1")
+    assert default_reserve.value.code == INTERNAL_ERROR
+    assert default_reserve.value.status_code == 500
+    assert default_reserve.value.retryable is True
+
+    with pytest.raises(ContractApiError) as override_reserve:
+        await idempotency.reserve(
+            scope="request", biz_id="req-1", body_hash="h1", store_unavailable_code=SERVICE_UNAVAILABLE
+        )
+    assert override_reserve.value.code == SERVICE_UNAVAILABLE
+    assert override_reserve.value.status_code == 503
+    assert override_reserve.value.retryable is True
+    assert override_reserve.value.message == "幂等台账暂不可用，请稍后重试。"
+
+    with pytest.raises(ContractApiError) as default_lookup:
+        await idempotency.lookup_result(scope="request", biz_id="req-1")
+    assert default_lookup.value.code == INTERNAL_ERROR
+    assert default_lookup.value.status_code == 500
+
+    with pytest.raises(ContractApiError) as override_lookup:
+        await idempotency.lookup_result(
+            scope="request", biz_id="req-1", store_unavailable_code=SERVICE_UNAVAILABLE
+        )
+    assert override_lookup.value.code == SERVICE_UNAVAILABLE
+    assert override_lookup.value.status_code == 503
+    assert override_lookup.value.retryable is True
 
 
 async def test_reserve_default_conflict_and_processing_stay_409(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,19 +407,41 @@ async def test_make_verified_signature_forwards_specialization(monkeypatch: pyte
     dependency = deps.make_verified_signature(
         unavailable_code=CATALOG_UNAVAILABLE,
         unavailable_message="开单目录暂不可用（特化）",
+        unauthorized_code=INVALID_SIGNATURE,
         log_body_on_failure=False,
     )
     await dependency(make_request())
     assert captured[-1]["unavailable_code"] == CATALOG_UNAVAILABLE
     assert captured[-1]["unavailable_message"] == "开单目录暂不可用（特化）"
+    assert captured[-1]["unauthorized_code"] == INVALID_SIGNATURE
     assert captured[-1]["log_body_on_failure"] is False
     assert captured[-1]["check_nonce"] == deps.nonce_store.register
 
     await deps.verified_signature(make_request())
     assert captured[-1]["unavailable_code"] is None
     assert captured[-1]["unavailable_message"] is None
+    assert captured[-1]["unauthorized_code"] is None
     assert captured[-1]["log_body_on_failure"] is True
     assert captured[-1]["check_nonce"] == deps.nonce_store.register
+
+
+def test_idempotent_guard_forwards_store_unavailable_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """幂等依赖工厂把台账不可用码透传给 IdempotencyGuard，默认值为 None。"""
+    captured: list[dict[str, object]] = []
+
+    class _FakeGuard:
+        def __init__(self, scope: str, **kwargs: object) -> None:
+            captured.append({"scope": scope, **kwargs})
+
+    monkeypatch.setattr(deps, "IdempotencyGuard", _FakeGuard)
+
+    deps.idempotent_guard("request", store_unavailable_code=SERVICE_UNAVAILABLE)
+    deps.idempotent_guard("event")
+
+    assert captured[0]["scope"] == "request"
+    assert captured[0]["store_unavailable_code"] == SERVICE_UNAVAILABLE
+    assert captured[1]["scope"] == "event"
+    assert captured[1]["store_unavailable_code"] is None
 
 
 def test_contract_router_forwards_route_class() -> None:

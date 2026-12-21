@@ -54,8 +54,10 @@ def make_contract_router(
     tags: list[str],
     signature_unavailable_code: str | None = None,
     signature_unavailable_message: str | None = None,
+    signature_unauthorized_code: str | None = None,
     signature_log_body: bool = True,
     route_class: type[ContractApiRoute] = ContractApiRoute,
+    responses: dict[int | str, dict[str, Any]] = COMMON_RESPONSES,
 ) -> APIRouter:
     """构造契约 Router：路由类、验签依赖与错误响应声明一次配齐。
 
@@ -64,8 +66,10 @@ def make_contract_router(
         tags: OpenAPI 标签列表。
         signature_unavailable_code: 验签不可用（缺密钥 / 防重放台账不可用）时落的契约码；不传沿用默认 `AUTHORIZATION_UNAVAILABLE`。
         signature_unavailable_message: 与 `signature_unavailable_code` 配套的文案；不传时内置码取默认话术。
+        signature_unauthorized_code: 验签失败或 nonce 重放时落的契约码；不传沿用默认 `UNAUTHORIZED`。
         signature_log_body: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
         route_class: 路由类；默认 `ContractApiRoute`（既有行为），需在请求进入处理链前做请求级特殊处理时传子类。
+        responses: OpenAPI 错误响应声明；默认 `COMMON_RESPONSES`（既有行为），预测契约传字符串错误体声明。
 
     Returns:
         APIRouter: 已装配契约路由类、验签/授权依赖与公共错误声明的 Router。
@@ -74,11 +78,13 @@ def make_contract_router(
     if (
         signature_unavailable_code is not None
         or signature_unavailable_message is not None
+        or signature_unauthorized_code is not None
         or not signature_log_body
     ):
         signature_dependency = make_verified_signature(
             unavailable_code=signature_unavailable_code,
             unavailable_message=signature_unavailable_message,
+            unauthorized_code=signature_unauthorized_code,
             log_body_on_failure=signature_log_body,
         )
     return APIRouter(
@@ -86,5 +92,5 @@ def make_contract_router(
         tags=tags,
         route_class=route_class,
         dependencies=[Depends(signature_dependency), Depends(enforced_authorization)],
-        responses=COMMON_RESPONSES,
+        responses=responses,
     )

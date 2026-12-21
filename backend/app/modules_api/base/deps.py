@@ -52,28 +52,28 @@ from .idempotency import (
 from .nonce import nonce_store
 from .signature import SecurityTrace, SignatureMaterial, verify_authorization, verify_request
 
-# 签名原文口径写在 `X-AI-Signature` 的说明里：Swagger 上看不到模块 docstring，
-# 而签名最常被问的就是「这个 hex 怎么算」。文字本身与 POC 共用一份（`security_signature`），
-# 只有失败码的大小写口径不同。
-_SIGNATURE_RULE = signature_rule_doc(unauthorized_code="UNAUTHORIZED")
-
-
 def make_verified_signature(
     *,
     unavailable_code: str | None = None,
     unavailable_message: str | None = None,
+    unauthorized_code: str | None = None,
     log_body_on_failure: bool = True,
 ) -> Callable[..., Awaitable[SignatureMaterial]]:
-    """生成契约验签依赖：可传特化的不可用码/文案与关闭 DEBUG 正文打印（默认沿用现行为）。
+    """生成契约验签依赖：可传特化的不可用码/未授权码/文案与关闭 DEBUG 正文打印（默认沿用现行为）。
 
     Args:
         unavailable_code: 缺密钥或 nonce 台账不可用时落的契约码；不传沿用 ``AUTHORIZATION_UNAVAILABLE``。
         unavailable_message: 与 ``unavailable_code`` 配套的文案；不传时内置码取默认话术。
+        unauthorized_code: 验签失败或 nonce 重放时落的契约码；不传沿用 ``UNAUTHORIZED``。
         log_body_on_failure: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
 
     Returns:
         Callable[..., Awaitable[SignatureMaterial]]: 可直接交给 ``Depends()`` 的验签依赖。
     """
+    # 签名原文口径写在 `X-AI-Signature` 的说明里：Swagger 上看不到模块 docstring，
+    # 而签名最常被问的就是「这个 hex 怎么算」。文字本身与 POC 共用一份（`security_signature`），
+    # 失败码随特化参数同步，默认仍为 `UNAUTHORIZED`。
+    signature_rule = signature_rule_doc(unauthorized_code=unauthorized_code or "UNAUTHORIZED")
 
     async def dependency(
         request: Request,
@@ -113,7 +113,7 @@ def make_verified_signature(
             str | None,
             Header(
                 alias=HEADER_SIGNATURE,
-                description=_SIGNATURE_RULE,
+                description=signature_rule,
                 examples=["9d1c0f4a7b2e6c8d5a3f1e9b7c4d2a0f8e6c4b2a1d9f7e5c3b1a9f7e5c3b1a9f"],
             ),
         ] = None,
@@ -159,6 +159,7 @@ def make_verified_signature(
             payload=payload,
             flush=flush,
             check_nonce=nonce_store.register,
+            unauthorized_code=unauthorized_code,
             unavailable_code=unavailable_code,
             unavailable_message=unavailable_message,
             log_body_on_failure=log_body_on_failure,
@@ -195,6 +196,7 @@ def idempotent_guard(
     verify_existing: VerifyExisting | None = None,
     extract_id: Callable[[Any], str | None] | None = None,
     digest_payload: Callable[[JsonValue], JsonValue] | None = None,
+    store_unavailable_code: str | None = None,
 ) -> Callable[[Request], AsyncGenerator[Reservation, None]]:
     """按幂等域生成依赖：预约 → 交给路由 → 成功登记结果 / 失败释放。
 
@@ -216,6 +218,7 @@ def idempotent_guard(
         verify_existing: 可选的回放前存活校验；返回 False 时作废台账、按首次请求重新受理。
         extract_id: 可选的自定义幂等键抽取器（批量接口的幂等键不在顶层）；不传时按 scope 从固定的 job_id / request_id / event_id 字段取。
         digest_payload: 可选的摘要前正文变换；不传时用 ``idempotency_payload`` 剔除通用时效字段，传了则由它完全接管归一化。
+        store_unavailable_code: 幂等台账不可用时落的契约码；不传沿用 ``INTERNAL_ERROR``。
 
     Returns:
         Callable[[Request], AsyncGenerator[Reservation, None]]: 可直接交给 ``Depends()`` 的依赖。
@@ -226,6 +229,7 @@ def idempotent_guard(
         verify_existing=verify_existing,
         extract_id=extract_id,
         digest_payload=idempotency_payload if digest_payload is None else digest_payload,
+        store_unavailable_code=store_unavailable_code,
     )
 
     async def dependency(request: Request) -> AsyncGenerator[Reservation, None]:

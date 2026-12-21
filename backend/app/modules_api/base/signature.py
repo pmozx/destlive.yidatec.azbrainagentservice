@@ -116,11 +116,19 @@ def body_meta(payload: object) -> tuple[str | None, str | None]:
         str(user_id) if user_id not in (None, "") else None,
     )
 
-def _as_contract_error(exc: SignatureCheckError) -> ContractApiError:
-    """验签失败归口：密钥未配置是「服务不可用」，其余一律 401 `UNAUTHORIZED`。"""
+def _as_contract_error(exc: SignatureCheckError, *, unauthorized_code: str | None = None) -> ContractApiError:
+    """验签失败归口：密钥未配置是「服务不可用」，其余一律 401（默认 `UNAUTHORIZED`）。
+
+    Args:
+        exc: 安全层抛出的验签检查异常。
+        unauthorized_code: 验签失败时落的契约码；不传沿用 ``UNAUTHORIZED``。
+
+    Returns:
+        ContractApiError: 已映射状态码与默认文案的契约异常。
+    """
     if exc.reason is SignatureFailure.SECRET_NOT_CONFIGURED:
         return ContractApiError(AUTHORIZATION_UNAVAILABLE, exc.message)
-    return ContractApiError(UNAUTHORIZED, exc.message)
+    return ContractApiError(unauthorized_code or UNAUTHORIZED, exc.message)
 
 
 def parse_signature_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -142,11 +150,24 @@ def verify_signature(
     client_id: str | None = None,
     clock_skew_ms: int | None = None,
     current_ms: int | None = None,
+    unauthorized_code: str | None = None,
 ) -> SignatureMaterial:
     """按契约顺序验签：缺头 → 版本/客户端 → 时间窗 → nonce 格式 → 签名比对。
 
     **不含 nonce 防重放**：那一步要落库原子登记，见 `nonce.NonceStore.register`。
     先验签再登记，否则伪造请求可以抢占合法 nonce。
+
+    Args:
+        headers: 原始请求头。
+        method: 大写 HTTP 方法，参与签名原文拼装。
+        path: 原始请求路径（含契约前缀）。
+        query: 未解码的查询字符串，无查询串时为空串。
+        body: 原始请求体字节。
+        secret: 共享密钥；不传沿用配置值。
+        client_id: 认可的调用方标识；不传沿用配置值。
+        clock_skew_ms: 时间戳容许窗口（毫秒）；不传沿用配置值。
+        current_ms: 本次请求的判定时刻（Unix 毫秒）；不传时取当前时间。
+        unauthorized_code: 验签失败时落的契约码；不传沿用 ``UNAUTHORIZED``。
     """
     try:
         verified: VerifiedSignature = check_signature(
@@ -161,7 +182,7 @@ def verify_signature(
             current_ms=current_ms,
         )
     except SignatureCheckError as exc:
-        raise _as_contract_error(exc) from exc
+        raise _as_contract_error(exc, unauthorized_code=unauthorized_code) from exc
 
     return SignatureMaterial(
         client_id=verified.client_id,
@@ -185,6 +206,7 @@ async def verify_request(
     flush: Callable[[SecurityTrace], None],
     check_nonce: Callable[..., Awaitable[bool]] | None = None,
     current_ms: int | None = None,
+    unauthorized_code: str | None = None,
     unavailable_code: str | None = None,
     unavailable_message: str | None = None,
     log_body_on_failure: bool = True,
@@ -204,6 +226,7 @@ async def verify_request(
         flush: 每次留痕变化时的回写回调，保证失败点之前的进度不丢。
         check_nonce: nonce 原子登记器；不传时用模块单例 ``nonce_store.register``。
         current_ms: 本次请求的判定时刻（Unix 毫秒）；不传时取当前时间。
+        unauthorized_code: 验签失败与 nonce 重放时落的契约码；不传沿用 ``UNAUTHORIZED``。
         unavailable_code: 缺密钥或 nonce 台账不可用时落的契约码；不传沿用 ``AUTHORIZATION_UNAVAILABLE``。
         unavailable_message: 与 ``unavailable_code`` 配套的不可用文案；不传时内置码取默认文案。
         log_body_on_failure: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
@@ -240,6 +263,7 @@ async def verify_request(
             query=query,
             body=body,
             current_ms=current,
+            unauthorized_code=unauthorized_code,
         )
     except ContractApiError as exc:
         record.signature_result = SIGNATURE_FAILED
@@ -289,10 +313,11 @@ async def verify_request(
         raise
 
     if not first_use:
+        replay_code = unauthorized_code or UNAUTHORIZED
         record.nonce_state = NONCE_REUSED
-        record.failure_code = UNAUTHORIZED
+        record.failure_code = replay_code
         flush(trace)
-        raise ContractApiError(UNAUTHORIZED, "nonce 已使用（疑似重放请求），请重新生成。", request_id=request_id)
+        raise ContractApiError(replay_code, "nonce 已使用（疑似重放请求），请重新生成。", request_id=request_id)
 
     record.nonce_state = NONCE_FIRST_USE
     flush(trace)

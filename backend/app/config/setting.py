@@ -537,7 +537,11 @@ class Settings(BaseSettings):
         default="", description="签名路径前缀替换目标；须与 FROM 成对配置"
     )
     GSI_CONTRACT_TIMEOUT: float = Field(
-        default=10.0, description="GSI 出站请求超时（秒）：语音质检回调/规则目录与 CTI 目录拉取共用"
+        default=10.0,
+        description=(
+            "GSI 出站请求超时（秒）：语音质检回调/规则目录与 CTI 目录拉取共用默认值；"
+            "预测 03/04 出站传调用级 DEC_HTTP_TIMEOUT_SECONDS 覆盖"
+        ),
     )
     QC_RULE_CATALOG_TTL: float = Field(
         default=5.0, description="qc04 规则目录进程内共享快照有效期（秒）；<=0 表示每次拉取"
@@ -570,6 +574,28 @@ class Settings(BaseSettings):
     )
     CTI_MATCH_TIMEOUT_SECONDS: float = Field(
         default=2.5, description="CTI 在线匹配整体预算（秒），超时映射为目录不可用"
+    )
+
+    # ==================== AI 预测（DEC）（ADR-0017：/v3/dec 与 03/04 出站） ====================
+    # 挂载开关共用 CONTRACT_V1_ENABLE，不新增 DEC_ENABLE（Q4）；入站验签复用 CONTRACT_V1_* 与
+    # GSI_CONTRACT_*，新增的只是 03/04 出站预算、缓存上限与话术场景超时。
+    DEC_HTTP_TIMEOUT_SECONDS: float = Field(
+        default=5.0, description="预测 03/04 单次出站超时（秒）；调用级 timeout 覆盖 GSI_CONTRACT_TIMEOUT"
+    )
+    DEC_HTTP_MAX_RETRIES: int = Field(
+        default=2, description="预测 03/04 总预算内再试次数（仅网络/超时/5xx/429 等暂时性失败）"
+    )
+    DEC_HTTP_RETRY_BACKOFF_SECONDS: float = Field(
+        default=0.2, description="预测 03/04 重试退避基数（秒），按指数退避递增"
+    )
+    DEC_TOTAL_BUDGET_SECONDS: float = Field(
+        default=10.0, description="预测单次请求出站与话术生成总预算（秒）"
+    )
+    DEC_CONFIG_CACHE_MAX_ENTRIES: int = Field(
+        default=32, description="预测 03 配置快照进程内缓存上限（LRU 淘汰）"
+    )
+    DEC_ANSWER_TIMEOUT: float = Field(
+        default=30.0, description="预测话术生成场景 dec-answer 的超时预算（秒）"
     )
 
     @model_validator(mode="after")

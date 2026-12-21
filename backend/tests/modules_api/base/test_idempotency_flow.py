@@ -7,7 +7,7 @@
 import pytest
 
 from app.modules_api.base import idempotency
-from app.modules_api.base.errors import INVALID_REQUEST, ContractApiError
+from app.modules_api.base.errors import INVALID_REQUEST, SERVICE_UNAVAILABLE, ContractApiError
 from app.modules_api.base.idempotency import IdempotencyGuard, Reservation
 from app.utils.common_util import canonical_json_sha256
 
@@ -56,7 +56,17 @@ async def test_enter_extracts_key_and_digests_payload(monkeypatch: pytest.Monkey
     assert entry.biz_id == _JOB_ID
     assert entry.digest == expected_digest
     assert not entry.reservation.is_replay
-    assert events == [("reserve", {"scope": "job", "biz_id": _JOB_ID, "body_hash": expected_digest})]
+    assert events == [
+        (
+            "reserve",
+            {
+                "scope": "job",
+                "biz_id": _JOB_ID,
+                "body_hash": expected_digest,
+                "store_unavailable_code": None,
+            },
+        )
+    ]
 
 
 async def test_enter_honors_custom_extractor_and_digest(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,3 +154,21 @@ async def test_settle_releases_when_failed_or_result_missing(monkeypatch: pytest
         {"scope": "job", "biz_id": _JOB_ID, "body_hash": second.digest},
     ]
     assert not any(name == "complete" for name, _ in events)
+
+
+async def test_enter_forwards_store_unavailable_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """特化台账不可用码：Guard 受理时原样透传给预约。"""
+    events = _patch_ledger(monkeypatch, [("new", None)])
+    guard = IdempotencyGuard("request", store_unavailable_code=SERVICE_UNAVAILABLE)
+
+    entry = await guard.enter({"request_id": "req-1"})
+
+    assert events[0] == (
+        "reserve",
+        {
+            "scope": "request",
+            "biz_id": "req-1",
+            "body_hash": entry.digest,
+            "store_unavailable_code": SERVICE_UNAVAILABLE,
+        },
+    )

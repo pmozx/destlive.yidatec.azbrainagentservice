@@ -332,3 +332,167 @@ async def test_get_cti_catalog_missing_secret_fails_before_request(monkeypatch: 
     assert excinfo.value.code == "GSI_CONTRACT_NOT_CONFIGURED"
     assert excinfo.value.retryable is False
     assert calls == []
+
+
+async def test_get_dec_config_signs_rewritten_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """03 配置快照：GET + 空正文，版本段入路径，签名按重写口径；调用级超时生效。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    version = "a" * 64
+    captured: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"code": 200, "msg": "success", "data": {"timezone": "Asia/Shanghai"}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        response = await gsi_contract.get_dec_config(version, client=client, timeout=2.5)
+    finally:
+        await client.aclose()
+
+    assert gsi_contract.DEC_CONFIGS_PATH_PREFIX == "/internal/ai/dec-configs/v3/"
+    assert "DEC_CONFIGS_PATH_PREFIX" in gsi_contract.__all__
+    assert "get_dec_config" in gsi_contract.__all__
+    assert response.status_code == 200
+    assert response.business_code == 200
+    sent = captured[0]
+    assert sent.method == "GET"
+    assert sent.content == b""
+    assert str(sent.url) == f"{BASE_URL}/internal/ai/dec-configs/v3/{version}"
+    assert sent.headers[HEADER_SIGNATURE] == _expected_signature(
+        sent, signed_path=f"/gsi-api/internal/ai/dec-configs/v3/{version}", body=b""
+    )
+    request_timeout = sent.extensions.get("timeout")
+    assert isinstance(request_timeout, dict)
+    assert request_timeout["read"] == 2.5
+
+
+async def test_get_dec_facts_signs_rewritten_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """04 事实快照：UUID 路径段 + GET 空正文，签名按重写口径。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    facts_ref = "550e8400-e29b-41d4-a716-446655440000"
+    captured: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"code": 200, "msg": "success", "data": {"config_version": "a" * 64}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        response = await gsi_contract.get_dec_facts(facts_ref, client=client)
+    finally:
+        await client.aclose()
+
+    assert gsi_contract.DEC_FACTS_PATH_PREFIX == "/internal/ai/dec-facts/v3/"
+    assert "DEC_FACTS_PATH_PREFIX" in gsi_contract.__all__
+    assert "get_dec_facts" in gsi_contract.__all__
+    assert response.business_code == 200
+    sent = captured[0]
+    assert sent.method == "GET"
+    assert sent.content == b""
+    assert str(sent.url) == f"{BASE_URL}/internal/ai/dec-facts/v3/{facts_ref}"
+    assert sent.headers[HEADER_SIGNATURE] == _expected_signature(
+        sent, signed_path=f"/gsi-api/internal/ai/dec-facts/v3/{facts_ref}", body=b""
+    )
+
+
+async def test_dec_queries_reject_invalid_path_segments_without_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """路径段不符合约定格式（含路径穿越、大写版本、非 UUID）：直接拒绝且不出站。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"code": 200, "data": {}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        for bad_version in ("../dec-facts/v3/x", "A" * 64):
+            with pytest.raises(gsi_contract.GsiContractError) as config_error:
+                await gsi_contract.get_dec_config(bad_version, client=client)
+            assert config_error.value.code == "GSI_REQUEST_INVALID"
+            assert config_error.value.retryable is False
+
+        for bad_ref in ("not-a-uuid", "550e8400-e29b-41d4-a716-446655440000/../x"):
+            with pytest.raises(gsi_contract.GsiContractError) as facts_error:
+                await gsi_contract.get_dec_facts(bad_ref, client=client)
+            assert facts_error.value.code == "GSI_REQUEST_INVALID"
+    finally:
+        await client.aclose()
+
+    assert calls == []
+
+
+async def test_get_dec_facts_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """04 出站失败：按既有分类抛出可重试错误，但发送函数自身不重试。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(503, json={"code": 503, "msg": "upstream down"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        with pytest.raises(gsi_contract.GsiContractError) as excinfo:
+            await gsi_contract.get_dec_facts(
+                "550e8400-e29b-41d4-a716-446655440000", client=client, timeout=5.0
+            )
+    finally:
+        await client.aclose()
+
+    assert excinfo.value.code == "GSI_HTTP_503"
+    assert excinfo.value.retryable is True
+    assert len(calls) == 1
+
+
+async def test_build_http_client_timeout_override_and_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """客户端工厂：调用级超时覆盖默认值，不传沿用 GSI_CONTRACT_TIMEOUT。"""
+    monkeypatch.setattr(settings, "GSI_CONTRACT_TIMEOUT", 10.0)
+    default_client = gsi_contract.build_http_client(BASE_URL)
+    custom_client = gsi_contract.build_http_client(BASE_URL, timeout=5.0)
+    try:
+        assert default_client.timeout == httpx.Timeout(10.0)
+        assert custom_client.timeout == httpx.Timeout(5.0)
+    finally:
+        await default_client.aclose()
+        await custom_client.aclose()
+
+
+async def test_dec_query_passes_call_timeout_to_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """不注入 client 时：工厂保持单参兼容，调用级 timeout 落到请求上，不传则沿用默认。"""
+    _configure(monkeypatch, source="", target="")
+    factory_urls: list[str] = []
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"code": 200, "data": {}})
+
+    def _factory(url: str) -> httpx.AsyncClient:
+        factory_urls.append(url)
+        return httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+
+    monkeypatch.setattr(gsi_contract, "build_http_client", _factory)
+
+    await gsi_contract.get_dec_config("b" * 64, timeout=1.5)
+    await gsi_contract.get_dec_facts("550e8400-e29b-41d4-a716-446655440000")
+
+    assert len(factory_urls) == 2
+    assert len(calls) == 2
+    assert calls[0].extensions["timeout"]["read"] == 1.5
+    # 未传调用级 timeout：不覆盖客户端默认超时（桩客户端为 httpx 默认 5.0 秒）
+    assert calls[1].extensions["timeout"]["read"] == 5.0
+
+
+def test_dec_settings_defaults_are_pinned() -> None:
+    """DEC 六键默认值固定，不新增 DEC_ENABLE；出站超时描述补预测口径。"""
+    fields = Settings.model_fields
+    assert fields["DEC_HTTP_TIMEOUT_SECONDS"].default == 5.0
+    assert fields["DEC_HTTP_MAX_RETRIES"].default == 2
+    assert fields["DEC_HTTP_RETRY_BACKOFF_SECONDS"].default == 0.2
+    assert fields["DEC_TOTAL_BUDGET_SECONDS"].default == 10.0
+    assert fields["DEC_CONFIG_CACHE_MAX_ENTRIES"].default == 32
+    assert fields["DEC_ANSWER_TIMEOUT"].default == 30.0
+    assert "DEC_ENABLE" not in fields
+    assert "预测" in (fields["GSI_CONTRACT_TIMEOUT"].description or "")

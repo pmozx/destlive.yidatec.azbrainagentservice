@@ -17,7 +17,14 @@ from app.modules_api.base.audit import (
     SIGNATURE_PASSED,
     SIGNATURE_SKIPPED,
 )
-from app.modules_api.base.errors import AUTHORIZATION_UNAVAILABLE, CATALOG_UNAVAILABLE, UNAUTHORIZED, ContractApiError
+from app.modules_api.base.errors import (
+    AUTHORIZATION_UNAVAILABLE,
+    CATALOG_UNAVAILABLE,
+    INVALID_SIGNATURE,
+    SERVICE_UNAVAILABLE,
+    UNAUTHORIZED,
+    ContractApiError,
+)
 from app.modules_api.base.signature import SecurityTrace, SignatureMaterial, VerifiedRequest, body_meta
 
 _HEADERS = {
@@ -58,6 +65,7 @@ async def _verify(
     body: bytes = b"{}",
     unavailable_code: str | None = None,
     unavailable_message: str | None = None,
+    unauthorized_code: str | None = None,
     log_body_on_failure: bool = True,
 ) -> VerifiedRequest:
     """以固定输入调用 ``verify_request``；桩由各用例自己装。"""
@@ -73,6 +81,7 @@ async def _verify(
         current_ms=_NOW_MS,
         unavailable_code=unavailable_code,
         unavailable_message=unavailable_message,
+        unauthorized_code=unauthorized_code,
         log_body_on_failure=log_body_on_failure,
     )
 
@@ -141,6 +150,97 @@ async def test_reused_nonce_rejected_with_trace(monkeypatch: pytest.MonkeyPatch)
     assert snapshots[-1]["signature_result"] == SIGNATURE_PASSED
     assert snapshots[-1]["nonce_state"] == NONCE_REUSED
     assert snapshots[-1]["failure_code"] == UNAUTHORIZED
+
+
+async def test_reused_nonce_uses_custom_unauthorized_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """特化未授权码：nonce 重放的异常码与留痕失败码同步改为传入码。"""
+    monkeypatch.setattr(signature.settings, "CONTRACT_V1_SHARED_SECRET", "test-secret")
+    monkeypatch.setattr(signature, "verify_signature", lambda *_a, **_k: _material())
+
+    async def _reused(**_kwargs: object) -> bool:
+        return False
+
+    snapshots, flush = _collect()
+
+    with pytest.raises(ContractApiError) as exc_info:
+        await _verify(flush=flush, check_nonce=_reused, unauthorized_code=INVALID_SIGNATURE)
+
+    assert exc_info.value.code == INVALID_SIGNATURE
+    assert exc_info.value.status_code == 401
+    assert snapshots[-1]["nonce_state"] == NONCE_REUSED
+    assert snapshots[-1]["failure_code"] == INVALID_SIGNATURE
+
+
+async def test_verify_request_forwards_unauthorized_code_to_verify_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验签失败：unauthorized_code 透传给 verify_signature，失败码与留痕同步。"""
+    monkeypatch.setattr(signature.settings, "CONTRACT_V1_SHARED_SECRET", "test-secret")
+    received: list[str | None] = []
+
+    def _reject(*_args: object, **kwargs: object) -> SignatureMaterial:
+        code = kwargs.get("unauthorized_code")
+        received.append(code if isinstance(code, str) else None)
+        raise ContractApiError(INVALID_SIGNATURE, "签名不匹配。")
+
+    monkeypatch.setattr(signature, "verify_signature", _reject)
+    snapshots, flush = _collect()
+
+    with pytest.raises(ContractApiError) as exc_info:
+        await _verify(flush=flush, unauthorized_code=INVALID_SIGNATURE)
+
+    assert received == [INVALID_SIGNATURE]
+    assert exc_info.value.code == INVALID_SIGNATURE
+    assert snapshots[-1]["signature_result"] == SIGNATURE_FAILED
+    assert snapshots[-1]["failure_code"] == INVALID_SIGNATURE
+
+
+def test_verify_signature_custom_unauthorized_code() -> None:
+    """验签失败归口可特化未授权码：缺头仍 401，但码为传入值；默认不变。"""
+    with pytest.raises(ContractApiError) as custom:
+        signature.verify_signature(
+            {},
+            method="POST",
+            path="/v3/dec/chat",
+            query="",
+            body=b"{}",
+            secret="test-secret",
+            client_id="gsi-service",
+            unauthorized_code=INVALID_SIGNATURE,
+        )
+    assert custom.value.code == INVALID_SIGNATURE
+    assert custom.value.status_code == 401
+
+    with pytest.raises(ContractApiError) as default:
+        signature.verify_signature(
+            {},
+            method="POST",
+            path="/v1/kb/faq/search",
+            query="",
+            body=b"{}",
+            secret="test-secret",
+            client_id="gsi-service",
+        )
+    assert default.value.code == UNAUTHORIZED
+
+
+async def test_missing_secret_keeps_unavailable_code_over_unauthorized_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同时特化两类码：缺密钥仍落不可用码（503），不被未授权码覆盖。"""
+    monkeypatch.setattr(signature.settings, "CONTRACT_V1_SHARED_SECRET", "   ")
+    snapshots, flush = _collect()
+
+    with pytest.raises(ContractApiError) as exc_info:
+        await _verify(
+            flush=flush,
+            unavailable_code=SERVICE_UNAVAILABLE,
+            unauthorized_code=INVALID_SIGNATURE,
+        )
+
+    assert exc_info.value.code == SERVICE_UNAVAILABLE
+    assert exc_info.value.status_code == 503
+    assert snapshots[-1]["failure_code"] == SERVICE_UNAVAILABLE
 
 
 async def test_nonce_store_failure_marks_failure_code(monkeypatch: pytest.MonkeyPatch) -> None:

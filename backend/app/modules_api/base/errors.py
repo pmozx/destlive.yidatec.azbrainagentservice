@@ -54,6 +54,14 @@ INTERNAL_ERROR = "INTERNAL_ERROR"
 UNSUPPORTED_STREAM = "UNSUPPORTED_STREAM"
 # 任务态失败码（`#02` 的 `error_code`，HTTP 仍是 200）——不是请求级错误体，但同属错误码表
 PARSE_FAILED = "PARSE_FAILED"
+# AI 预测 /v3/dec 契约码（ADR-0017）：字符串错误体使用，响应体只回码不回文案
+INVALID_SIGNATURE = "INVALID_SIGNATURE"
+CONFIG_NOT_FOUND = "CONFIG_NOT_FOUND"
+VERSION_MISMATCH = "VERSION_MISMATCH"
+FACTS_EXPIRED = "FACTS_EXPIRED"
+SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+# 01 type=2 外部机器人未开通：禁止自动重试，不进 RETRYABLE_CODES
+SHORTCUT_UNAVAILABLE = "SHORTCUT_UNAVAILABLE"
 
 # 码 → HTTP 状态：全量映射的唯一事实源，新增码只改这里
 ERROR_CODE_STATUS: dict[str, int] = {
@@ -75,12 +83,24 @@ ERROR_CODE_STATUS: dict[str, int] = {
     INTERNAL_ERROR: status.HTTP_500_INTERNAL_SERVER_ERROR,
     UNSUPPORTED_STREAM: status.HTTP_400_BAD_REQUEST,
     PARSE_FAILED: status.HTTP_200_OK,
+    INVALID_SIGNATURE: status.HTTP_401_UNAUTHORIZED,
+    CONFIG_NOT_FOUND: status.HTTP_404_NOT_FOUND,
+    VERSION_MISMATCH: status.HTTP_409_CONFLICT,
+    FACTS_EXPIRED: status.HTTP_410_GONE,
+    SERVICE_UNAVAILABLE: status.HTTP_503_SERVICE_UNAVAILABLE,
+    SHORTCUT_UNAVAILABLE: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
 
 # 默认可重试：重试有机会成功的三类（限流 / 依赖不可用 / 内部错误）；
 # 其余 4xx 语义错误重试只会重复失败，默认 false，个别场景可显式覆盖
 RETRYABLE_CODES: frozenset[str] = frozenset(
-    {RATE_LIMITED, AUTHORIZATION_UNAVAILABLE, CATALOG_UNAVAILABLE, INTERNAL_ERROR}
+    {
+        RATE_LIMITED,
+        AUTHORIZATION_UNAVAILABLE,
+        CATALOG_UNAVAILABLE,
+        SERVICE_UNAVAILABLE,
+        INTERNAL_ERROR,
+    }
 )
 
 # HTTP 状态 → 兜底码：只用于「有状态、没指定契约码」的异常（基座 CustomException / HTTPException）
@@ -115,6 +135,12 @@ DEFAULT_MESSAGES: dict[str, str] = {
     INTERNAL_ERROR: "服务内部处理失败，请按 retryable 判断是否重试。",
     UNSUPPORTED_STREAM: "本期仅支持非流式生成，请将 stream 置为 false。",
     PARSE_FAILED: "无法解析文件。",
+    INVALID_SIGNATURE: "签名无效、已超时或 nonce 重放，请重新签名后重试。",
+    CONFIG_NOT_FOUND: "配置版本不存在。",
+    VERSION_MISMATCH: "配置版本与事实版本不一致。",
+    FACTS_EXPIRED: "事实快照已过期或不存在，请刷新事实后重试。",
+    SERVICE_UNAVAILABLE: "依赖服务暂不可用，请稍后重试。",
+    SHORTCUT_UNAVAILABLE: "外部机器人尚未开通。",
 }
 
 
