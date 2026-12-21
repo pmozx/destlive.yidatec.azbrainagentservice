@@ -108,10 +108,17 @@ def idempotency_payload(payload: JsonValue) -> JsonValue:
     return out
 
 
-def _raise_conflict(scope: str, biz_id: str, message: str | None = None, *, retryable: bool = False) -> None:
-    """409：同 ID 异正文 / 原请求仍在处理中。`request_id` 由调用方按域补。"""
+def _raise_conflict(
+    scope: str,
+    biz_id: str,
+    message: str | None = None,
+    *,
+    retryable: bool = False,
+    code: str = IDEMPOTENCY_CONFLICT,
+) -> None:
+    """冲突拒绝：同 ID 异正文 / 原请求仍在处理中。`request_id` 由调用方按域补。"""
     raise ContractApiError(
-        IDEMPOTENCY_CONFLICT,
+        code,
         message or f"相同 {SCOPE_ID_KEYS.get(scope, 'request_id')}={biz_id} 已用于不同的请求正文。",
         retryable=retryable,
     )
@@ -123,17 +130,40 @@ async def reserve(
     biz_id: str,
     body_hash: str,
     ttl_days: int | None = None,
+    conflict_code: str | None = None,
+    conflict_message: str | None = None,
+    processing_message: str | None = None,
 ) -> Reservation:
-    """预约幂等键：首用返回 `new`，命中已完成记录返回 `replay`，异正文/处理中直接 409。"""
+    """预约幂等键：首用返回 `new`，命中已完成记录返回 `replay`，异正文/处理中直接拒绝。
+
+    Args:
+        scope: 幂等域标识。
+        biz_id: 幂等业务 ID。
+        body_hash: 正文摘要，用于判定同 ID 是否同正文。
+        ttl_days: 预约有效期天数；不传沿用 `CONTRACT_IDEMPOTENCY_TTL_DAYS`。
+        conflict_code: 异正文 / 处理中时落的契约码；不传沿用 `IDEMPOTENCY_CONFLICT`（409）。
+        conflict_message: 异正文时的文案；不传沿用默认文案。
+        processing_message: 原请求仍在处理中时的文案；不传沿用默认文案。
+
+    Returns:
+        Reservation: 预约结果；命中已完成记录时带首次回执 `result`。
+    """
     try:
         outcome = await _SERVICE.reserve(scope=scope, biz_id=biz_id, body_hash=body_hash, ttl_days=ttl_days)
     except SQLAlchemyError as exc:
         raise ContractApiError(INTERNAL_ERROR, "幂等台账暂不可用，请稍后重试。", retryable=True) from exc
 
     if outcome.state == STATE_BODY_CONFLICT:
-        _raise_conflict(scope, biz_id)
+        _raise_conflict(scope, biz_id, conflict_message, code=conflict_code or IDEMPOTENCY_CONFLICT)
     if outcome.state == STATE_PROCESSING:
-        _raise_conflict(scope, biz_id, "原请求仍在处理中，请稍后使用同一正文重试。", retryable=True)
+        if conflict_code is None:
+            _raise_conflict(scope, biz_id, "原请求仍在处理中，请稍后使用同一正文重试。", retryable=True)
+        _raise_conflict(
+            scope,
+            biz_id,
+            processing_message or "原请求仍在处理中，请稍后使用同一正文重试。",
+            code=conflict_code,
+        )
     return Reservation(
         scope=scope,
         biz_id=biz_id,
@@ -166,14 +196,25 @@ async def complete(
     body_hash: str,
     result: dict[str, Any] | None = None,
     tombstone: bool = False,
+    ttl_days: int | None = None,
 ) -> None:
-    """登记首次结果：`tombstone=true` 用于删除类（`expires_at=NULL`，永不清理）。"""
+    """登记首次结果：`tombstone=true` 用于删除类（`expires_at=NULL`，永不清理）。
+
+    Args:
+        scope: 幂等域标识。
+        biz_id: 幂等业务 ID。
+        body_hash: 正文摘要。
+        result: 首次回执（状态码与响应体）。
+        tombstone: 删除类传 True，回执永不清理。
+        ttl_days: 回执保留天数；不传沿用 `CONTRACT_IDEMPOTENCY_TTL_DAYS`。
+    """
     await _SERVICE.complete(
         scope=scope,
         biz_id=biz_id,
         body_hash=body_hash,
         result=result,
         tombstone=tombstone,
+        ttl_days=ttl_days,
     )
 
 

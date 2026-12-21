@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from fastapi import Response
+from fastapi.exceptions import RequestValidationError
 from starlette.datastructures import FormData, UploadFile
 
 from app.config.setting import settings
@@ -24,6 +25,7 @@ from app.core.router_class import (
     _record_failure,
     _record_success,
     _write_api_log_async,
+    set_audit_redact_keys,
 )
 from tests.support import make_request
 
@@ -238,3 +240,84 @@ def test_no_payload_size_knob_or_truncation_helper_remains() -> None:
     assert not hasattr(settings, "API_LOG_MAX_PAYLOAD")
     for name in ("_truncate", "_truncate_strings", "_limit_json"):
         assert not hasattr(router_class, name), name
+
+
+async def test_request_scoped_redact_keys_mask_problem_only() -> None:
+    """请求级脱敏键：只让本请求指定键落 ``******``，不污染全局敏感键表。"""
+    request = make_request(
+        body=json.dumps({"request_id": "req-1", "problem": "VPN-连接失败-机密", "user_id": "u-1"}).encode()
+    )
+    set_audit_redact_keys(request, ["Problem"])
+
+    payload = await _extract_request_payload(request)
+
+    assert payload["body"]["problem"] == _REDACTED
+    assert payload["body"]["request_id"] == "req-1"
+    assert payload["body"]["user_id"] == "u-1"
+    assert "VPN" not in json.dumps(payload, ensure_ascii=False)
+    assert "problem" not in router_class._SENSITIVE_KEYS
+
+
+async def test_request_without_redact_keys_keeps_problem_verbatim() -> None:
+    """未设置请求级脱敏键：``problem`` 与改动前一样按普通字段原样留库。"""
+    request = make_request(body=json.dumps({"problem": "VPN-连接失败-机密"}).encode())
+
+    payload = await _extract_request_payload(request)
+
+    assert payload["body"]["problem"] == "VPN-连接失败-机密"
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        (b"not-json-secret", "text/plain"),
+        (b"not-json-secret", "application/json"),
+        (b'"secret-string"', "application/json"),
+        (b"123", "application/json"),
+        (b"null", "application/json"),
+    ],
+)
+async def test_request_scoped_redact_keys_mask_unstructured_body(
+    body: bytes, content_type: str
+) -> None:
+    """请求级脱敏键下：非 JSON 正文与无可脱敏键的 JSON 标量整段落掩码。"""
+    request = make_request(body=body, content_type=content_type)
+    set_audit_redact_keys(request, ["problem"])
+
+    payload = await _extract_request_payload(request)
+
+    assert payload == {"body": _REDACTED}
+
+
+async def test_request_scoped_redact_keys_validation_failure_audit_omits_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """请求级脱敏下 400 校验失败审计：描述用安全摘要，不带 Pydantic input 原文，problem 仍脱敏。"""
+    captured = _captured_writes(monkeypatch)
+    secret = "VPN-连接失败-机密问题原文"
+    request = make_request(body=json.dumps({"request_id": "req-1", "problem": secret}).encode())
+    set_audit_redact_keys(request, ["problem"])
+    exc = RequestValidationError(
+        [
+            {
+                "type": "string_type",
+                "loc": ("body", "problem"),
+                "msg": "Input should be a valid string",
+                "input": secret,
+            }
+        ]
+    )
+
+    await _record_failure(request, exc, time.perf_counter())
+
+    message = "problem 无效：Input should be a valid string"
+    assert len(captured) == 1
+    record = captured[0]
+    assert record["status"] == 1
+    assert record["response_code"] == 400
+    assert record["description"] == message
+    assert record["response_json"] == {"error": message}
+    assert record["request_payload"] == {
+        "body": {"request_id": "req-1", "problem": _REDACTED}
+    }
+    assert secret not in json.dumps(record, ensure_ascii=False)

@@ -4,15 +4,15 @@
 「审计（`ContractApiRoute`）+ 验签 + 授权时效 + 错误体声明」上完全一致；
 新增接口只需在对应 controller 里加装饰器，公共口径不复制。
 
-P6 起 20 条路由均已接入业务实现（v3 D06 切片查重补入后为 21 条），骨架期的 501 出口（``skeleton``）已移除；
-下面 501 的响应声明保留，仅用于让调用方按同一套错误体处理预留状态。
+P6 起契约路由均已接入业务实现（当前 26 条：kb 22 + 语音质检 3 + 座席辅助 CTI 匹配 1），
+骨架期的 501 出口（``skeleton``）已移除；下面 501 的响应声明保留，仅用于让调用方按同一套错误体处理预留状态。
 """
 
 from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from .deps import enforced_authorization, verified_signature
+from .deps import enforced_authorization, make_verified_signature, verified_signature
 from .errors import ContractApiRoute, ContractErrorResponse
 
 # 每个 /v1 操作都会出现的响应。写进 responses 才能在 Swagger 上看到错误体：
@@ -39,18 +39,52 @@ COMMON_RESPONSES: dict[int | str, dict[str, Any]] = {
     429: {"model": ContractErrorResponse, "description": "触发限流（`RATE_LIMITED`，`retryable=true`，带 `Retry-After`）"},
     501: {
         "model": ContractErrorResponse,
-        "description": "预留状态：错误体与其它状态码同构，本期 21 条路由均已实现，不再返回",
+        "description": "预留状态：错误体与其它状态码同构，当前契约路由均已实现，不再返回",
     },
-    503: {"model": ContractErrorResponse, "description": "依赖不可用，如权限数据 / 防重放台账（`AUTHORIZATION_UNAVAILABLE`）"},
+    503: {
+        "model": ContractErrorResponse,
+        "description": "依赖不可用，如权限数据 / 防重放台账 / 开单目录（`AUTHORIZATION_UNAVAILABLE` / `CATALOG_UNAVAILABLE`）",
+    },
 }
 
 
-def make_contract_router(*, prefix: str, tags: list[str]) -> APIRouter:
-    """构造契约 Router：路由类、验签依赖与错误响应声明一次配齐。"""
+def make_contract_router(
+    *,
+    prefix: str,
+    tags: list[str],
+    signature_unavailable_code: str | None = None,
+    signature_unavailable_message: str | None = None,
+    signature_log_body: bool = True,
+    route_class: type[ContractApiRoute] = ContractApiRoute,
+) -> APIRouter:
+    """构造契约 Router：路由类、验签依赖与错误响应声明一次配齐。
+
+    Args:
+        prefix: 路由前缀（拼在 `/v1` 之后）。
+        tags: OpenAPI 标签列表。
+        signature_unavailable_code: 验签不可用（缺密钥 / 防重放台账不可用）时落的契约码；不传沿用默认 `AUTHORIZATION_UNAVAILABLE`。
+        signature_unavailable_message: 与 `signature_unavailable_code` 配套的文案；不传时内置码取默认话术。
+        signature_log_body: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
+        route_class: 路由类；默认 `ContractApiRoute`（既有行为），需在请求进入处理链前做请求级特殊处理时传子类。
+
+    Returns:
+        APIRouter: 已装配契约路由类、验签/授权依赖与公共错误声明的 Router。
+    """
+    signature_dependency = verified_signature
+    if (
+        signature_unavailable_code is not None
+        or signature_unavailable_message is not None
+        or not signature_log_body
+    ):
+        signature_dependency = make_verified_signature(
+            unavailable_code=signature_unavailable_code,
+            unavailable_message=signature_unavailable_message,
+            log_body_on_failure=signature_log_body,
+        )
     return APIRouter(
         prefix=prefix,
         tags=tags,
-        route_class=ContractApiRoute,
-        dependencies=[Depends(verified_signature), Depends(enforced_authorization)],
+        route_class=route_class,
+        dependencies=[Depends(signature_dependency), Depends(enforced_authorization)],
         responses=COMMON_RESPONSES,
     )

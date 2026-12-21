@@ -1,5 +1,7 @@
 """GSI 契约出站客户端：签名路径按网关重写口径与业务码判定的回归测试。"""
 
+from collections.abc import Callable
+
 import httpx
 import pytest
 from pydantic import ValidationError
@@ -170,3 +172,163 @@ def test_settings_requires_sign_path_rewrite_pair(monkeypatch: pytest.MonkeyPatc
     loaded = Settings()
     assert loaded.GSI_CONTRACT_SIGN_PATH_REWRITE_FROM == "/gsi-test-api"
     assert loaded.GSI_CONTRACT_SIGN_PATH_REWRITE_TO == "/gsi-api"
+
+
+async def test_get_cti_catalog_signs_rewritten_path_with_empty_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CTI 目录拉取：GET + 空正文签名，UAT 场景签名路径按重写后的 /gsi-api 口径。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    captured: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"code": 200, "msg": "success", "data": {"items": []}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        response = await gsi_contract.get_cti_catalog(client=client)
+    finally:
+        await client.aclose()
+
+    assert gsi_contract.CTI_CATALOG_PATH == "/internal/ai/cti-catalog"
+    assert "CTI_CATALOG_PATH" in gsi_contract.__all__
+    assert "get_cti_catalog" in gsi_contract.__all__
+    assert response.status_code == 200
+    assert response.business_code == 200
+    assert response.body == {"code": 200, "msg": "success", "data": {"items": []}}
+    assert len(captured) == 1
+    sent = captured[0]
+    assert sent.method == "GET"
+    assert sent.content == b""
+    assert str(sent.url) == f"{BASE_URL}/internal/ai/cti-catalog"
+    assert sent.headers[HEADER_SIGNATURE] == _expected_signature(
+        sent, signed_path="/gsi-api/internal/ai/cti-catalog", body=b""
+    )
+    assert sent.headers[HEADER_SIGNATURE] != _expected_signature(
+        sent, signed_path="/gsi-test-api/internal/ai/cti-catalog", body=b""
+    )
+
+
+async def test_get_cti_catalog_signs_actual_path_without_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未配置重写口径时：CTI 目录按实际请求路径签名，不影响直连环境。"""
+    _configure(monkeypatch, source="", target="")
+    captured: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"code": 200, "msg": "success", "data": {}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        await gsi_contract.get_cti_catalog(client=client)
+    finally:
+        await client.aclose()
+
+    sent = captured[0]
+    assert str(sent.url) == f"{BASE_URL}/internal/ai/cti-catalog"
+    assert sent.headers[HEADER_SIGNATURE] == _expected_signature(
+        sent, signed_path="/gsi-test-api/internal/ai/cti-catalog", body=b""
+    )
+
+
+async def test_get_cti_catalog_http_failure_is_classified_and_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP 非 2xx：按既有出站分类抛出可重试错误，单次调用只发一次请求。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(503, json={"code": 503, "msg": "upstream down"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        with pytest.raises(gsi_contract.GsiContractError) as excinfo:
+            await gsi_contract.get_cti_catalog(client=client)
+    finally:
+        await client.aclose()
+
+    error = excinfo.value
+    assert error.code == "GSI_HTTP_503"
+    assert error.status_code == 503
+    assert error.retryable is True
+    assert error.summary == "upstream down"
+    assert len(calls) == 1
+
+
+async def test_get_cti_catalog_business_failure_is_non_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP 200 + 业务码 401：按业务失败抛出且不可重试，不重发请求。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"code": 401, "msg": "AI 回调签名无效"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        with pytest.raises(gsi_contract.GsiContractError) as excinfo:
+            await gsi_contract.get_cti_catalog(client=client)
+    finally:
+        await client.aclose()
+
+    error = excinfo.value
+    assert error.code == "GSI_BUSINESS_401"
+    assert error.business_code == 401
+    assert error.retryable is False
+    assert error.summary == "AI 回调签名无效"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_code"),
+    [
+        (lambda: httpx.ReadTimeout("timeout"), "GSI_TIMEOUT"),
+        (lambda: httpx.ConnectError("refused"), "GSI_NETWORK_ERROR"),
+    ],
+)
+async def test_get_cti_catalog_timeout_and_network_errors_are_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+    exc_factory: Callable[[], httpx.HTTPError],
+    expected_code: str,
+) -> None:
+    """超时与网络异常：按既有分类抛出可重试错误，且函数内部不重试。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise exc_factory()
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        with pytest.raises(gsi_contract.GsiContractError) as excinfo:
+            await gsi_contract.get_cti_catalog(client=client)
+    finally:
+        await client.aclose()
+
+    assert excinfo.value.code == expected_code
+    assert excinfo.value.retryable is True
+    assert len(calls) == 1
+
+
+async def test_get_cti_catalog_missing_secret_fails_before_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """缺少出站共享密钥：按未配置错误失败，且不会发出任何请求。"""
+    _configure(monkeypatch, source="/gsi-test-api", target="/gsi-api")
+    monkeypatch.setattr(settings, "GSI_CONTRACT_SHARED_SECRET", "   ")
+    calls: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"code": 200})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        with pytest.raises(gsi_contract.GsiContractError) as excinfo:
+            await gsi_contract.get_cti_catalog(client=client)
+    finally:
+        await client.aclose()
+
+    assert excinfo.value.code == "GSI_CONTRACT_NOT_CONFIGURED"
+    assert excinfo.value.retryable is False
+    assert calls == []

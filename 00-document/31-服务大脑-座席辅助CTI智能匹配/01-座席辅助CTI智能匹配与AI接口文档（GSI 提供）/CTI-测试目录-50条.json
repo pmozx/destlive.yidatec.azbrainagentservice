@@ -1,0 +1,459 @@
+{
+  "code": 200,
+  "msg": "操作成功",
+  "data": {
+    "total": 50,
+    "items": [
+      {
+        "info_id": "101",
+        "app_name": "VPN",
+        "description": "连接失败",
+        "cti": "Network/VPN/连接失败",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "102",
+        "app_name": "VPN",
+        "description": "频繁断开",
+        "cti": "Network/VPN/频繁断开",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "103",
+        "app_name": "VPN",
+        "description": "无法访问内网",
+        "cti": "Network/VPN/无法访问内网",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "104",
+        "app_name": "VPN",
+        "description": "连接超时",
+        "cti": "Network/VPN/连接超时",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "105",
+        "app_name": "VPN",
+        "description": "认证失败",
+        "cti": "Network/VPN/认证失败",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "106",
+        "app_name": "Outlook",
+        "description": "邮件无法发送",
+        "cti": "Email/Outlook/邮件无法发送",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "107",
+        "app_name": "Outlook",
+        "description": "无法收信",
+        "cti": "Email/Outlook/无法收信",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "108",
+        "app_name": "Outlook",
+        "description": "共享邮箱权限",
+        "cti": "Email/Outlook/共享邮箱权限",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "109",
+        "app_name": "Outlook",
+        "description": "日历不同步",
+        "cti": "Email/Outlook/日历不同步",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "110",
+        "app_name": "Outlook",
+        "description": "附件下载失败",
+        "cti": "Email/Outlook/附件下载失败",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "111",
+        "app_name": "Teams",
+        "description": "麦克风无声",
+        "cti": "Meeting/Teams/麦克风无声",
+        "category": "Meeting",
+        "sub_category": "Teams",
+        "configuration_item": "Teams Support"
+      },
+      {
+        "info_id": "112",
+        "app_name": "Teams",
+        "description": "摄像头异常",
+        "cti": "Meeting/Teams/摄像头异常",
+        "category": "Meeting",
+        "sub_category": "Teams",
+        "configuration_item": "Teams Support"
+      },
+      {
+        "info_id": "113",
+        "app_name": "Teams",
+        "description": "无法入会",
+        "cti": "Meeting/Teams/无法入会",
+        "category": "Meeting",
+        "sub_category": "Teams",
+        "configuration_item": "Teams Support"
+      },
+      {
+        "info_id": "114",
+        "app_name": "Teams",
+        "description": "共享屏幕失败",
+        "cti": "Meeting/Teams/共享屏幕失败",
+        "category": "Meeting",
+        "sub_category": "Teams",
+        "configuration_item": "Teams Support"
+      },
+      {
+        "info_id": "115",
+        "app_name": "Teams",
+        "description": "聊天延迟",
+        "cti": "Meeting/Teams/聊天延迟",
+        "category": "Meeting",
+        "sub_category": "Teams",
+        "configuration_item": "Teams Support"
+      },
+      {
+        "info_id": "116",
+        "app_name": "Excel",
+        "description": "无法打开文件",
+        "cti": "Office/Excel/无法打开文件",
+        "category": "Office",
+        "sub_category": "Excel",
+        "configuration_item": "Excel Support"
+      },
+      {
+        "info_id": "117",
+        "app_name": "Excel",
+        "description": "启动崩溃",
+        "cti": "Office/Excel/启动崩溃",
+        "category": "Office",
+        "sub_category": "Excel",
+        "configuration_item": "Excel Support"
+      },
+      {
+        "info_id": "118",
+        "app_name": "Excel",
+        "description": "宏运行失败",
+        "cti": "Office/Excel/宏运行失败",
+        "category": "Office",
+        "sub_category": "Excel",
+        "configuration_item": "Excel Support"
+      },
+      {
+        "info_id": "119",
+        "app_name": "Excel",
+        "description": "公式计算错误",
+        "cti": "Office/Excel/公式计算错误",
+        "category": "Office",
+        "sub_category": "Excel",
+        "configuration_item": "Excel Support"
+      },
+      {
+        "info_id": "120",
+        "app_name": "Excel",
+        "description": "加载项丢失",
+        "cti": "Office/Excel/加载项丢失",
+        "category": "Office",
+        "sub_category": "Excel",
+        "configuration_item": "Excel Support"
+      },
+      {
+        "info_id": "121",
+        "app_name": "VPN",
+        "description": "远程接入连不上",
+        "cti": "Network/VPN/远程接入连不上",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "122",
+        "app_name": "VPN",
+        "description": "公司网络无法连接",
+        "cti": "Network/VPN/公司网络无法连接",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "123",
+        "app_name": "VPN",
+        "description": "远程连接掉线",
+        "cti": "Network/VPN/远程连接掉线",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "124",
+        "app_name": "VPN",
+        "description": "隧道意外中断",
+        "cti": "Network/VPN/隧道意外中断",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "125",
+        "app_name": "VPN",
+        "description": "登录验证不通过",
+        "cti": "Network/VPN/登录验证不通过",
+        "category": "Network",
+        "sub_category": "VPN",
+        "configuration_item": "VPN Support"
+      },
+      {
+        "info_id": "126",
+        "app_name": "Outlook",
+        "description": "邮件发不出去",
+        "cti": "Email/Outlook/邮件发不出去",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "127",
+        "app_name": "Outlook",
+        "description": "发件箱卡住",
+        "cti": "Email/Outlook/发件箱卡住",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "128",
+        "app_name": "Outlook",
+        "description": "没有收到邮件",
+        "cti": "Email/Outlook/没有收到邮件",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "129",
+        "app_name": "Outlook",
+        "description": "收件箱不更新",
+        "cti": "Email/Outlook/收件箱不更新",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "130",
+        "app_name": "Outlook",
+        "description": "日程无法同步",
+        "cti": "Email/Outlook/日程无法同步",
+        "category": "Email",
+        "sub_category": "Outlook",
+        "configuration_item": "Outlook Support"
+      },
+      {
+        "info_id": "131",
+        "app_name": "SSO",
+        "description": "Login 登录失败",
+        "cti": "Account/SSO/Login 登录失败",
+        "category": "Account",
+        "sub_category": "SSO",
+        "configuration_item": "SSO Support"
+      },
+      {
+        "info_id": "132",
+        "app_name": "SSO",
+        "description": "Password 密码重置",
+        "cti": "Account/SSO/Password 密码重置",
+        "category": "Account",
+        "sub_category": "SSO",
+        "configuration_item": "SSO Support"
+      },
+      {
+        "info_id": "133",
+        "app_name": "SSO",
+        "description": "MFA 验证异常",
+        "cti": "Account/SSO/MFA 验证异常",
+        "category": "Account",
+        "sub_category": "SSO",
+        "configuration_item": "SSO Support"
+      },
+      {
+        "info_id": "134",
+        "app_name": "SSO",
+        "description": "Access denied 访问被拒",
+        "cti": "Account/SSO/Access denied 访问被拒",
+        "category": "Account",
+        "sub_category": "SSO",
+        "configuration_item": "SSO Support"
+      },
+      {
+        "info_id": "135",
+        "app_name": "OneDrive",
+        "description": "Sync 同步失败",
+        "cti": "Storage/OneDrive/Sync 同步失败",
+        "category": "Storage",
+        "sub_category": "OneDrive",
+        "configuration_item": "OneDrive Support"
+      },
+      {
+        "info_id": "136",
+        "app_name": "OneDrive",
+        "description": "Upload 上传异常",
+        "cti": "Storage/OneDrive/Upload 上传异常",
+        "category": "Storage",
+        "sub_category": "OneDrive",
+        "configuration_item": "OneDrive Support"
+      },
+      {
+        "info_id": "137",
+        "app_name": "OneDrive",
+        "description": "Share 共享权限",
+        "cti": "Storage/OneDrive/Share 共享权限",
+        "category": "Storage",
+        "sub_category": "OneDrive",
+        "configuration_item": "OneDrive Support"
+      },
+      {
+        "info_id": "138",
+        "app_name": "OneDrive",
+        "description": "Quota 空间不足",
+        "cti": "Storage/OneDrive/Quota 空间不足",
+        "category": "Storage",
+        "sub_category": "OneDrive",
+        "configuration_item": "OneDrive Support"
+      },
+      {
+        "info_id": "139",
+        "app_name": "Printer",
+        "description": "",
+        "cti": "Hardware/Printer/打印机卡纸",
+        "category": "Hardware",
+        "sub_category": "Printer",
+        "configuration_item": "Printer Support"
+      },
+      {
+        "info_id": "140",
+        "app_name": "",
+        "description": "打印模糊",
+        "cti": "Hardware/Printer/打印模糊",
+        "category": "Hardware",
+        "sub_category": "Printer",
+        "configuration_item": "Printer Support"
+      },
+      {
+        "info_id": "141",
+        "app_name": "Printer",
+        "description": "打印队列暂停",
+        "cti": "Hardware/Printer/打印队列暂停",
+        "category": "",
+        "sub_category": "Printer",
+        "configuration_item": "Printer Support"
+      },
+      {
+        "info_id": "142",
+        "app_name": "Printer",
+        "description": "打印机离线",
+        "cti": "Hardware/Printer/打印机离线",
+        "category": "Hardware",
+        "sub_category": "",
+        "configuration_item": "Printer Support"
+      },
+      {
+        "info_id": "143",
+        "app_name": "Printer",
+        "description": "双面打印",
+        "cti": "Hardware/Printer/双面打印",
+        "category": "Hardware",
+        "sub_category": "Printer",
+        "configuration_item": ""
+      },
+      {
+        "info_id": "144",
+        "app_name": "",
+        "description": "",
+        "cti": "Hardware/Printer/设备添加失败",
+        "category": "Hardware",
+        "sub_category": "Printer",
+        "configuration_item": "Printer Support"
+      },
+      {
+        "info_id": "145",
+        "app_name": "Word",
+        "description": "文档打不开",
+        "cti": "Office/Word/文档打不开",
+        "category": "Office",
+        "sub_category": "Word",
+        "configuration_item": "Word Support"
+      },
+      {
+        "info_id": "146",
+        "app_name": "Word",
+        "description": "保存异常",
+        "cti": "Office/Word/保存异常",
+        "category": "Office",
+        "sub_category": "Word",
+        "configuration_item": "Word Support"
+      },
+      {
+        "info_id": "147",
+        "app_name": "WordOnline",
+        "description": "在线文档打不开",
+        "cti": "Office/WordOnline/在线文档打不开",
+        "category": "Office",
+        "sub_category": "WordOnline",
+        "configuration_item": "WordOnline Support"
+      },
+      {
+        "info_id": "148",
+        "app_name": "WordOnline",
+        "description": "在线保存异常",
+        "cti": "Office/WordOnline/在线保存异常",
+        "category": "Office",
+        "sub_category": "WordOnline",
+        "configuration_item": "WordOnline Support"
+      },
+      {
+        "info_id": "0049",
+        "app_name": "Laptop",
+        "description": "电脑黑屏",
+        "cti": "Device/Laptop/电脑黑屏",
+        "category": "Device",
+        "sub_category": "Laptop",
+        "configuration_item": "Laptop Support"
+      },
+      {
+        "info_id": "0050",
+        "app_name": "Laptop",
+        "description": "电池不充电",
+        "cti": "Device/Laptop/电池不充电",
+        "category": "Device",
+        "sub_category": "Laptop",
+        "configuration_item": "Laptop Support"
+      }
+    ]
+  }
+}

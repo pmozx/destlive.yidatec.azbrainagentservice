@@ -16,7 +16,7 @@
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import Header, Request
@@ -58,93 +58,123 @@ from .signature import SecurityTrace, SignatureMaterial, verify_authorization, v
 _SIGNATURE_RULE = signature_rule_doc(unauthorized_code="UNAUTHORIZED")
 
 
-async def verified_signature(
-    request: Request,
-    _version: Annotated[
-        str | None,
-        Header(alias=HEADER_VERSION, description=f"签名版本，当前固定 `{SIGNATURE_VERSION}`。", examples=[SIGNATURE_VERSION]),
-    ] = None,
-    _client_id: Annotated[
-        str | None,
-        Header(
-            alias=HEADER_CLIENT_ID,
-            description="调用方标识，双方接入时约定；本期为 `gsi-service`。",
-            examples=[settings.CONTRACT_V1_CLIENT_ID],
-        ),
-    ] = None,
-    _timestamp: Annotated[
-        str | None,
-        Header(
-            alias=HEADER_TIMESTAMP,
-            description="13 位 Unix 毫秒时间戳；与服务端时钟偏差不得超过 ±5 分钟。",
-            examples=["1793258848000"],
-        ),
-    ] = None,
-    _nonce: Annotated[
-        str | None,
-        Header(
-            alias=HEADER_NONCE,
-            description="16–128 位 `[A-Za-z0-9_-]` 随机串，窗口内不可重复；重复视为重放。",
-            examples=["5f1c9b2e7a4d4c2e"],
-        ),
-    ] = None,
-    _signature: Annotated[
-        str | None,
-        Header(
-            alias=HEADER_SIGNATURE,
-            description=_SIGNATURE_RULE,
-            examples=["9d1c0f4a7b2e6c8d5a3f1e9b7c4d2a0f8e6c4b2a1d9f7e5c3b1a9f7e5c3b1a9f"],
-        ),
-    ] = None,
-) -> SignatureMaterial:
-    """校验五头签名与 nonce 防重放，返回验签材料（审计存摘要，不存原文与密钥）。
-
-    上面的 Header 参数只用于 OpenAPI 展示，函数体统一从 `request.headers` 读原始值，
-    避免「声明为可选」把缺失头的场景放过。验签流程本身在 ``signature.verify_request``，
-    这里只把请求上的原始字节、正文与审计留痕回调接上去。
+def make_verified_signature(
+    *,
+    unavailable_code: str | None = None,
+    unavailable_message: str | None = None,
+    log_body_on_failure: bool = True,
+) -> Callable[..., Awaitable[SignatureMaterial]]:
+    """生成契约验签依赖：可传特化的不可用码/文案与关闭 DEBUG 正文打印（默认沿用现行为）。
 
     Args:
-        request: 当前请求，提供原始字节、正文与请求头。
-        _version: 只用于 OpenAPI 展示签名版本头，不参与判定。
-        _client_id: 只用于 OpenAPI 展示调用方标识头，不参与判定。
-        _timestamp: 只用于 OpenAPI 展示时间戳头，不参与判定。
-        _nonce: 只用于 OpenAPI 展示随机串头，不参与判定。
-        _signature: 只用于 OpenAPI 展示签名头及其计算口径说明，不参与判定。
+        unavailable_code: 缺密钥或 nonce 台账不可用时落的契约码；不传沿用 ``AUTHORIZATION_UNAVAILABLE``。
+        unavailable_message: 与 ``unavailable_code`` 配套的文案；不传时内置码取默认话术。
+        log_body_on_failure: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
 
     Returns:
-        SignatureMaterial: 验签通过的客户端标识与签名摘要；失败抛 ``ContractApiError``。
+        Callable[..., Awaitable[SignatureMaterial]]: 可直接交给 ``Depends()`` 的验签依赖。
     """
-    # 签名原文最后一行是正文的 SHA-256，必须拿原始字节；body() 自带字节缓存，
-    # 与下面的 get_json_body（解析结果缓存）共用同一次读取
-    body = await request.body()
-    payload = await get_json_body(request)
 
-    def flush(trace: SecurityTrace) -> None:
-        """把当前已知的鉴权上下文写入 request.state（审计在响应后异步取用）。"""
-        set_audit_security(
-            request,
-            auth_mode=AUTH_MODE_HMAC,
-            client_id=trace.client_id,
-            request_id=trace.request_id,
-            security_check=trace.record.as_dict(),
+    async def dependency(
+        request: Request,
+        _version: Annotated[
+            str | None,
+            Header(
+                alias=HEADER_VERSION,
+                description=f"签名版本，当前固定 `{SIGNATURE_VERSION}`。",
+                examples=[SIGNATURE_VERSION],
+            ),
+        ] = None,
+        _client_id: Annotated[
+            str | None,
+            Header(
+                alias=HEADER_CLIENT_ID,
+                description="调用方标识，双方接入时约定；本期为 `gsi-service`。",
+                examples=[settings.CONTRACT_V1_CLIENT_ID],
+            ),
+        ] = None,
+        _timestamp: Annotated[
+            str | None,
+            Header(
+                alias=HEADER_TIMESTAMP,
+                description="13 位 Unix 毫秒时间戳；与服务端时钟偏差不得超过 ±5 分钟。",
+                examples=["1793258848000"],
+            ),
+        ] = None,
+        _nonce: Annotated[
+            str | None,
+            Header(
+                alias=HEADER_NONCE,
+                description="16–128 位 `[A-Za-z0-9_-]` 随机串，窗口内不可重复；重复视为重放。",
+                examples=["5f1c9b2e7a4d4c2e"],
+            ),
+        ] = None,
+        _signature: Annotated[
+            str | None,
+            Header(
+                alias=HEADER_SIGNATURE,
+                description=_SIGNATURE_RULE,
+                examples=["9d1c0f4a7b2e6c8d5a3f1e9b7c4d2a0f8e6c4b2a1d9f7e5c3b1a9f7e5c3b1a9f"],
+            ),
+        ] = None,
+    ) -> SignatureMaterial:
+        """校验五头签名与 nonce 防重放，返回验签材料（审计存摘要，不存原文与密钥）。
+
+        上面的 Header 参数只用于 OpenAPI 展示，函数体统一从 `request.headers` 读原始值，
+        避免「声明为可选」把缺失头的场景放过。验签流程本身在 ``signature.verify_request``，
+        这里只把请求上的原始字节、正文与审计留痕回调接上去。
+
+        Args:
+            request: 当前请求，提供原始字节、正文与请求头。
+            _version: 只用于 OpenAPI 展示签名版本头，不参与判定。
+            _client_id: 只用于 OpenAPI 展示调用方标识头，不参与判定。
+            _timestamp: 只用于 OpenAPI 展示时间戳头，不参与判定。
+            _nonce: 只用于 OpenAPI 展示随机串头，不参与判定。
+            _signature: 只用于 OpenAPI 展示签名头及其计算口径说明，不参与判定。
+
+        Returns:
+            SignatureMaterial: 验签通过的客户端标识与签名摘要；失败抛 ``ContractApiError``。
+        """
+        # 签名原文最后一行是正文的 SHA-256，必须拿原始字节；body() 自带字节缓存，
+        # 与下面的 get_json_body（解析结果缓存）共用同一次读取
+        body = await request.body()
+        payload = await get_json_body(request)
+
+        def flush(trace: SecurityTrace) -> None:
+            """把当前已知的鉴权上下文写入 request.state（审计在响应后异步取用）。"""
+            set_audit_security(
+                request,
+                auth_mode=AUTH_MODE_HMAC,
+                client_id=trace.client_id,
+                request_id=trace.request_id,
+                security_check=trace.record.as_dict(),
+            )
+
+        verified = await verify_request(
+            request.headers,
+            method=request.method,
+            path=request.url.path,
+            query=request.url.query or "",
+            body=body,
+            payload=payload,
+            flush=flush,
+            check_nonce=nonce_store.register,
+            unavailable_code=unavailable_code,
+            unavailable_message=unavailable_message,
+            log_body_on_failure=log_body_on_failure,
         )
+        # 操作人：能拿到 user_id 就记用户，否则记调用方（/api/v1 侧是登录名，两套口径同一列）
+        set_audit_username(
+            request,
+            f"user:{verified.user_id}" if verified.user_id else f"client:{verified.material.client_id}",
+        )
+        return verified.material
 
-    verified = await verify_request(
-        request.headers,
-        method=request.method,
-        path=request.url.path,
-        query=request.url.query or "",
-        body=body,
-        payload=payload,
-        flush=flush,
-        check_nonce=nonce_store.register,
-    )
-    # 操作人：能拿到 user_id 就记用户，否则记调用方（/api/v1 侧是登录名，两套口径同一列）
-    set_audit_username(
-        request,
-        f"user:{verified.user_id}" if verified.user_id else f"client:{verified.material.client_id}",
-    )
-    return verified.material
+    return dependency
+
+
+# 默认验签依赖：既有路由直接复用，行为与特化前一致
+verified_signature = make_verified_signature()
 
 
 async def enforced_authorization(request: Request) -> None:

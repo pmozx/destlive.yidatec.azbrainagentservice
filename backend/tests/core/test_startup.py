@@ -81,6 +81,7 @@ def test_startup_step_order_is_pinned() -> None:
         "LibreOffice 探测",
         "对象存储桶",
         "契约 /v1 台账清理",
+        "CTI 目录预加载",
         "种子数据",
         "智能体装配",
     ]
@@ -92,6 +93,7 @@ def test_shutdown_step_order_is_pinned() -> None:
         "在途审计日志落库",
         "智能体引用释放",
         "会话持久化释放",
+        "取消 CTI 目录刷新",
         "出站客户端关闭",
         "数据库连接池释放",
     ]

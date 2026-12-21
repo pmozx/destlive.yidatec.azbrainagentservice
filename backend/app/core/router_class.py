@@ -24,7 +24,7 @@
 import asyncio
 import json
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from typing import Any, TypedDict
 
 from fastapi import Request, Response
@@ -56,12 +56,27 @@ _REDACTED: str = "******"
 _ANONYMOUS: str = "anonymous"
 
 
-def _redact_sensitive(obj: Any) -> Any:
-    """递归脱敏 dict/list 中的敏感字段（键名匹配不区分大小写）。"""
+def _redact_sensitive(obj: Any, extra_keys: frozenset[str] = frozenset()) -> Any:
+    """递归脱敏 dict/list 中的敏感字段（键名匹配不区分大小写）。
+
+    Args:
+        obj: 待脱敏的任意 JSON 结构。
+        extra_keys: 请求级额外脱敏键集合（小写）；默认空集合时仅按全局 ``_SENSITIVE_KEYS``。
+
+    Returns:
+        Any: 脱敏后的副本；非容器类型原样返回。
+    """
     if isinstance(obj, dict):
-        return {k: (_REDACTED if str(k).lower() in _SENSITIVE_KEYS else _redact_sensitive(v)) for k, v in obj.items()}
+        return {
+            k: (
+                _REDACTED
+                if str(k).lower() in _SENSITIVE_KEYS or str(k).lower() in extra_keys
+                else _redact_sensitive(v, extra_keys)
+            )
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
-        return [_redact_sensitive(item) for item in obj]
+        return [_redact_sensitive(item, extra_keys) for item in obj]
     return obj
 
 
@@ -113,6 +128,18 @@ def set_audit_security(
     request.state.audit_client_id = client_id
     request.state.audit_request_id = request_id
     request.state.audit_security_check = security_check
+
+
+def set_audit_redact_keys(request: Request, keys: Iterable[str]) -> None:
+    """设置本次请求额外的审计脱敏键（仅作用于本请求，不改全局 ``_SENSITIVE_KEYS``）。
+
+    CTI 路由用它把 ``problem`` 在审计载荷中脱敏：请求进入业务代码前设一次，验签/校验失败也生效。
+
+    Args:
+        request: 当前请求，脱敏键集合挂在 ``request.state``。
+        keys: 需要在本请求审计载荷中落 ``******`` 的 JSON 键名；大小写不敏感。
+    """
+    request.state.audit_redact_keys = frozenset(str(key).lower() for key in keys)
 
 
 class ApiLogRecord(TypedDict):
@@ -180,13 +207,18 @@ async def _extract_request_payload(request: Request) -> dict[str, Any] | None:
 
     oper_param: dict[str, Any] = {}
     content_type = request.headers.get("Content-Type", "")
+    extra_keys: frozenset[str] = getattr(request.state, "audit_redact_keys", None) or frozenset()
     try:
         if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
             # 业务已解析过表单时 Starlette 会缓存，直接复用；没解析过就不在这里触发解析
             cached_form = getattr(request, "_form", None)
             if cached_form is not None:
                 oper_param["form"] = {
-                    k: (_REDACTED if str(k).lower() in _SENSITIVE_KEYS else v)
+                    k: (
+                        _REDACTED
+                        if str(k).lower() in _SENSITIVE_KEYS or str(k).lower() in extra_keys
+                        else v
+                    )
                     for k, v in cached_form.items()
                     if not hasattr(v, "read")  # 过滤 UploadFile，避免把文件内容写进日志
                 }
@@ -203,9 +235,17 @@ async def _extract_request_payload(request: Request) -> dict[str, Any] | None:
                 raw = await request.body()
                 payload = parse_json_bytes(raw)
             if payload is not None:
-                oper_param["body"] = _redact_sensitive(payload)
+                redacted = _redact_sensitive(payload, extra_keys)
+                # 请求级脱敏场景下 JSON 标量（字符串/数字等）没有键可脱敏，整段遮掉
+                if extra_keys and not isinstance(redacted, (dict, list)):
+                    oper_param["body"] = _REDACTED
+                else:
+                    oper_param["body"] = redacted
             elif raw:
-                oper_param["body"] = raw.decode("utf-8", errors="ignore")
+                # 请求级脱敏场景下非 JSON 正文无法按 key 脱敏，同样整段遮掉
+                oper_param["body"] = (
+                    _REDACTED if extra_keys else raw.decode("utf-8", errors="ignore")
+                )
     except Exception:
         # 请求体已被下游流式消费等场景拿不到原文，不影响审计主流程
         oper_param["body"] = "<请求体不可读>"
@@ -248,7 +288,7 @@ def _should_record(request: Request) -> bool:
         return False
     if request.method in settings.API_LOG_RECORD_METHOD:
         return True
-    # 契约口径（T1.4）：/v1 的 21 个接口全量留痕，#02 这类 GET 轮询不能因为方法白名单被过滤掉
+    # 契约口径（T1.4）：/v1 的契约接口全量留痕，#02 这类 GET 轮询不能因为方法白名单被过滤掉
     return any(path.startswith(prefix) for prefix in settings.API_LOG_FORCE_PATHS)
 
 
@@ -302,6 +342,27 @@ async def _record_success(request: Request, response: Response, start: float) ->
     _schedule_write(log_data)
 
 
+def _validation_error_message(exc: RequestValidationError) -> str:
+    """参数校验失败的对外说明：只取首个错误的字段定位与说明，不拼入 Pydantic 的 ``input`` 原值。
+
+    与 ``modules_api.base.errors._from_validation_error`` 同一口径，供请求级脱敏场景下的
+    审计失败记录使用，避免 ``str(RequestValidationError)`` 把请求体原文带进审计表。
+
+    Args:
+        exc: FastAPI 参数校验异常。
+
+    Returns:
+        str: 字段定位 + 原因；无定位时为原因本身，无错误明细时为固定文案。
+    """
+    errors = exc.errors()
+    if not errors:
+        return "参数校验失败"
+    first = errors[0]
+    location = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
+    msg = str(first.get("msg", "参数校验失败"))
+    return f"{location} 无效：{msg}" if location else msg
+
+
 async def _record_failure(request: Request, exc: Exception, start: float) -> None:
     """异常返回：同样留痕（status=1），随后由上层异常处理器决定响应体。"""
     try:
@@ -310,7 +371,12 @@ async def _record_failure(request: Request, exc: Exception, start: float) -> Non
         if isinstance(exc, RequestValidationError):
             # FastAPI 的参数校验异常状态码是 422，但 /v1 契约把校验失败归一成 400，审计须与响应一致
             response_code = 400
-        message = str(getattr(exc, "msg", None) or exc or type(exc).__name__)
+            # 请求级脱敏场景（如 CTI 的 problem）：str(exc) 会带 Pydantic 的 input 原值，改用安全摘要
+            message = _validation_error_message(exc) if getattr(request.state, "audit_redact_keys", None) else str(
+                getattr(exc, "msg", None) or exc or type(exc).__name__
+            )
+        else:
+            message = str(getattr(exc, "msg", None) or exc or type(exc).__name__)
         summary = _route_summary(request)
         log_data = await _build_log_data(
             request,

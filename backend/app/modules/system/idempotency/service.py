@@ -114,10 +114,21 @@ class SystemIdempotencyService:
         body_hash: str,
         result: dict[str, Any] | None = None,
         tombstone: bool = False,
+        ttl_days: int | None = None,
     ) -> None:
-        """登记首次结果；``tombstone=true`` 用于删除类（永不清理）。"""
+        """登记首次结果；``tombstone=true`` 用于删除类（永不清理）。
+
+        Args:
+            scope: 幂等域标识。
+            biz_id: 幂等业务 ID。
+            body_hash: 正文摘要。
+            result: 首次回执（状态码与响应体）。
+            tombstone: 删除类传 True，回执永不清理。
+            ttl_days: 回执保留天数；不传沿用 `CONTRACT_IDEMPOTENCY_TTL_DAYS`。
+        """
         now = datetime.now(UTC)
-        expires_at = None if tombstone else now + timedelta(days=settings.CONTRACT_IDEMPOTENCY_TTL_DAYS)
+        days = ttl_days if ttl_days is not None else settings.CONTRACT_IDEMPOTENCY_TTL_DAYS
+        expires_at = None if tombstone else now + timedelta(days=days)
         try:
             async with async_session_factory() as session:
                 await SystemIdempotencyCRUD(session).complete(

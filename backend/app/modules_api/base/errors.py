@@ -47,6 +47,8 @@ PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
 RATE_LIMITED = "RATE_LIMITED"
 AUTHORIZATION_UNAVAILABLE = "AUTHORIZATION_UNAVAILABLE"
+# CTI 契约特化：缺密钥 / 台账不可用 / 目录不可用统一落此码（ADR-0015，默认映射不变）
+CATALOG_UNAVAILABLE = "CATALOG_UNAVAILABLE"
 INTERNAL_ERROR = "INTERNAL_ERROR"
 # #14 非流式承诺：stream=true 明确拒绝（手册 FR-RAG-04 / 参数手册 #14 stream 说明）
 UNSUPPORTED_STREAM = "UNSUPPORTED_STREAM"
@@ -69,6 +71,7 @@ ERROR_CODE_STATUS: dict[str, int] = {
     RESULT_TOO_LARGE: status.HTTP_413_CONTENT_TOO_LARGE,
     RATE_LIMITED: status.HTTP_429_TOO_MANY_REQUESTS,
     AUTHORIZATION_UNAVAILABLE: status.HTTP_503_SERVICE_UNAVAILABLE,
+    CATALOG_UNAVAILABLE: status.HTTP_503_SERVICE_UNAVAILABLE,
     INTERNAL_ERROR: status.HTTP_500_INTERNAL_SERVER_ERROR,
     UNSUPPORTED_STREAM: status.HTTP_400_BAD_REQUEST,
     PARSE_FAILED: status.HTTP_200_OK,
@@ -76,7 +79,9 @@ ERROR_CODE_STATUS: dict[str, int] = {
 
 # 默认可重试：重试有机会成功的三类（限流 / 依赖不可用 / 内部错误）；
 # 其余 4xx 语义错误重试只会重复失败，默认 false，个别场景可显式覆盖
-RETRYABLE_CODES: frozenset[str] = frozenset({RATE_LIMITED, AUTHORIZATION_UNAVAILABLE, INTERNAL_ERROR})
+RETRYABLE_CODES: frozenset[str] = frozenset(
+    {RATE_LIMITED, AUTHORIZATION_UNAVAILABLE, CATALOG_UNAVAILABLE, INTERNAL_ERROR}
+)
 
 # HTTP 状态 → 兜底码：只用于「有状态、没指定契约码」的异常（基座 CustomException / HTTPException）
 STATUS_DEFAULT_CODE: dict[int, str] = {
@@ -106,6 +111,7 @@ DEFAULT_MESSAGES: dict[str, str] = {
     RESULT_TOO_LARGE: "命中证据数量超过允许的上限，请缩小检测范围后重试。",
     RATE_LIMITED: "请求过于频繁，请稍后使用原请求重试。",
     AUTHORIZATION_UNAVAILABLE: "权限数据暂不可用，请稍后重试。",
+    CATALOG_UNAVAILABLE: "开单目录暂不可用",
     INTERNAL_ERROR: "服务内部处理失败，请按 retryable 判断是否重试。",
     UNSUPPORTED_STREAM: "本期仅支持非流式生成，请将 stream 置为 false。",
     PARSE_FAILED: "无法解析文件。",

@@ -254,6 +254,20 @@ async def _contract_store() -> None:
     await ensure_contract_store()
 
 
+async def _cti_catalog_preload() -> None:
+    """非阻塞触发 CTI 目录预加载；触发失败只告警，不阻断启动。
+
+    只投递后台单飞刷新任务、不等待结果：目录快照未就绪时 CTI 匹配返回 503，
+    后续请求会继续触发后台刷新。
+    """
+    try:
+        from app.modules.cti.cti_match import catalog
+
+        catalog.schedule_refresh(force=True)
+    except Exception as exc:  # noqa: BLE001 预加载只是优化，失败不能拖垮启动
+        logger.warning("⚠️ CTI 目录预加载触发失败（不阻断启动）: {}", exc)
+
+
 async def _seed_data() -> None:
     """按 ``sql/`` 下一张表一个同名 JSON 导入种子数据（表非空则整表跳过）。"""
     if not settings.KB_SEED_ENABLE:
@@ -304,6 +318,13 @@ async def _release_checkpointer() -> None:
     await teardown_checkpointer()
 
 
+async def _cancel_cti_catalog_refresh() -> None:
+    """取消并等待在途的 CTI 目录刷新任务（须早于出站客户端关闭）。"""
+    from app.modules.cti.cti_match import catalog
+
+    await catalog.cancel_inflight_refresh()
+
+
 async def _close_clients() -> None:
     """关闭进程级单例的 LLM / 向量化出站 HTTP 客户端，并收掉模型运行时的连接池。"""
     from app.core.agents.model_runtime import get_model_runtime
@@ -338,6 +359,7 @@ STARTUP_STEPS: tuple[Step, ...] = (
     Step("LibreOffice 探测", _libreoffice_probe, "fatal"),
     Step("对象存储桶", _object_storage),
     Step("契约 /v1 台账清理", _contract_store),
+    Step("CTI 目录预加载", _cti_catalog_preload, "self"),
     Step("种子数据", _seed_data),
     Step("智能体装配", _agent_assembly),
 )
@@ -347,6 +369,7 @@ SHUTDOWN_STEPS: tuple[Step, ...] = (
     Step("在途审计日志落库", _flush_api_logs),
     Step("智能体引用释放", _release_agents),
     Step("会话持久化释放", _release_checkpointer),
+    Step("取消 CTI 目录刷新", _cancel_cti_catalog_refresh),
     Step("出站客户端关闭", _close_clients, "self"),
     Step("数据库连接池释放", _dispose_engine),
 )

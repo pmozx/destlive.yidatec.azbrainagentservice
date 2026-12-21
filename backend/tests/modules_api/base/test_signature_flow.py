@@ -17,7 +17,7 @@ from app.modules_api.base.audit import (
     SIGNATURE_PASSED,
     SIGNATURE_SKIPPED,
 )
-from app.modules_api.base.errors import AUTHORIZATION_UNAVAILABLE, UNAUTHORIZED, ContractApiError
+from app.modules_api.base.errors import AUTHORIZATION_UNAVAILABLE, CATALOG_UNAVAILABLE, UNAUTHORIZED, ContractApiError
 from app.modules_api.base.signature import SecurityTrace, SignatureMaterial, VerifiedRequest, body_meta
 
 _HEADERS = {
@@ -55,6 +55,10 @@ async def _verify(
     flush: Callable[[SecurityTrace], None],
     check_nonce: Callable[..., Awaitable[bool]] | None = None,
     payload: object = None,
+    body: bytes = b"{}",
+    unavailable_code: str | None = None,
+    unavailable_message: str | None = None,
+    log_body_on_failure: bool = True,
 ) -> VerifiedRequest:
     """以固定输入调用 ``verify_request``；桩由各用例自己装。"""
     return await signature.verify_request(
@@ -62,11 +66,14 @@ async def _verify(
         method="POST",
         path="/v1/kb/faq/search",
         query="a=1",
-        body=b"{}",
+        body=body,
         payload={"request_id": "req-1"} if payload is None else payload,
         flush=flush,
         check_nonce=check_nonce,
         current_ms=_NOW_MS,
+        unavailable_code=unavailable_code,
+        unavailable_message=unavailable_message,
+        log_body_on_failure=log_body_on_failure,
     )
 
 
@@ -86,6 +93,7 @@ async def test_missing_secret_fails_closed(monkeypatch: pytest.MonkeyPatch) -> N
         await _verify(flush=flush)
 
     assert exc_info.value.code == AUTHORIZATION_UNAVAILABLE
+    assert exc_info.value.message == "服务端未配置 HMAC 共享密钥，暂不可用。"
     assert verify_calls == [], "缺密钥时不能进入验签"
     assert [item["failure_code"] for item in snapshots] == [None, AUTHORIZATION_UNAVAILABLE]
 
@@ -149,8 +157,85 @@ async def test_nonce_store_failure_marks_failure_code(monkeypatch: pytest.Monkey
         await _verify(flush=flush, check_nonce=_broken)
 
     assert exc_info.value.code == AUTHORIZATION_UNAVAILABLE
+    assert exc_info.value.message == "签名防重放台账暂不可用，请稍后重试。"
     assert snapshots[-1]["failure_code"] == AUTHORIZATION_UNAVAILABLE
     assert snapshots[-1]["nonce_state"] == NONCE_NOT_CHECKED
+
+
+async def test_custom_unavailable_code_applies_to_missing_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """特化不可用码：缺密钥落传入的码与默认/显式文案，留痕同步。"""
+    monkeypatch.setattr(signature.settings, "CONTRACT_V1_SHARED_SECRET", "   ")
+
+    snapshots, flush = _collect()
+    with pytest.raises(ContractApiError) as exc_info:
+        await _verify(flush=flush, unavailable_code=CATALOG_UNAVAILABLE)
+    assert exc_info.value.code == CATALOG_UNAVAILABLE
+    assert exc_info.value.message == "开单目录暂不可用"
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.retryable is True
+    assert snapshots[-1]["failure_code"] == CATALOG_UNAVAILABLE
+
+    snapshots, flush = _collect()
+    with pytest.raises(ContractApiError) as exc_info:
+        await _verify(
+            flush=flush,
+            unavailable_code=CATALOG_UNAVAILABLE,
+            unavailable_message="开单目录暂不可用（特化）",
+        )
+    assert exc_info.value.message == "开单目录暂不可用（特化）"
+    assert snapshots[-1]["failure_code"] == CATALOG_UNAVAILABLE
+
+
+async def test_custom_unavailable_code_applies_to_nonce_store_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """特化不可用码：nonce 台账不可用也落传入的码与文案。"""
+    monkeypatch.setattr(signature.settings, "CONTRACT_V1_SHARED_SECRET", "test-secret")
+    monkeypatch.setattr(signature, "verify_signature", lambda *_a, **_k: _material())
+
+    async def _broken(**_kwargs: object) -> bool:
+        raise ContractApiError(AUTHORIZATION_UNAVAILABLE, "签名防重放台账暂不可用，请稍后重试。")
+
+    snapshots, flush = _collect()
+    with pytest.raises(ContractApiError) as exc_info:
+        await _verify(flush=flush, check_nonce=_broken, unavailable_code=CATALOG_UNAVAILABLE)
+
+    assert exc_info.value.code == CATALOG_UNAVAILABLE
+    assert exc_info.value.message == "开单目录暂不可用"
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.retryable is True
+    assert snapshots[-1]["failure_code"] == CATALOG_UNAVAILABLE
+
+
+async def test_log_body_on_failure_false_hides_request_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEBUG 验签失败：默认打印正文原文，特化关闭时只留摘要与长度。"""
+    monkeypatch.setattr(signature.settings, "CONTRACT_V1_SHARED_SECRET", "test-secret")
+    monkeypatch.setattr(signature.settings, "DEBUG", True)
+
+    def _reject(*_args: object, **_kwargs: object) -> SignatureMaterial:
+        raise ContractApiError(UNAUTHORIZED, "签名不匹配。")
+
+    monkeypatch.setattr(signature, "verify_signature", _reject)
+    calls: list[str] = []
+
+    class _Recorder:
+        def warning(self, message: str, *_args: object, **_kwargs: object) -> None:
+            calls.append(str(message))
+
+    monkeypatch.setattr(signature, "logger", _Recorder())
+    secret_body = b'{"problem":"VPN-\xe8\xbf\x9e\xe6\x8e\xa5\xe5\xa4\xb1\xe8\xb4\xa5-\xe6\x9c\xba\xe5\xaf\x86"}'
+
+    _, flush = _collect()
+    with pytest.raises(ContractApiError):
+        await _verify(flush=flush, body=secret_body, log_body_on_failure=False)
+    assert all("请求体原文" not in message for message in calls)
+    assert "VPN" not in "\n".join(calls)
+
+    calls.clear()
+    _, flush = _collect()
+    with pytest.raises(ContractApiError):
+        await _verify(flush=flush, body=secret_body)
+    assert any("请求体原文" in message for message in calls)
 
 
 async def test_success_returns_material_and_body_meta(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -536,13 +536,40 @@ class Settings(BaseSettings):
     GSI_CONTRACT_SIGN_PATH_REWRITE_TO: str = Field(
         default="", description="签名路径前缀替换目标；须与 FROM 成对配置"
     )
-    GSI_CONTRACT_TIMEOUT: float = Field(default=10.0, description="语音质检出站请求超时（秒）")
+    GSI_CONTRACT_TIMEOUT: float = Field(
+        default=10.0, description="GSI 出站请求超时（秒）：语音质检回调/规则目录与 CTI 目录拉取共用"
+    )
     QC_RULE_CATALOG_TTL: float = Field(
         default=5.0, description="qc04 规则目录进程内共享快照有效期（秒）；<=0 表示每次拉取"
     )
     QC_RULE_JUDGE_TIMEOUT: float = Field(default=60.0, description="语音质检规则判定场景的整体预算（秒）")
     QC_REPORT_SUMMARY_TIMEOUT: float = Field(
         default=60.0, description="语音质检报告摘要场景的整体预算（秒）"
+    )
+
+    # ==================== 座席辅助 CTI 匹配（ADR-0016：目录副本进程内快照） ====================
+    CTI_CATALOG_REFRESH_SECONDS: float = Field(
+        default=300, description="CTI 目录刷新节拍（秒）；<=0 表示每次请求触发刷新（测试用）"
+    )
+    CTI_CATALOG_MAX_STALE_SECONDS: float = Field(
+        default=1800, description="旧目录副本自上次成功获取起最长可用时长（秒），超期按不可用处理"
+    )
+    CTI_CATALOG_FETCH_ATTEMPTS: int = Field(
+        default=3, description="CTI 目录单轮刷新总尝试次数（首次 + 最多后台重试 2 次）"
+    )
+    CTI_CATALOG_RETRY_BACKOFF_SECONDS: float = Field(
+        default=1.0, description="CTI 目录刷新重试退避基数（秒）"
+    )
+    CTI_MATCH_SCORE_THRESHOLD: int = Field(default=60, description="CTI 匹配分数阈值（含等于）")
+    CTI_MATCH_MAX_RESULTS: int = Field(default=3, description="CTI 匹配最多返回条数")
+    CTI_MATCH_IDEMPOTENCY_WINDOW_SECONDS: int = Field(
+        default=300, description="同 request_id 同正文回放窗口（自首次成功响应起，秒）"
+    )
+    CTI_IDEMPOTENCY_RETENTION_DAYS: int = Field(
+        default=90, description="CTI 幂等台账保留天数（2026-12-21 定稿 90 天）"
+    )
+    CTI_MATCH_TIMEOUT_SECONDS: float = Field(
+        default=2.5, description="CTI 在线匹配整体预算（秒），超时映射为目录不可用"
     )
 
     @model_validator(mode="after")

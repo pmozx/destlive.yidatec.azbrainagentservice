@@ -49,7 +49,14 @@ from app.core.security_signature import (
 )
 
 from .audit import NONCE_FIRST_USE, NONCE_REUSED, SIGNATURE_FAILED, SIGNATURE_PASSED, SecurityRecord
-from .errors import AUTHORIZATION_UNAVAILABLE, INVALID_REQUEST, SCOPE_REQUIRED, UNAUTHORIZED, ContractApiError
+from .errors import (
+    AUTHORIZATION_UNAVAILABLE,
+    DEFAULT_MESSAGES,
+    INVALID_REQUEST,
+    SCOPE_REQUIRED,
+    UNAUTHORIZED,
+    ContractApiError,
+)
 from .nonce import nonce_store
 
 __all__ = [
@@ -178,6 +185,9 @@ async def verify_request(
     flush: Callable[[SecurityTrace], None],
     check_nonce: Callable[..., Awaitable[bool]] | None = None,
     current_ms: int | None = None,
+    unavailable_code: str | None = None,
+    unavailable_message: str | None = None,
+    log_body_on_failure: bool = True,
 ) -> VerifiedRequest:
     """校验一次请求的五头签名、共享密钥与 nonce 防重放，逐步回填审计记录。
 
@@ -194,6 +204,9 @@ async def verify_request(
         flush: 每次留痕变化时的回写回调，保证失败点之前的进度不丢。
         check_nonce: nonce 原子登记器；不传时用模块单例 ``nonce_store.register``。
         current_ms: 本次请求的判定时刻（Unix 毫秒）；不传时取当前时间。
+        unavailable_code: 缺密钥或 nonce 台账不可用时落的契约码；不传沿用 ``AUTHORIZATION_UNAVAILABLE``。
+        unavailable_message: 与 ``unavailable_code`` 配套的不可用文案；不传时内置码取默认文案。
+        log_body_on_failure: 验签失败时 DEBUG 是否打印请求体原文；默认 True（既有行为），CTI 传 False。
 
     Returns:
         VerifiedRequest: 验签材料与审计回填依据；失败抛 ``ContractApiError``。
@@ -211,9 +224,13 @@ async def verify_request(
 
     if not settings.CONTRACT_V1_SHARED_SECRET.strip():
         # 缺密钥时绝不能放行：放行等于把 HMAC 鉴权关掉，且不会有任何异常提示
-        record.failure_code = AUTHORIZATION_UNAVAILABLE
+        code = unavailable_code or AUTHORIZATION_UNAVAILABLE
+        message = _unavailable_message(
+            AUTHORIZATION_UNAVAILABLE, code, unavailable_message, "服务端未配置 HMAC 共享密钥，暂不可用。"
+        )
+        record.failure_code = code
         flush(trace)
-        raise ContractApiError(AUTHORIZATION_UNAVAILABLE, "服务端未配置 HMAC 共享密钥，暂不可用。")
+        raise ContractApiError(code, message)
 
     try:
         material = verify_signature(
@@ -242,7 +259,8 @@ async def verify_request(
                 headers.get(HEADER_NONCE),
                 record.timestamp_deviation_ms,
             )
-            logger.warning(f"请求体原文: \n{pretty_log(body)}")
+            if log_body_on_failure:
+                logger.warning(f"请求体原文: \n{pretty_log(body)}")
         raise
 
     record.signature_result = SIGNATURE_PASSED
@@ -259,6 +277,13 @@ async def verify_request(
             current_ms=current,
         )
     except ContractApiError as exc:
+        if unavailable_code and exc.code == AUTHORIZATION_UNAVAILABLE:
+            message = _unavailable_message(
+                AUTHORIZATION_UNAVAILABLE, unavailable_code, unavailable_message, exc.message
+            )
+            record.failure_code = unavailable_code
+            flush(trace)
+            raise ContractApiError(unavailable_code, message, request_id=exc.request_id) from exc
         record.failure_code = exc.code
         flush(trace)
         raise
@@ -272,6 +297,15 @@ async def verify_request(
     record.nonce_state = NONCE_FIRST_USE
     flush(trace)
     return VerifiedRequest(material=material, request_id=request_id, user_id=user_id)
+
+
+def _unavailable_message(original_code: str, code: str, explicit: str | None, default: str) -> str:
+    """不可用文案：显式传入优先；特化到其它内置码取默认话术；否则沿用场景原文。"""
+    if explicit is not None:
+        return explicit
+    if code != original_code and code in DEFAULT_MESSAGES:
+        return DEFAULT_MESSAGES[code]
+    return default
 
 
 def verify_authorization(

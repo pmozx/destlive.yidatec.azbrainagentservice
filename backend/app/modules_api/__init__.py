@@ -20,8 +20,10 @@ app/modules_api/
 │   ├── knowledge/             # #03–#07、#16–#20
 │   ├── duplicate/             # 重复治理
 │   └── chat/                  # #08–#15
-└── voice/                     # 语音质检子模块
-    └── qc/                    # qc01–qc06
+├── voice/                     # 语音质检子模块
+│   └── qc/                    # qc01–qc06
+└── cti/                       # 座席辅助 CTI 匹配子模块
+    └── cti_match/             # 接口 01 /v1/tickets/cti/match
 ```
 
 协议口径只写一份：新增业务域时直接用 `base.common.make_contract_router()` 构造 Router，
@@ -49,9 +51,16 @@ def register_api(app: FastAPI) -> None:
         logger.info("==== 契约 /v1 未启用（CONTRACT_V1_ENABLE=false）====")
         return
 
+    # FastAPI 的 include_router 是延迟挂载，api_router.routes 只有域级占位；真实路由数按各 controller 求和
+    route_count = sum(
+        len(controller.routes)
+        for controllers in DOMAIN_CONTROLLERS.values()
+        for controller in controllers
+    )
     app.include_router(api_router)
     logger.info(
-        "==== 契约 /v1 已挂载：22 条路由 client_id={} 时间窗 ±{}ms nonce TTL {}s ====",
+        "==== 契约 /v1 已挂载：{} 条路由 client_id={} 时间窗 ±{}ms nonce TTL {}s ====",
+        route_count,
         settings.CONTRACT_V1_CLIENT_ID,
         settings.CONTRACT_CLOCK_SKEW_MS,
         settings.CONTRACT_NONCE_TTL_SECONDS,
@@ -59,7 +68,8 @@ def register_api(app: FastAPI) -> None:
     if not settings.CONTRACT_V1_SHARED_SECRET.strip():
         # 不阻断启动（其余 /api/v1 业务照常可用），但把后果写清楚：/v1 会一律 503
         logger.warning(
-            "==== CONTRACT_V1_SHARED_SECRET 未配置：/v1 全部接口将返回 503 AUTHORIZATION_UNAVAILABLE ===="
+            "==== CONTRACT_V1_SHARED_SECRET 未配置：/v1 接口将返回 503"
+            "（kb/voice 为 AUTHORIZATION_UNAVAILABLE，cti 为 CATALOG_UNAVAILABLE）===="
         )
     if settings.CONTRACT_NONCE_TTL_SECONDS * 1000 < 2 * settings.CONTRACT_CLOCK_SKEW_MS:
         # 覆盖不足时窗口内的重放可能漏判：只告警，不改默认值（调大 TTL 属运维决策）

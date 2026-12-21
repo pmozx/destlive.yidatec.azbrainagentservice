@@ -1,4 +1,4 @@
-"""GSI 契约出站收口（ADR-0013）：语音质检回调与规则目录读取只有这一个实现。
+"""GSI 契约出站收口（ADR-0013）：语音质检回调/规则目录与 CTI 目录读取只有这一个实现。
 
 三条硬边界：
 
@@ -26,9 +26,10 @@ from app.core.clients.base import trust_env_for_url
 from app.core.logger import logger
 from app.core.security_signature import build_signed_headers
 
-#: GSI 契约出站路径（v3 口径；回调优先使用任务里的 callback_url）
+#: GSI 契约出站路径（v3 口径：语音质检回调/规则目录；CTI 目录按接口 02 v2.2 契约）
 QC_RULES_PATH = "/internal/ai/qc-rules"
 QC_CALLBACK_PATH = "/internal/ai/qc-callback"
+CTI_CATALOG_PATH = "/internal/ai/cti-catalog"
 
 #: 出站成功业务码：HTTP 2xx 且 JSON 对象外层 code 命中其一才算成功
 BUSINESS_SUCCESS_CODES: tuple[int, ...] = (200, 0)
@@ -298,6 +299,22 @@ async def get_qc_rules(*, client: httpx.AsyncClient | None = None) -> GsiContrac
     return await _send("GET", url, b"", client=client)
 
 
+async def get_cti_catalog(*, client: httpx.AsyncClient | None = None) -> GsiContractResponse:
+    """读取 GSI CTI 目录（接口 02 的消费口）：GET + 空正文签名，不重试。
+
+    Args:
+        client: 可注入的异步客户端；不传时按地址临时建一个并在返回前关闭。
+
+    Returns:
+        GsiContractResponse: 成功响应投影（含业务码与解析后的 JSON 对象）。
+
+    Raises:
+        GsiContractError: 未配置服务地址/密钥、HTTP 非 2xx、业务码失败或网络超时。
+    """
+    url = f"{_base_url()}{CTI_CATALOG_PATH}"
+    return await _send("GET", url, b"", client=client)
+
+
 async def post_qc_callback(
     job_id: str,
     body: Mapping[str, Any],
@@ -324,11 +341,13 @@ async def post_qc_callback(
 
 __all__ = [
     "BUSINESS_SUCCESS_CODES",
+    "CTI_CATALOG_PATH",
     "QC_CALLBACK_PATH",
     "QC_RULES_PATH",
     "GsiContractError",
     "GsiContractResponse",
     "build_http_client",
+    "get_cti_catalog",
     "get_qc_rules",
     "post_qc_callback",
 ]
