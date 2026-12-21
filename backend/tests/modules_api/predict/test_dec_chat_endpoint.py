@@ -26,6 +26,7 @@ from app.core.security_signature import (
     now_ms,
 )
 from app.modules.system.idempotency.crud import STATUS_SUCCEEDED
+from app.modules.predict.dec import engine as engine_module
 from app.modules_api.base import deps as deps_module
 from app.modules_api.base import signature as signature_module
 from app.modules_api.base.errors import (
@@ -48,14 +49,20 @@ from app.modules_api.router import DEC_DOMAIN_CONTROLLERS, DOMAIN_CONTROLLERS
 from app.utils.common_util import canonical_json_sha256
 from tests.modules.predict.dec_support import (
     CONFIG_VERSION,
+    FACTS_REF_DEVICE,
     FACTS_REF_OPEN_FIRST,
+    FACTS_REF_REOPEN,
     OTHER_CONFIG_VERSION,
     RecordingLogger,
     config_envelope,
     expected_chat_selected_body,
     expected_open_first_body,
+    expected_reopen_body,
     facts_data,
+    facts_device_data,
     facts_envelope,
+    facts_open_first_data,
+    facts_reopen_data,
 )
 from tests.modules_api.predict.dec_support import (
     CHAT_MESSAGE,
@@ -1279,3 +1286,96 @@ async def test_signature_failure_debug_log_does_not_print_request_body(
     assert all("请求体原文" not in line for line in logs.records)
     assert all(CHAT_MESSAGE not in line for line in logs.records)
     assert all(SECRET not in line for line in logs.records)
+
+
+async def test_chat_known_unrecommended_task_ref_returns_200_empty_cards(
+    monkeypatch: pytest.MonkeyPatch,
+    dec_env: DecEndpointEnv,
+) -> None:
+    """CHAT 指定存在但当前不可推荐的任务引用：200、空卡片、引导话术且不记告警。"""
+    logs = RecordingLogger()
+    monkeypatch.setattr(engine_module, "logger", logs)
+
+    response = await post_dec(chat_payload(selected_task_ref="t5"))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cards"] == []
+    assert body["answer"] == "暂时没有找到对应的待办任务，可以换一种问法，或回到首页查看推荐。"
+    assert body["journeys"] == expected_open_first_body()["journeys"]
+    assert logs.records == []
+
+
+async def test_chat_unknown_task_ref_returns_200_empty_cards_with_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    dec_env: DecEndpointEnv,
+) -> None:
+    """CHAT 指定不存在的任务引用：200、空卡片、引导话术并记 WARNING，不返回 400。"""
+    logs = RecordingLogger()
+    monkeypatch.setattr(engine_module, "logger", logs)
+
+    response = await post_dec(chat_payload(selected_task_ref="t-ghost"))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cards"] == []
+    assert body["answer"] == "暂时没有找到对应的待办任务，可以换一种问法，或回到首页查看推荐。"
+    assert body["journeys"] == expected_open_first_body()["journeys"]
+    assert logs.records == ["预测 01 CHAT 指定的任务引用不存在：task_ref=t-ghost"]
+
+
+async def test_home_device_missing_returns_waiting_reason_and_actionless_card(
+    monkeypatch: pytest.MonkeyPatch,
+    dec_env: DecEndpointEnv,
+) -> None:
+    """验收基线 4：设备数据缺失时旅程原因返回等待原因，签收卡无动作。"""
+    install_dec_transport(
+        monkeypatch,
+        make_dec_handler(facts=facts_envelope(facts_device_data(devices=[]))),
+    )
+
+    response = await post_dec(home_payload(facts_ref=FACTS_REF_DEVICE))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["journeys"] == [
+        {
+            "journey_instance_id": "ji1",
+            "current_stage_ids": ["w1"],
+            "completed": False,
+            "reason": "第一周必需任务尚未完成。其中「iPad 签收」等待设备尚未发放或签收。",
+        }
+    ]
+    cards = {item["node_id"]: item for item in body["cards"]}
+    assert list(cards) == ["tools", "receipt"]
+    assert cards["tools"]["actions"] == [{"code": "COMPLETE_TASK", "label": "确认完成"}]
+    assert cards["receipt"]["actions"] == []
+    assert cards["receipt"]["matched_rule_ids"] == []
+    assert cards["receipt"]["reason"] == "前置任务「首次触达用户」已完成"
+
+
+async def test_two_requests_fetch_facts_per_request_without_cross_request_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    dec_env: DecEndpointEnv,
+) -> None:
+    """验收基线 6：两次请求各自实拉 04 事实并返回各自判定，不跨请求缓存。"""
+
+    def facts_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(FACTS_REF_OPEN_FIRST):
+            return httpx.Response(200, json=facts_envelope(facts_open_first_data()))
+        if request.url.path.endswith(FACTS_REF_REOPEN):
+            return httpx.Response(200, json=facts_envelope(facts_reopen_data()))
+        return httpx.Response(404, json={"code": 404, "msg": "not found"})
+
+    calls = install_dec_transport(monkeypatch, make_dec_handler(facts=facts_handler))
+
+    first = await post_dec(home_payload())
+    second = await post_dec(home_payload(request_id="req-home-2", facts_ref=FACTS_REF_REOPEN))
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json() == expected_open_first_body(REQUEST_ID)
+    assert second.json() == expected_reopen_body("req-home-2")
+    assert len(config_calls(calls)) == 1
+    assert len(facts_calls(calls)) == 2
+

@@ -481,7 +481,14 @@ def expected_open_first_body(request_id: str = DEFAULT_REQUEST_ID) -> dict[str, 
     return response_body(
         request_id=request_id,
         facts_ref=FACTS_REF_OPEN_FIRST,
-        journeys=[journey("ji1", ["d1"], False, "入职首日必需任务尚未完成。")],
+        journeys=[
+            journey(
+                "ji1",
+                ["d1"],
+                False,
+                "入职首日必需任务尚未完成。其中「密码重置」等待前置任务尚未完成。",
+            )
+        ],
         cards=[
             _welcome_card(),
             card(
@@ -559,7 +566,14 @@ def expected_chat_selected_body(request_id: str = DEFAULT_REQUEST_ID) -> dict[st
     return response_body(
         request_id=request_id,
         facts_ref=FACTS_REF_OPEN_FIRST,
-        journeys=[journey("ji1", ["d1"], False, "入职首日必需任务尚未完成。")],
+        journeys=[
+            journey(
+                "ji1",
+                ["d1"],
+                False,
+                "入职首日必需任务尚未完成。其中「密码重置」等待前置任务尚未完成。",
+            )
+        ],
         cards=[
             card(
                 stage_id="d1",

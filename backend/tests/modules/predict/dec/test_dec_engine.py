@@ -62,7 +62,7 @@ def test_home_open_first_matches_contract_sample(monkeypatch: pytest.MonkeyPatch
     assert decision == {
         "journeys": expected["journeys"],
         "cards": expected["cards"],
-        "gaps": [],
+        "gaps": ["前置任务尚未完成"],
     }
     assert logs.records == []
 
@@ -129,6 +129,15 @@ def test_device_rule_false_keeps_receipt_card_without_manual_action(
             actions=[],
         ),
     ]
+    assert decision["journeys"] == [
+        {
+            "journey_instance_id": "ji1",
+            "current_stage_ids": ["w1"],
+            "completed": False,
+            "reason": "第一周必需任务尚未完成。其中「iPad 签收」等待设备尚未发放或签收。",
+        }
+    ]
+    assert decision["gaps"] == ["设备尚未发放或签收"]
     assert logs.records == []
 
 
@@ -144,7 +153,7 @@ def test_chat_without_ref_returns_full_set(monkeypatch: pytest.MonkeyPatch) -> N
     expected = expected_open_first_body()
     assert decision["journeys"] == expected["journeys"]
     assert decision["cards"] == expected["cards"]
-    assert decision["gaps"] == []
+    assert decision["gaps"] == ["前置任务尚未完成"]
     assert logs.records == []
 
 

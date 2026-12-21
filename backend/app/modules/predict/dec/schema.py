@@ -205,7 +205,7 @@ class TaskCard:
 
 @dataclass(frozen=True)
 class DecDecision:
-    """确定性判定结果：旅程状态、卡片与等待原因短语（票 02 的 gaps 恒为空）。"""
+    """确定性判定结果：旅程状态、可推荐卡片与等待原因短语（去重保序）。"""
 
     journeys: list[JourneyState]
     cards: list[TaskCard]

@@ -1,9 +1,9 @@
-"""确定性判定引擎：两层左折叠规则求值、旅程阶段进度与任务卡生成（纯同步函数）。
+"""确定性判定引擎：两层左折叠规则求值、旅程阶段进度、等待原因与任务卡生成（纯同步函数）。
 
 口径按契约 §9 与 D-09 / D-10 / D-16 / D-19~D-23：条件比较与组折叠不短路（以便暴露
 未约定状态值）、缺值一律判假（含 ``ne`` / ``out`` / 日期）、设备字段整条规则逐台求值后
 取或、无设备按空设备算一次、五类 ``ref`` 按对象类型解析且要求快照内唯一、非法规则与
-未知状态值告警并停推目标节点。票 02 只实现主路径；完整边界与等待原因尾句由票 04 补齐。
+未知状态值告警并停推目标节点；旅程原因按 D-23 逐字模板生成并附等待/阻塞尾句。
 """
 
 from __future__ import annotations
@@ -100,6 +100,11 @@ _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _EMPTY_JOURNEY_REASON = "当前旅程暂无计分任务。"
 _COMPLETED_JOURNEY_REASON = "所有必需任务均已完成。"
 _READY_REASON = "已满足办理条件"
+#: 等待/阻塞原因池（设计 §5.7 / Q23），旅程原因尾句与 ``gaps`` 共用
+_WAIT_DEVICE = "设备尚未发放或签收"
+_WAIT_PREREQUISITE = "前置任务尚未完成"
+_WAIT_CONDITION = "办理条件尚未满足"
+_WAIT_AUTO_COMPLETE = "根据办理规则自动完成中"
 
 
 class _CompileInvalid(Exception):
@@ -371,7 +376,8 @@ def _compile_snapshot(snapshot: DecConfigSnapshot) -> _CompiledSnapshot:
 
     stage_counts: Counter[str] = Counter()
     for compiled_template in templates.values():
-        stage_counts.update(compiled_template.stages.keys())
+        for stage in compiled_template.template.stages:
+            stage_counts[stage.id] += 1
     stages_global: dict[str, tuple[DecJourneyTemplate, DecStage, int]] = {}
     for compiled_template in templates.values():
         for stage_id, (stage, stage_index) in compiled_template.stages.items():
@@ -481,6 +487,8 @@ class _Evaluator:
         self._template_first_instance: dict[str, DecJourneyInstance] = {}
         self._known_task_refs: set[str] = set()
         self._metrics: dict[str, _JourneyMetrics] = {}
+        self._waiting_by_instance: dict[str, list[tuple[DecNode, str]]] = {}
+        self._gaps: list[str] = []
         self._task_status_cache: dict[tuple[str, str], str | None] = {}
         self._task_in_progress: set[tuple[str, str]] = set()
         self._rule_truth_cache: dict[int, bool] = {}
@@ -488,6 +496,7 @@ class _Evaluator:
         self._blocked_nodes: set[str] = set(self._compiled.blocked_nodes)
         self._resolve_facts()
         self._compute_journey_metrics()
+        self._compute_waiting()
 
     @property
     def known_task_refs(self) -> set[str]:
@@ -597,6 +606,87 @@ class _Evaluator:
                 reason=f"{current_stage.name}必需任务尚未完成。",
                 scored_node_ids=scored_node_ids,
             )
+
+    def _waiting_reason(self, instance: DecJourneyInstance, node: DecNode) -> str | None:
+        """判定当前阶段未完成节点是否在等待/阻塞，并返回原因池中的固定短语。
+
+        优先级：前置未完成 → 自动完成规则等待回写 → 解锁条件未满足（纯设备条件
+        归设备池）→ 混合/自动节点的人工签收设备条件未满足。可推荐卡且无等待返回 None。
+
+        Args:
+            instance: 节点所属的接受旅程实例。
+            node: 当前阶段内需检查的 03 节点。
+
+        Returns:
+            str | None: 命中原因池的固定短语；节点被停推或可正常办理时为 None。
+        """
+        if node.id in self._blocked_nodes:
+            return None
+        if not self._parents_completed(instance, node):
+            return _WAIT_PREREQUISITE
+        rules = self._compiled.rules_by_node.get(node.id, ())
+        truth_by_rule = [(rule, self._rule_truth(rule)) for rule in rules]
+        if node.id in self._blocked_nodes:
+            return None
+        if node.completion in _PAUSE_COMPLETIONS and any(
+            truth for rule, truth in truth_by_rule if rule.action == "COMPLETE_TASK"
+        ):
+            return _WAIT_AUTO_COMPLETE
+        unlock_pairs = [
+            (rule, truth) for rule, truth in truth_by_rule if rule.action == "UNLOCK_TASK"
+        ]
+        if unlock_pairs and not any(truth for _, truth in unlock_pairs):
+            failed_rules = [rule for rule, truth in unlock_pairs if not truth]
+            if failed_rules and all(rule.has_device_field for rule in failed_rules):
+                return _WAIT_DEVICE
+            return _WAIT_CONDITION
+        if node.completion == "HYBRID":
+            manual_pairs = [
+                (rule, truth) for rule, truth in truth_by_rule if rule.action == "ALLOW_MANUAL"
+            ]
+            if manual_pairs and not any(truth for _, truth in manual_pairs):
+                if any(rule.has_device_field for rule, _truth in manual_pairs):
+                    return _WAIT_DEVICE
+        return None
+
+    def _compute_waiting(self) -> None:
+        """按当前阶段顺序收集每个实例的等待/阻塞节点与去重保序的 ``gaps``。"""
+        for instance in self._accepted:
+            metrics = self._metrics[instance.instance_id]
+            waiting: list[tuple[DecNode, str]] = []
+            if not metrics.completed and metrics.current_stage_id is not None:
+                task_map = self._tasks_by_instance.get(instance.instance_id, {})
+                stage_nodes = self._compiled.nodes_by_template_stage.get(
+                    (instance.template_id, metrics.current_stage_id),
+                    (),
+                )
+                for node in stage_nodes:
+                    task = task_map.get(node.id)
+                    if task is None or task.completed:
+                        continue
+                    reason = self._waiting_reason(instance, node)
+                    if reason is not None:
+                        waiting.append((node, reason))
+            self._waiting_by_instance[instance.instance_id] = waiting
+
+        gaps: list[str] = []
+        seen_reasons: set[str] = set()
+        for instance in self._accepted:
+            filtered = [
+                (node, reason)
+                for node, reason in self._waiting_by_instance.get(instance.instance_id, [])
+                if node.id not in self._blocked_nodes
+            ]
+            self._waiting_by_instance[instance.instance_id] = filtered
+            for _node, reason in filtered:
+                if reason not in seen_reasons:
+                    seen_reasons.add(reason)
+                    gaps.append(reason)
+        self._gaps = gaps
+
+    def gaps(self) -> list[str]:
+        """返回本次判定收集到的去重保序等待原因短语（供话术只读视图与测试断言）。"""
+        return list(self._gaps)
 
     def _stage_status(self, template_id: str, stage_id: str) -> str | None:
         """按模板首个接受实例计算阶段状态：completed / current / upcoming。"""
@@ -911,19 +1001,25 @@ class _Evaluator:
         )
 
     def journey_states(self) -> list[JourneyState]:
-        """按接受实例顺序产出旅程状态视图。"""
+        """按接受实例顺序产出旅程状态视图；active 原因在存在等待/阻塞时追加尾句。"""
         states: list[JourneyState] = []
         for instance in self._accepted:
             metrics = self._metrics[instance.instance_id]
             current_stage_ids = (
                 [metrics.current_stage_id] if metrics.current_stage_id is not None else []
             )
+            reason = metrics.reason
+            if not metrics.completed and metrics.current_stage_id is not None:
+                waiting = self._waiting_by_instance.get(instance.instance_id, [])
+                if waiting:
+                    node, wait_reason = waiting[0]
+                    reason = f"{reason}其中「{node.title}」等待{wait_reason}。"
             states.append(
                 JourneyState(
                     journey_instance_id=instance.instance_id,
                     current_stage_ids=current_stage_ids,
                     completed=metrics.completed,
-                    reason=metrics.reason,
+                    reason=reason,
                 )
             )
         return states
@@ -958,11 +1054,11 @@ def evaluate(
     message: str = "",
     selected_task_ref: str | None = None,
 ) -> DecDecision:
-    """运行确定性判定引擎，返回旅程状态、可推荐卡片与空 gaps。
+    """运行确定性判定引擎，返回旅程状态、可推荐卡片与等待原因短语。
 
     ``HOME`` 返回可推荐全集；``CHAT`` 未带 ``selected_task_ref`` 同样返回全集，带了则仅保留
-    命中的那张卡；不存在时记 ``WARNING`` 并返回空卡片（不报错）。票 02 的 ``gaps`` 恒为空，
-    等待原因尾句由票 04 补齐；``message`` 暂不参与判定（供后续模型话术使用，不落日志）。
+    命中的那张卡；存在但不可推荐或不存在时返回空卡片（不存在记 ``WARNING``，不报错）。
+    ``gaps`` 为当前阶段等待/阻塞节点的原因池短语，去重保序；``message`` 不参与判定。
 
     Args:
         snapshot: 03 配置快照。
@@ -972,7 +1068,7 @@ def evaluate(
         selected_task_ref: CHAT 卡片追问的任务引用；仅 ``CHAT`` 生效。
 
     Returns:
-        DecDecision: 旅程状态列表、按场景过滤后的卡片列表与空 gaps。
+        DecDecision: 旅程状态列表、按场景过滤后的卡片列表与等待原因短语。
     """
     evaluator = _Evaluator(snapshot, facts)
     journeys = evaluator.journey_states()
@@ -984,4 +1080,4 @@ def evaluate(
                 "预测 01 CHAT 指定的任务引用不存在：task_ref={}",
                 selected_task_ref,
             )
-    return DecDecision(journeys=journeys, cards=cards, gaps=[])
+    return DecDecision(journeys=journeys, cards=cards, gaps=evaluator.gaps())
