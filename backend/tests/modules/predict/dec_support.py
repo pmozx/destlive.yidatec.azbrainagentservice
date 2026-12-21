@@ -23,6 +23,9 @@ FACTS_REF_REOPEN = "00000000-0000-4000-8000-000000000018"
 FACTS_REF_DEVICE = "00000000-0000-4000-8000-000000000019"
 #: 默认请求编号
 DEFAULT_REQUEST_ID = "req-home-1"
+#: 02 事件默认编号与规范化后（+08:00）的发生时间
+EVENT_ID = "ev-1"
+EVENT_OCCURRED_AT = "2026-12-16T09:00:00+08:00"
 #: 固定卡片动作（契约文案逐字一致）
 COMPLETE_TASK_ACTION = {"code": "COMPLETE_TASK", "label": "确认完成"}
 CONFIRM_RECEIPT_ACTION = {"code": "CONFIRM_RECEIPT", "label": "确认签收"}
@@ -576,3 +579,31 @@ def expected_chat_selected_body(request_id: str = DEFAULT_REQUEST_ID) -> dict[st
 def new_nonce(prefix: str = "dec") -> str:
     """生成新的 16–128 位合法 nonce。"""
     return f"{prefix}-{uuid.uuid4().hex}"
+
+
+def expected_event_open_first_body(
+    request_id: str = DEFAULT_REQUEST_ID,
+    *,
+    facts_ref: str = FACTS_REF_OPEN_FIRST,
+    event_id: str = EVENT_ID,
+) -> dict[str, Any]:
+    """02 首登事件期望体：01 首登形状 + 「推荐任务已更新」话术 + 回显 `event_id`。"""
+    body = expected_open_first_body(request_id)
+    body["facts_ref"] = facts_ref
+    body["answer"] = "推荐任务已更新：首次触达用户、Authenticator 配置。"
+    body["event_id"] = event_id
+    return body
+
+
+def expected_event_reopen_body(
+    request_id: str = DEFAULT_REQUEST_ID,
+    *,
+    facts_ref: str = FACTS_REF_REOPEN,
+    event_id: str = EVENT_ID,
+) -> dict[str, Any]:
+    """02 完成 MFA 后事件期望体：欢迎 + 密码重置两张卡与事件视角话术。"""
+    body = expected_reopen_body(request_id)
+    body["facts_ref"] = facts_ref
+    body["answer"] = "推荐任务已更新：首次触达用户、密码重置。"
+    body["event_id"] = event_id
+    return body

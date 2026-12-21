@@ -26,6 +26,8 @@ from app.modules_api.predict.dec.schema import REQUEST_ID_HEADER
 from tests.modules.predict.dec_support import (
     CONFIG_VERSION,
     DEFAULT_REQUEST_ID,
+    EVENT_ID,
+    EVENT_OCCURRED_AT,
     FACTS_REF_OPEN_FIRST,
     config_envelope,
     facts_envelope,
@@ -47,6 +49,12 @@ __all__ = [
     "CHAT_REQUEST_ID",
     "CLIENT_ID",
     "ENDPOINT",
+    "EVENT_ENDPOINT",
+    "EVENT_ID",
+    "EVENT_OCCURRED_AT",
+    "EVENT_REQUEST_ID",
+    "EVENT_SUBJECT_REF",
+    "EVENT_SUMMARY",
     "GSI_BASE_URL",
     "GSI_CLIENT_ID",
     "MemoryIdempotencyService",
@@ -65,18 +73,22 @@ __all__ = [
     "dec_environment",
     "delayed",
     "encode_body",
+    "event_detail",
+    "event_payload",
     "facts_calls",
     "home_payload",
     "install_dec_transport",
     "install_idempotency_ledger",
     "make_dec_handler",
     "post_dec",
+    "post_dec_event",
     "redacted_body",
     "signed_headers",
 ]
 
-#: 被测契约端点
+#: 被测契约端点（01 对话决策 / 02 事件决策）
 ENDPOINT = "/v3/dec/chat"
+EVENT_ENDPOINT = "/v3/dec/events"
 #: 测试用共享密钥与调用方标识（入站 / 出站自签自验，不依赖真实密钥）
 SECRET = "unit-test-dec-shared-secret"
 CLIENT_ID = "gsi-service"
@@ -85,10 +97,13 @@ GSI_CLIENT_ID = "ai-service"
 GSI_BASE_URL = "https://gsi.example.com/gsi-api"
 #: controller summary（审计 description 的成功口径）
 SUMMARY = "对话决策"
-#: 默认请求编号与 CHAT 敏感消息样例
+EVENT_SUMMARY = "事件决策"
+#: 默认请求编号、事件编号 / 类型 / 主体与敏感消息样例
 REQUEST_ID = DEFAULT_REQUEST_ID
 CHAT_REQUEST_ID = "req-chat-1"
 CHAT_MESSAGE = "如何配置 Authenticator？-机密消息原文"
+EVENT_REQUEST_ID = "req-ev-1"
+EVENT_SUBJECT_REF = "d-ipad"
 #: 区分「显式不设置请求头」与「未传参时按正文推导」
 _UNSET = object()
 
@@ -150,6 +165,34 @@ def chat_payload(**overrides: Any) -> dict[str, Any]:
     return body
 
 
+def event_detail(**overrides: Any) -> dict[str, Any]:
+    """一份合法 02 事件体；用例只覆盖自己关心的字段。"""
+    detail: dict[str, Any] = {
+        "id": EVENT_ID,
+        "type": "TASK_COMPLETED",
+        "occurred_at": EVENT_OCCURRED_AT,
+        "subject_ref": EVENT_SUBJECT_REF,
+    }
+    detail.update(overrides)
+    return detail
+
+
+def event_payload(
+    *,
+    event: Any = None,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """一份合法 02 事件决策请求体；``event`` 可整体替换（含边角用例的非对象值）。"""
+    body: dict[str, Any] = {
+        "request_id": EVENT_REQUEST_ID,
+        "config_version": CONFIG_VERSION,
+        "facts_ref": FACTS_REF_OPEN_FIRST,
+        "event": event_detail() if event is None else (dict(event) if isinstance(event, dict) else event),
+    }
+    body.update(overrides)
+    return body
+
+
 def redacted_body(value: Any) -> Any:
     """按全局敏感键 + DEC 请求级脱敏口径递归复刻审计载荷：``message`` 与敏感键落掩码。"""
     if isinstance(value, dict):
@@ -174,13 +217,14 @@ def signed_headers(
     client_id: str | None = None,
     timestamp_ms: int | None = None,
     nonce: str | None = None,
+    path: str = ENDPOINT,
 ) -> dict[str, str]:
-    """为 ``POST /v3/dec/chat`` 自签五头；默认按正文 request_id 自动补 ``X-Request-Id``。"""
+    """为 `/v3/dec` 契约 POST 自签五头；默认按正文 request_id 自动补 ``X-Request-Id``。"""
     headers = build_signed_headers(
         SECRET if secret is None else secret,
         client_id=CLIENT_ID if client_id is None else client_id,
         method="POST",
-        path=ENDPOINT,
+        path=path,
         body=body,
         timestamp_ms=timestamp_ms,
         nonce=nonce or new_nonce(),
@@ -222,6 +266,32 @@ async def post_dec(
             nonce=nonce,
         )
     return await call("POST", ENDPOINT, body=raw, headers=headers)
+
+
+async def post_dec_event(
+    payload: Any = None,
+    *,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    request_id: Any = _UNSET,
+    secret: str | None = None,
+    client_id: str | None = None,
+    timestamp_ms: int | None = None,
+    nonce: str | None = None,
+) -> httpx.Response:
+    """带合法签名（或指定头 / 原始正文）在进程内打事件决策端点。"""
+    raw = encode_body(event_payload() if payload is None else payload) if body is None else body
+    if headers is None:
+        headers = signed_headers(
+            raw,
+            request_id=request_id,
+            secret=secret,
+            client_id=client_id,
+            timestamp_ms=timestamp_ms,
+            nonce=nonce,
+            path=EVENT_ENDPOINT,
+        )
+    return await call("POST", EVENT_ENDPOINT, body=raw, headers=headers)
 
 
 def _clone_response(response: httpx.Response) -> httpx.Response:

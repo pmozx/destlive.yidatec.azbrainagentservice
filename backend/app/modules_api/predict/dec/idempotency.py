@@ -165,6 +165,8 @@ def parse_event_identity(result: dict[str, Any]) -> dict[str, str] | None:
     Returns:
         dict[str, str] | None: 结构合法时的事件身份六元组；缺失或结构非法时为 None。
     """
+    if not isinstance(result, dict):
+        return None
     identity = result.get("event_identity")
     if not isinstance(identity, dict):
         return None
