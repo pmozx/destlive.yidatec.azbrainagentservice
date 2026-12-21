@@ -26,6 +26,7 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.request_body import peek_json_body
 from app.core.router_class import ApiLogRoute, set_audit_redact_keys
+from app.modules.predict.dec.observability import DecRequestObservation, observation_scope
 
 from ...base.audit import mark_failure
 from ...base.common import make_contract_router
@@ -128,6 +129,12 @@ def _dec_failed(request: Request, error: ContractApiError) -> Response:
     mark_failure(request, error.code)
     if not error.request_id:
         error.request_id = _request_id_of(request)
+    observation = getattr(request.state, "dec_observation", None)
+    if isinstance(observation, DecRequestObservation):
+        try:
+            observation.finish(status_code=error.status_code, result_code=error.code)
+        except Exception:  # noqa: BLE001 观测是副产物，任何失败都不得外溢
+            pass
     logger.warning("[contract /v3] {} {} | {} | {}", request.method, request.url.path, error.code, error.message)
     return _dec_response(error)
 
@@ -167,44 +174,58 @@ class DecContractApiRoute(ContractApiRoute):
 
         async def custom_route_handler(request: Request) -> Response:
             set_audit_redact_keys(request, _AUDIT_REDACT_KEYS)
+            observation = DecRequestObservation()
+            if request.url.path.endswith("/events"):
+                # 02 事件决策内部固定按 HOME 视角判定（请求正文没有 scene 字段）
+                observation.record_scene("HOME")
+            request.state.dec_observation = observation
             try:
-                return await original_route_handler(request)
-            except ContractApiError as exc:
-                return _dec_failed(request, _normalize_dec_error(exc))
-            except RequestValidationError as exc:
-                return _dec_failed(request, _from_validation_error(exc, _request_id_of(request)))
-            except CustomException as exc:
-                logger.warning(
-                    "[contract /v3] {} {} 基座异常：status_code={}",
-                    request.method,
-                    request.url.path,
-                    exc.status_code,
-                )
-                return _dec_failed(request, _dec_from_status(exc.status_code))
-            except HTTPException as exc:
-                logger.warning(
-                    "[contract /v3] {} {} HTTP 异常：status_code={}",
-                    request.method,
-                    request.url.path,
-                    exc.status_code,
-                )
-                return _dec_failed(request, _dec_from_status(exc.status_code))
-            except SQLAlchemyError as exc:
-                logger.error(
-                    "[contract /v3] {} {} 数据库异常：error_type={}",
-                    request.method,
-                    request.url.path,
-                    type(exc).__name__,
-                )
-                return _dec_failed(request, ContractApiError(SERVICE_UNAVAILABLE, retryable=True))
-            except Exception as exc:
-                logger.error(
-                    "[contract /v3] {} {} 未捕获异常：error_type={}",
-                    request.method,
-                    request.url.path,
-                    type(exc).__name__,
-                )
-                return _dec_failed(request, ContractApiError(SERVICE_UNAVAILABLE, retryable=True))
+                with observation_scope(observation):
+                    try:
+                        response = await original_route_handler(request)
+                    except ContractApiError as exc:
+                        return _dec_failed(request, _normalize_dec_error(exc))
+                    except RequestValidationError as exc:
+                        return _dec_failed(request, _from_validation_error(exc, _request_id_of(request)))
+                    except CustomException as exc:
+                        logger.warning(
+                            "[contract /v3] {} {} 基座异常：status_code={}",
+                            request.method,
+                            request.url.path,
+                            exc.status_code,
+                        )
+                        return _dec_failed(request, _dec_from_status(exc.status_code))
+                    except HTTPException as exc:
+                        logger.warning(
+                            "[contract /v3] {} {} HTTP 异常：status_code={}",
+                            request.method,
+                            request.url.path,
+                            exc.status_code,
+                        )
+                        return _dec_failed(request, _dec_from_status(exc.status_code))
+                    except SQLAlchemyError as exc:
+                        logger.error(
+                            "[contract /v3] {} {} 数据库异常：error_type={}",
+                            request.method,
+                            request.url.path,
+                            type(exc).__name__,
+                        )
+                        return _dec_failed(request, ContractApiError(SERVICE_UNAVAILABLE, retryable=True))
+                    except Exception as exc:
+                        logger.error(
+                            "[contract /v3] {} {} 未捕获异常：error_type={}",
+                            request.method,
+                            request.url.path,
+                            type(exc).__name__,
+                        )
+                        return _dec_failed(request, ContractApiError(SERVICE_UNAVAILABLE, retryable=True))
+                    if observation.result_code is None:
+                        observation.finish(status_code=response.status_code, result_code="OK")
+                    return response
+            finally:
+                # 正文由验签依赖统一解析并缓存，这里只抽取允许记录的标识字段
+                observation.absorb_request_body(peek_json_body(request))
+                observation.log()
 
         return custom_route_handler
 

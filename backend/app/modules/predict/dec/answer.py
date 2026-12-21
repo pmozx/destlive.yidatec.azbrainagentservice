@@ -20,6 +20,7 @@ from app.core.agents import SCENE_DEC_ANSWER, get_agent_runtime
 from app.core.clients import get_llm_client
 from app.core.logger import logger
 
+from .observability import record_answer_source
 from .schema import JourneyState, TaskCard
 
 #: 本轮固定中文：模板变量 ``language`` 渲染取默认值
@@ -132,6 +133,7 @@ def _fallback(
         reason,
         error_type or "-",
     )
+    record_answer_source("fallback")
     return fallback_answer(scene=scene, cards=cards, journeys=journeys, event=event)
 
 
@@ -248,4 +250,5 @@ async def generate_answer(
             reason="empty",
         )
     logger.info("预测话术生成完成：scene={} source=model", scene)
+    record_answer_source("model")
     return text

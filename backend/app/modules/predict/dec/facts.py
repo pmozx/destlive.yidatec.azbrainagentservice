@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -21,6 +22,7 @@ from app.core.clients.gsi_contract import GsiContractError, GsiContractResponse
 from app.core.logger import logger
 
 from . import config_cache
+from .observability import record_outbound_ms, record_retry
 from .schema import (
     DecConfigNotFoundError,
     DecConfigSnapshot,
@@ -73,6 +75,7 @@ async def _run_attempts(
             error = exc
         if not _is_retryable(error) or attempt >= max_retries:
             raise error
+        record_retry()
         delay = backoff * (2**attempt)
         if delay > 0:
             await _sleep(delay)
@@ -224,28 +227,32 @@ async def load_decision_inputs(
         DecServiceUnavailableError: 其余依赖失败、结构非法或总预算耗尽。
     """
     budget = float(settings.DEC_TOTAL_BUDGET_SECONDS if budget_seconds is None else budget_seconds)
+    started_at = time.monotonic()
     try:
-        snapshot, facts = await asyncio.wait_for(
-            _gather_inputs(config_version, facts_ref),
-            timeout=budget,
-        )
-    except TimeoutError as exc:
-        logger.warning(
-            "预测依赖回查总预算耗尽：config_version={} facts_ref={} budget={}s",
-            config_version,
-            facts_ref,
-            budget,
-        )
-        raise DecServiceUnavailableError() from exc
-    if facts.config_version != config_version:
-        logger.warning(
-            "预测 04 事实配置版本不一致：expected={} actual={} facts_ref={}",
-            config_version,
-            facts.config_version,
-            facts_ref,
-        )
-        raise DecVersionMismatchError()
-    return snapshot, facts
+        try:
+            snapshot, facts = await asyncio.wait_for(
+                _gather_inputs(config_version, facts_ref),
+                timeout=budget,
+            )
+        except TimeoutError as exc:
+            logger.warning(
+                "预测依赖回查总预算耗尽：config_version={} facts_ref={} budget={}s",
+                config_version,
+                facts_ref,
+                budget,
+            )
+            raise DecServiceUnavailableError() from exc
+        if facts.config_version != config_version:
+            logger.warning(
+                "预测 04 事实配置版本不一致：expected={} actual={} facts_ref={}",
+                config_version,
+                facts.config_version,
+                facts_ref,
+            )
+            raise DecVersionMismatchError()
+        return snapshot, facts
+    finally:
+        record_outbound_ms((time.monotonic() - started_at) * 1000.0)
 
 
 async def load_facts_snapshot(
@@ -267,6 +274,7 @@ async def load_facts_snapshot(
         DecServiceUnavailableError: 其余依赖失败、响应结构非法或总预算耗尽。
     """
     budget = float(settings.DEC_TOTAL_BUDGET_SECONDS if budget_seconds is None else budget_seconds)
+    started_at = time.monotonic()
     try:
         return await asyncio.wait_for(_fetch_facts(facts_ref), timeout=budget)
     except TimeoutError as exc:
@@ -276,3 +284,5 @@ async def load_facts_snapshot(
             budget,
         )
         raise DecServiceUnavailableError() from exc
+    finally:
+        record_outbound_ms((time.monotonic() - started_at) * 1000.0)

@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 
 from app.config.setting import settings
 
+from .observability import record_cache_hit
 from .schema import DecConfigSnapshot
 
 #: 缓存键：环境指纹三元组 + 配置版本
@@ -21,6 +22,23 @@ ConfigCacheKey = tuple[str, str, str, str]
 
 _CONFIG_CACHE: OrderedDict[ConfigCacheKey, DecConfigSnapshot] = OrderedDict()
 _LOCKS: dict[ConfigCacheKey, asyncio.Lock] = {}
+#: 进程内 03 缓存命中 / 未命中计数（运维观测口径，随 reset 一起清零）
+_HIT_COUNT = 0
+_MISS_COUNT = 0
+
+
+def _mark_hit() -> None:
+    """记一次缓存命中：进程计数器加一，并写入当前请求观测。"""
+    global _HIT_COUNT
+    _HIT_COUNT += 1
+    record_cache_hit(True)
+
+
+def _mark_miss() -> None:
+    """记一次缓存未命中（回源加载）：进程计数器加一，并写入当前请求观测。"""
+    global _MISS_COUNT
+    _MISS_COUNT += 1
+    record_cache_hit(False)
 
 
 def _cache_key(config_version: str) -> ConfigCacheKey:
@@ -75,6 +93,7 @@ async def get_or_load(
     cached = _CONFIG_CACHE.get(key)
     if cached is not None:
         _CONFIG_CACHE.move_to_end(key)
+        _mark_hit()
         return cached
 
     lock = _LOCKS.setdefault(key, asyncio.Lock())
@@ -82,13 +101,23 @@ async def get_or_load(
         cached = _CONFIG_CACHE.get(key)
         if cached is not None:
             _CONFIG_CACHE.move_to_end(key)
+            _mark_hit()
             return cached
+        _mark_miss()
         snapshot = await loader()
         _store(key, snapshot)
         return snapshot
 
 
+def cache_counts() -> dict[str, int]:
+    """返回进程内 03 缓存命中 / 未命中累计计数（键为 ``hit`` / ``miss``）。"""
+    return {"hit": _HIT_COUNT, "miss": _MISS_COUNT}
+
+
 def reset_dec_config_cache() -> None:
-    """清空配置快照缓存与单飞锁（单测隔离与运行期重置用）。"""
+    """清空配置快照缓存、单飞锁与命中计数（单测隔离与运行期重置用）。"""
+    global _HIT_COUNT, _MISS_COUNT
     _CONFIG_CACHE.clear()
     _LOCKS.clear()
+    _HIT_COUNT = 0
+    _MISS_COUNT = 0

@@ -15,6 +15,7 @@ from fastapi import Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from app.core.logger import logger
+from app.modules.predict.dec.observability import record_response_body, record_scene
 from app.modules.predict.dec.schema import (
     DecConfigNotFoundError,
     DecEventIdentityConflictError,
@@ -131,6 +132,9 @@ async def _handle_dec_chat(
 
     replayed = replay_dec_response(entry)
     if replayed is not None:
+        reservation_result = entry.reservation.result
+        body = reservation_result.get("body") if isinstance(reservation_result, dict) else None
+        record_response_body(body)
         return replayed
 
     if payload.type == 1 and payload.shortcut_id is not None:
@@ -357,6 +361,7 @@ async def _replay_dec_event(entry: GuardEntry, payload: DecEventRequest) -> JSON
     """
     result_ref = entry.reservation.result or {}
     identity = parse_event_identity(result_ref)
+    record_scene("HOME")
     if identity is None:
         logger.error(
             "预测 02 回放回执 event_identity 缺失或结构非法：request_id={} event_id={}",
@@ -405,6 +410,7 @@ async def _replay_dec_event(entry: GuardEntry, payload: DecEventRequest) -> JSON
         "config_version": payload.config_version,
         "facts_ref": payload.facts_ref,
     }
+    record_response_body(replayed_body)
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=replayed_body,

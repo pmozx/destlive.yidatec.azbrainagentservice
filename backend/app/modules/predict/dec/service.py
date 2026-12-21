@@ -15,6 +15,7 @@ from app.config.setting import settings
 from .answer import generate_answer
 from .engine import evaluate
 from .facts import load_decision_inputs, load_facts_snapshot
+from .observability import record_cards, record_scene
 from .schema import (
     DecEventIdentityConflictError,
     DecVersionMismatchError,
@@ -65,6 +66,7 @@ async def evaluate_chat(
     """
     effective_ref = selected_task_ref if scene == "CHAT" and selected_task_ref else None
     started_at = time.monotonic()
+    record_scene(scene)
     snapshot, facts = await load_decision_inputs(
         config_version,
         facts_ref,
@@ -77,6 +79,7 @@ async def evaluate_chat(
         message=message,
         selected_task_ref=effective_ref,
     )
+    record_cards(decision.cards)
     answer = await generate_answer(
         scene=scene,
         cards=decision.cards,
@@ -127,12 +130,14 @@ async def evaluate_event(
         DecDecisionError: 03/04 回查失败的领域异常子类，由契约适配层翻译成错误码。
     """
     started_at = time.monotonic()
+    record_scene("HOME")
     snapshot, facts = await load_decision_inputs(
         config_version,
         facts_ref,
         budget_seconds=budget_seconds,
     )
     decision = evaluate(snapshot, facts, scene="HOME")
+    record_cards(decision.cards)
     if decision.cards:
         answer = await generate_answer(
             scene="HOME",
