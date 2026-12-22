@@ -5,6 +5,9 @@
 # Kept services for single-node GPU deployment: api (V1 Tasks API, flash/basic/standard), webui (Gradio).
 # Removed from the official compose: openai-server (vLLM-only VLM server) and router (multi-GPU worker manager).
 # Each service reserves GPU 0; for multiple GPUs adjust device_ids (e.g. ["0", "1"]) or run one api per GPU.
+# Services join the external shared network service-brain-agent: when the app container runs on the
+# same Docker host, MINERU_BASE_URL can use http://mineru-api:8000 (service name).
+# Create the network first if missing: docker network create service-brain-agent
 
 name: service-brain-common-mineru-gpu
 
@@ -46,6 +49,8 @@ services:
             - driver: nvidia
               device_ids: ["0"]
               capabilities: [gpu]
+    networks:
+      - app
 
   mineru-webui:
     image: mineru-gpu:4
@@ -82,3 +87,10 @@ services:
             - driver: nvidia
               device_ids: ["0"]
               capabilities: [gpu]
+    networks:
+      - app
+
+networks:
+  app:
+    name: "service-brain-agent"
+    external: true

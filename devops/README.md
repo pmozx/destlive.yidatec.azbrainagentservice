@@ -367,6 +367,11 @@ curl -fsS http://service-brain-rerank:8001/v1/rerank \
 | compose | `devops/common-server/docker-compose-mineru-cpu.yml` | `devops/common-server/docker-compose-mineru-gpu.yml` |
 | compose 镜像 alias | `mineru-cpu:4` | `mineru-gpu:4` |
 | 运行条件 | 无需 GPU（ONNX + llama.cpp） | NVIDIA Turing+ / 匹配驱动，预留 GPU 0 |
+| 共享网络 | `service-brain-agent`（external） | `service-brain-agent`（external） |
+
+> **应用侧连接地址**：两个 MinerU 编排均已接入外部共享网络 `service-brain-agent`（与 `docker-compose-agent.yml` 相同，缺失时先 `docker network create service-brain-agent`）。
+> 当应用容器与 MinerU 在同一 Docker 宿主时，应用 env 可填 `MINERU_BASE_URL=http://mineru-api:8000`（按服务名解析）；
+> **MinerU 部署在独立机器时不能按服务名跨机解析**，必须填 `http://<解析机内网IP>:8000`（或跨机 DNS/反代地址）。宿主机直跑的后端同样不能解析容器服务名。
 
 ```bash
 # 镜像仓库变量沿用 deploy-defaults.sh 的现有默认值；MINERU_TAG 固定使用 MinerU 版本号，不加时间戳

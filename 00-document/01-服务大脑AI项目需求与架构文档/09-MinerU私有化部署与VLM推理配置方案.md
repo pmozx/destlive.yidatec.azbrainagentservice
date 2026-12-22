@@ -137,6 +137,7 @@ MinerU 解析服务的镜像与编排文件已统一迁入 `devops/common-server
 
 - 两个 Dockerfile 均已固定 `mineru==4.4.6`（与后端依赖及解析服务版本一致）；构建时下载模型权重，构建机无需 GPU，但需足够的磁盘、内存和出网能力（默认 apt/PyPI 走清华源、`mineru-kit models download` 走 ModelScope，可用 `--build-arg PYPI_INDEX_URL=... / APT_MIRROR=...` 覆盖）。
 - **构建机与部署机分离**：独立构建机只负责 `docker build` / `docker push`；部署机不构建，只 `docker pull` + `docker tag` alias + `docker compose up -d`。
+- **共享网络与连接地址**：CPU / GPU 编排都把 `mineru-api`、`mineru-webui` 接入外部共享网络 `service-brain-agent`（与 `brain-agent-server`、`common-server` 其他编排一致；网络缺失时先 `docker network create service-brain-agent`）。**同一 Docker 宿主**上的应用容器可把 `MINERU_BASE_URL` 填为 `http://mineru-api:8000`（按服务名解析）；**MinerU 部署在独立机器时不能跨机解析该服务名**，必须填 `http://<解析机内网IP>:8000` 或跨机 DNS/反代地址；宿主机直跑的后端也不能解析容器服务名。
 - 构建机需与部署机同 CPU 架构（通常为 `linux/amd64`；跨架构构建时在 `docker build` 加 `--platform linux/amd64`）。GPU 镜像的构建机可无 GPU，但部署机需匹配的 NVIDIA Turing+ 显卡与驱动（以及 Docker GPU 支持）。
 - 版本升级/回滚：改 Dockerfile 中的精确版本或基础镜像后重新构建并推送新 tag；部署机按 tag 重新拉取，不使用 `:latest` 作为发布 tag。
 - 官方国内构建文件 `docker/china/Dockerfile`（`master` 分支）要点（本地 `Dockerfile.mineru-gpu` 即据此整理，并增加 apt/pip 国内源参数与精确版本固定）：
@@ -281,7 +282,7 @@ docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile a
    - CPU 部署机：`docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api up -d`；
    - GPU 部署机：`docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile api up -d`（单机 GPU 一体化；解析机无 GPU + 独立 VLM 时按 §3.2 配置 `model.vlm.server_url`）。
    健康检查：`curl -f http://<解析机>:8000/v1/health`；`GET /v1/usage` 可读。
-3. **应用配置**：把各环境 `backend/env/.env.<env>` 的 `MINERU_BASE_URL` 指向解析机内网地址；当前五环境 `MINERU_TIER=basic`，GPU 就绪后改 `standard`。需要鉴权时设置 `MINERU_API_KEY`（与启动参数 `--api-key` 一致）。
+3. **应用配置**：把各环境 `backend/env/.env.<env>` 的 `MINERU_BASE_URL` 指向解析服务：与应用容器同 Docker 宿主且共享 `service-brain-agent` 网络时填 `http://mineru-api:8000`；MinerU 在独立机器时填 `http://<解析机内网IP>:8000`（服务名不能跨机解析）。当前五环境 `MINERU_TIER=basic`，GPU 就绪后改 `standard`。需要鉴权时设置 `MINERU_API_KEY`（与启动参数 `--api-key` 一致）。
 4. **解析验收**：提交一份含图片与表格的 PDF（走本地上传，不走 URL），确认：
    - 返回 Markdown 非空、含图片引用与表格；
    - 应用侧 `parse-artifacts/<job_id>/` 落盘 `full.md`、`middle_json.json`、`content_list.json` 与 `images/`；
@@ -336,7 +337,7 @@ docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile a
 | 配置项 | 五环境当前值 | 说明 |
 | --- | --- | --- |
 | `MINERU_ENABLE` | `true` | 关闭时不做地址校验，PDF/Office/图片提示不支持 |
-| `MINERU_BASE_URL` | dev：`http://192.168.29.121:8000`；其余环境：`http://127.0.0.1:8000` 占位 | 私有解析服务根地址；**部署时替换为各环境解析机内网地址**；空或指向 `mineru.net` 启动失败 |
+| `MINERU_BASE_URL` | 五环境当前均：`http://mineru-api:8000` | 私有解析服务根地址（共享网络 `service-brain-agent` 的服务名）；**独立机器或宿主机直跑部署时改用 `<解析机内网IP>:8000` 或跨机 DNS**。空或指向 `mineru.net` 启动失败 |
 | `MINERU_API_KEY` | 空 | 对应 `api-server --api-key`；生产建议开启并保持一致 |
 | `MINERU_TIER` | `basic` | 五环境当前统一 `basic`（CPU 可运行）；GPU 到位后切 `standard` 启用 VLM |
 | `MINERU_OCR_MODE` | `auto` | `auto / txt / ocr` |
@@ -358,6 +359,6 @@ docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile a
 
 ### 9.3 仍待部署确认
 
-1. 其余环境解析机内网地址与 `MINERU_API_KEY`（dev 已指向 `192.168.29.121:8000`；test/sit/uat/prod 仍为 `127.0.0.1:8000` 占位，生产需替换并开启服务端 `--api-key`）；
+1. 其余环境解析机内网地址与 `MINERU_API_KEY`（五环境当前 `MINERU_BASE_URL` 已统一为同机服务名 `http://mineru-api:8000`；若某环境 MinerU 在独立机器需替换为内网 IP；生产需开启服务端 `--api-key`）；
 2. GPU 镜像（`devops/common-server/Dockerfile.mineru-gpu` + `docker-compose-mineru-gpu.yml`）在独立构建机构建并推送阿里云镜像仓库后，部署机拉取、打 `mineru-gpu:4` alias 并完成 `standard` 档验收；
 3. 前端/管理端若需要直接下载 `middle_json.json`，可消费预签名投影中新增的 `middle_json_url`。
