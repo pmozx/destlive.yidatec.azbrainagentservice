@@ -48,8 +48,8 @@ python-install-mirror = "https://registry.npmmirror.com/-/binary/python-build-st
 
 
 [[tool.uv.index]]
-name = "aliyun"
-url = "https://uv.agentsmirror.com/pypi/simple"
+name = "tuna"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
 #[[tool.uv.index]]
 #name = "uv-agentsmirror"
