@@ -4,7 +4,7 @@ set -eo pipefail
 # ==============================================================================
 # CI 一键入口：build -> package -> deploy，目标环境由 --env 参数指定
 #
-#   用法: 00-deploy-all.sh --env=<dev|test|uat|prod>
+#   用法: 00-deploy-all.sh --env=<dev|test|sit|uat|prod>
 #   示例: 00-deploy-all.sh --env=dev
 #
 #   流水线（Jenkinsfile / .gitlab-ci.yml）不配置任何环境变量，只传环境名。
@@ -26,7 +26,7 @@ for arg in "$@"; do
             ;;
         *)
             echo "错误: 无法识别的参数 ${arg}" >&2
-            echo "用法: $0 --env=<dev|test|uat|prod>" >&2
+            echo "用法: $0 --env=<dev|test|sit|uat|prod>" >&2
             exit 1
             ;;
     esac
@@ -34,7 +34,7 @@ done
 
 if [ -z "${ENV_NAME}" ]; then
     echo "错误: 缺少环境参数" >&2
-    echo "用法: $0 --env=<dev|test|uat|prod>" >&2
+    echo "用法: $0 --env=<dev|test|sit|uat|prod>" >&2
     exit 1
 fi
 

@@ -13,7 +13,7 @@ import pytest
 from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_FAQ, build_profile
 from app.core.exceptions import CustomException
-from app.core.rag.parsers import ParsedDocument
+from app.core.rag.parsers import ParsedDocument, ParsedPage
 from app.modules.kb.parse_job import faq_extract, runner
 from app.modules.kb.parse_job.runner import ParseRequest, ParseState, run_parse_job
 from app.modules.kb.parse_job.step import (
@@ -73,7 +73,7 @@ def test_from_snapshots_restores_products_in_recorded_order() -> None:
     outputs = {
         STEP_EXTRACT: {
             "text": "正文",
-            "page_map": [["首段", 1]],
+            "page_count": 2,
             "warnings": ["解析告警"],
         },
         STEP_CHUNK: {
@@ -88,7 +88,7 @@ def test_from_snapshots_restores_products_in_recorded_order() -> None:
     state = ParseState.from_snapshots(_request(), outputs)
 
     assert state.text == "正文"
-    assert state.page_map == [("首段", 1)]
+    assert state.page_count == 2
     assert state.warnings == ["解析告警", "切块告警"]
     assert state.chunks == [{"seq": 1, "content": "正文"}]
     assert state.pages == [{"page_no": 1}]
@@ -97,6 +97,20 @@ def test_from_snapshots_restores_products_in_recorded_order() -> None:
     assert state.suggested_doc_type == "SOP"
     assert state.preprocessed is None
     assert state.document is None
+
+
+def test_from_snapshots_derives_page_count_from_legacy_page_map() -> None:
+    """旧台账快照只有 page_map：续跑仍能还原总页数，不因快照升级失败。"""
+    outputs = {
+        STEP_EXTRACT: {
+            "text": "旧正文",
+            "page_map": [["首段", 0], ["次段", 1]],
+        },
+    }
+
+    state = ParseState.from_snapshots(_request(), outputs)
+
+    assert state.page_count == 2
 
 
 def test_from_snapshots_reads_faq_snapshot_for_faq_jobs() -> None:
@@ -116,7 +130,7 @@ def test_from_snapshots_defaults_when_nothing_was_recorded() -> None:
     state = ParseState.from_snapshots(_request(data=None), {})
 
     assert state.text == ""
-    assert state.page_map == []
+    assert state.page_count == 0
     assert state.warnings == []
     assert state.chunks == []
     assert state.artifacts is None
@@ -292,14 +306,15 @@ async def test_unexpected_failure_uses_caller_message(monkeypatch) -> None:
     ]
 
 
-def _parsed_document(text: str, page_map: list[tuple[str, int]]) -> ParsedDocument:
-    """造一份解析结果：只要正文、页码映射与足够短的 meta，够 extract 步用。"""
+def _parsed_document(text: str, pages: list[ParsedPage] | None = None) -> ParsedDocument:
+    """造一份解析结果：带正文、规范分页与足够短的 meta，够 extract 步用。"""
+    resolved_pages = list(pages or [])
     return ParsedDocument(
         text=text,
         source="guide.pdf",
         suffix=".pdf",
-        meta={"parser": "mineru", "pages": 2},
-        page_map=page_map,
+        meta={"parser": "mineru", "pages": len(resolved_pages)},
+        pages=resolved_pages,
     )
 
 
@@ -316,7 +331,10 @@ async def test_extract_marks_pages_in_body_before_chunking(monkeypatch) -> None:
     """解析步把页标记写进正文快照：续跑只重切片时页码也能读出来。"""
     document = _parsed_document(
         "# 标题\n\n第一页的正文段落，足够长。\n\n第二页的正文段落，同样足够长。",
-        [("标题", 0), ("第一页的正文段落", 0), ("第二页的正文段落", 1)],
+        [
+            ParsedPage(page_no=1, markdown="# 标题\n\n第一页的正文段落，足够长。"),
+            ParsedPage(page_no=2, markdown="第二页的正文段落，同样足够长。"),
+        ],
     )
     _stub_parse(monkeypatch, document)
     ledger = _install_ledger(monkeypatch)
@@ -326,7 +344,9 @@ async def test_extract_marks_pages_in_body_before_chunking(monkeypatch) -> None:
     await runner._step_extract(state)
 
     assert "<<<PAGE 1>>>" in state.text and "<<<PAGE 2>>>" in state.text
+    assert state.page_count == 2
     assert ledger.rows[STEP_EXTRACT]["output"]["text"] == state.text
+    assert ledger.rows[STEP_EXTRACT]["output"]["page_count"] == 2
     assert state.warnings == []
 
 
@@ -341,6 +361,7 @@ async def test_extract_warns_when_document_has_no_pages(monkeypatch) -> None:
     await runner._step_extract(state)
 
     assert "<<<PAGE" not in state.text
+    assert state.page_count == 0
     assert runner._NO_PAGINATION_WARNING in state.warnings
 
 
@@ -361,7 +382,11 @@ async def test_extract_fails_when_document_exceeds_the_page_limit(monkeypatch) -
     """超页数：解析步直接失败并给出拆分提示，不产出一份被截断的结果。"""
     document = _parsed_document(
         "第一页正文足够长。\n\n第二页正文足够长。\n\n第三页正文足够长。",
-        [("第一页", 0), ("第二页", 1), ("第三页", 2)],
+        [
+            ParsedPage(page_no=1, markdown="第一页正文足够长。"),
+            ParsedPage(page_no=2, markdown="第二页正文足够长。"),
+            ParsedPage(page_no=3, markdown="第三页正文足够长。"),
+        ],
     )
     _stub_parse(monkeypatch, document)
     ledger = _install_ledger(monkeypatch)
@@ -552,8 +577,7 @@ async def test_faq_step_passes_page_count_as_pages_not_layout_blocks(monkeypatch
     monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     state = ParseState(request=_request(resource_type="faq", prompt_text="提取 FAQ"))
     state.text = _faq_document(2)
-    # 两页各三块：块数 6，页数 2；拿块数当页数会让模型以为还有 4 页可报
-    state.page_map = [("a", 0), ("b", 0), ("c", 0), ("d", 1), ("e", 1), ("f", 1)]
+    state.page_count = 2
 
     await runner._step_faq(state)
 

@@ -17,6 +17,7 @@ from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_
 from app.core.clients.s3 import S3ClientError
 from app.core.rag import TextChunk, embedding_text, split_text
 from app.core.rag.chunker import count_tokens
+from app.core.rag.parsers import ParsedPage
 from app.core.rag.page_render import (
     PdfPageOutOfRangeError,
     RenderedPage,
@@ -27,7 +28,7 @@ from app.core.security_signature import build_signed_headers
 from app.modules.kb.parse_job import faq_answer, pipeline, runner as runner_module
 from app.modules.kb.parse_job.page_marks import (
     PAGE_MARKER_RE,
-    mark_pages,
+    mark_page_sections,
     strip_markers,
 )
 from app.modules.kb.parse_job.pipeline import ParseFileTooLargeError, fetch_file
@@ -562,7 +563,7 @@ def test_concurrent_lazy_requests_settle_on_one_object() -> None:
 
 
 async def test_archive_document_uploads_markdown_json_and_images() -> None:
-    """MinerU 产物归档：md / 版面 JSON / 图片各归各位，图片名加序号前缀避免同名覆盖。"""
+    """MinerU 产物归档：md / middle_json / 版面 JSON / 图片各归各位，图片名加序号前缀避免同名覆盖。"""
     from app.core.rag.parsers import ParsedDocument, ParsedImage
     from app.modules.kb.parse_job import artifacts as artifact_mod
 
@@ -571,15 +572,17 @@ async def test_archive_document_uploads_markdown_json_and_images() -> None:
         text="# 标题\n\n正文段落。",
         source="guide.pdf",
         suffix=".pdf",
-        meta={"parser": "mineru", "mode": "precision"},
-        page_map=[],
+        meta={"parser": "mineru", "mode": "standard"},
+        pages=[ParsedPage(page_no=1, markdown="# 标题\n\n正文段落。")],
         content_list=[{"type": "text", "text": "正文段落。"}],
         images=[ParsedImage(name="images/ab12.png", data=b"png-1"), ParsedImage(name="tab.png", data=b"png-2")],
+        middle_json={"schema": "docvortex.middle", "schema_version": "2.0", "pages": []},
     )
 
     captured = await asyncio.to_thread(artifact_mod.archive_document, "job-art", document, client=fake)
 
     assert captured["markdown_key"] == "parse-artifacts/job-art/full.md"
+    assert captured["middle_json_key"] == "parse-artifacts/job-art/middle_json.json"
     assert captured["content_list_key"] == "parse-artifacts/job-art/content_list.json"
     assert captured["image_keys"] == [
         "parse-artifacts/job-art/images/001-ab12.png",
@@ -591,16 +594,18 @@ async def test_archive_document_uploads_markdown_json_and_images() -> None:
     assert [item[0] for item in uploaded] == [
         "parse-artifacts/job-art/full.md",
         "parse-artifacts/job-art/content_list.json",
+        "parse-artifacts/job-art/middle_json.json",
         "parse-artifacts/job-art/images/001-ab12.png",
         "parse-artifacts/job-art/images/002-tab.png",
     ]
     assert uploaded[0][2] == "text/markdown; charset=utf-8"
     assert uploaded[1][2] == "application/json; charset=utf-8"
-    assert uploaded[2][2] == "image/png"
+    assert uploaded[2][2] == "application/json; charset=utf-8"
+    assert uploaded[3][2] == "image/png"
 
 
 async def test_archive_document_skips_empty_content_list() -> None:
-    """flash 模式没有版面 JSON：不生成空的 content_list.json，也不伪造下载地址。"""
+    """纯文本解析没有版面产物：不生成空 JSON，也不伪造下载地址。"""
     from app.core.rag.parsers import ParsedDocument
     from app.modules.kb.parse_job import artifacts as artifact_mod
 
@@ -610,15 +615,15 @@ async def test_archive_document_skips_empty_content_list() -> None:
         source="note.txt",
         suffix=".txt",
         meta={"parser": "local-text"},
-        page_map=[],
         content_list=[],
         images=[],
     )
 
-    captured = await asyncio.to_thread(artifact_mod.archive_document, "job-flash", document, client=fake)
+    captured = await asyncio.to_thread(artifact_mod.archive_document, "job-text", document, client=fake)
+    assert captured["middle_json_key"] is None
     assert captured["content_list_key"] is None
     assert captured["image_keys"] == []
-    assert [key for key, _, _ in fake.uploads] == ["parse-artifacts/job-flash/full.md"]
+    assert [key for key, _, _ in fake.uploads] == ["parse-artifacts/job-text/full.md"]
 
 
 async def test_presign_artifacts_returns_download_urls(monkeypatch) -> None:
@@ -631,6 +636,7 @@ async def test_presign_artifacts_returns_download_urls(monkeypatch) -> None:
     monkeypatch.setattr(artifact_mod, "get_s3_client", lambda: fake)
     captured = {
         "markdown_key": "parse-artifacts/job-x/full.md",
+        "middle_json_key": "parse-artifacts/job-x/middle_json.json",
         "content_list_key": "parse-artifacts/job-x/content_list.json",
         "image_keys": ["parse-artifacts/job-x/images/001-a.png"],
         "image_count": 1,
@@ -640,6 +646,7 @@ async def test_presign_artifacts_returns_download_urls(monkeypatch) -> None:
     out = artifact_mod.presign_artifacts(captured)
     assert out is not None
     assert out["markdown_url"].endswith("?X-Amz-Expires=300")
+    assert out["middle_json_url"].endswith("?X-Amz-Expires=300")
     assert out["content_list_url"].endswith("?X-Amz-Expires=300")
     assert out["images"][0]["image_url"].endswith("?X-Amz-Expires=300")
     assert out["image_count"] == 1
@@ -770,210 +777,53 @@ def test_document_limit_error_accepts_exactly_the_limits(monkeypatch) -> None:
     assert pipeline.document_limit_error(pages=0, chars=10) is None
 
 
-def test_mark_pages_marks_each_page_once_in_order() -> None:
-    """每页只在页首块所在行的行首标一次；同页后续块不重复标。"""
-    text = "# 标题\n\n第一页正文。\n\n第二页正文。"
-    page_map = [("标题", 0), ("第一页正文。", 0), ("第二页正文。", 1)]
-
-    marked, warnings = mark_pages(text, page_map)
-
-    assert warnings == []
-    assert marked.split("\n")[:6] == [
-        "<<<PAGE 1>>>",
-        "# 标题",
-        "",
-        "第一页正文。",
-        "",
-        "<<<PAGE 2>>>",
+def test_mark_page_sections_marks_every_page_and_keeps_empty_pages() -> None:
+    """规范化页结构逐页标记：每页一个标记、空页也保留标记、表格等非文本页不再丢失。"""
+    pages = [
+        ParsedPage(page_no=1, markdown="# 标题\n\n第一页正文。"),
+        ParsedPage(page_no=2, markdown=""),
+        ParsedPage(page_no=3, markdown="| 列 | 值 |\n| --- | --- |\n| A | 1 |"),
     ]
 
+    marked = mark_page_sections(pages)
 
-def test_mark_pages_reports_missing_page_without_guessing() -> None:
-    """某页首块找不到：只缺这一页的标注并告警，其余页照常，不沿用上一页。"""
-    text = "# 标题\n\n第二页正文。"
-    page_map = [("对不上的第一页块", 0), ("第二页正文。", 1)]
-
-    marked, warnings = mark_pages(text, page_map)
-
-    assert "<<<PAGE 1>>>" not in marked
-    assert "<<<PAGE 2>>>" in marked
-    assert len(warnings) == 1 and "第 1 页" in warnings[0]
-
-
-def test_mark_pages_ignores_page_number_probe_and_keeps_later_pages() -> None:
-    """首块只是页码（MinerU 版面顺序把页脚排在前）时，不能拿它探路。
-
-    真实症状：页码块在正文里对不上唯一位置，``str.find`` 命中后面随便一个数字并把
-    单调游标推远，本页与后续页跟着「找不到」，切片页码收敛到同一页。
-    """
-    text = "第一页正文。\n\n第二页正文。\n\n第 20 项。"
-    page_map = [("第一页正文。", 0), ("2", 1), ("第二页正文。", 1)]
-
-    marked, warnings = mark_pages(text, page_map)
-
-    # 标记必须落在本页真正的正文行首，而不是被页码 "2" 带到后面那个 "20" 上
-    assert marked.split("\n") == [
-        "<<<PAGE 1>>>",
-        "第一页正文。",
-        "",
-        "<<<PAGE 2>>>",
-        "第二页正文。",
-        "",
-        "第 20 项。",
-    ]
-    assert warnings == []
-
-
-def test_mark_pages_reports_page_with_only_a_page_number() -> None:
-    """整页只有页码块（真实文档里确实存在）：该页跳过标注并告警，后面页照常。"""
-    text = "第一页正文。\n\n第三页正文。"
-    page_map = [("第一页正文。", 0), ("2", 1), ("第三页正文。", 2)]
-
-    marked, warnings = mark_pages(text, page_map)
-
-    assert "<<<PAGE 2>>>" not in marked
-    assert "<<<PAGE 3>>>" in marked
-    assert len(warnings) == 1 and "第 2 页" in warnings[0]
-
-
-def test_mark_pages_falls_back_to_next_block_when_first_is_unmatched() -> None:
-    """页首块在正文里被重排（表格/页眉差异）时，退到本页下一个能对上的块，而不是整页放弃。"""
-    text = "第二页正文开头。\n\n第二页结尾。\n\n第三页正文。"
-    page_map = [("<table>对不上的排版块</table>", 1), ("第二页结尾。", 1), ("第三页正文。", 2)]
-
-    marked, warnings = mark_pages(text, page_map)
-
-    assert "<<<PAGE 2>>>" in marked
-    assert "<<<PAGE 2>>>\n第二页结尾。" in marked  # 标记落在真正命中的那一行行首
-    assert "<<<PAGE 3>>>" in marked
-    assert warnings == []
-
-
-def test_mark_pages_consumes_repeated_header_page_by_page() -> None:
-    """每页顶部同一行页眉：游标消费到匹配末尾，页眉按出现顺序分给第 1、2、3 页。
-
-    真实症状（UAT 文档任务 f9be98e9）：游标停在匹配起点，同一段页眉被相邻两页各匹配
-    一次，两个标记挤在同一行首，第二页的正文整体落进「第三页」，第二页没有独立切片。
-    """
-    lines = [
-        "统一页眉：服务申请操作手册",
-        "第一章 申请入口。",
-        "",
-        "统一页眉：服务申请操作手册",
-        "第二章 审批流程。",
-        "",
-        "统一页眉：服务申请操作手册",
-        "第三章 账号开通。",
-    ]
-    page_map = [
-        (lines[0], 0),
-        (lines[1], 0),
-        (lines[3], 1),
-        (lines[4], 1),
-        (lines[6], 2),
-        (lines[7], 2),
-    ]
-
-    marked, warnings = mark_pages("\n".join(lines), page_map)
-
-    assert warnings == []
-    assert marked.split("\n") == [
-        "<<<PAGE 1>>>",
-        "统一页眉：服务申请操作手册",
-        "第一章 申请入口。",
-        "",
-        "<<<PAGE 2>>>",
-        "统一页眉：服务申请操作手册",
-        "第二章 审批流程。",
-        "",
-        "<<<PAGE 3>>>",
-        "统一页眉：服务申请操作手册",
-        "第三章 账号开通。",
-    ]
-    # 每页恰好一个标记
     assert PAGE_MARKER_RE.findall(marked) == ["1", "2", "3"]
-    # 第二页不再把正文丢给第三页：三页都能各自起头切出片
-    rows = pipeline.build_result_chunks(
-        [_piece(index, block) for index, block in enumerate(marked.split("\n\n"))],
-        enabled=True,
+    assert marked == (
+        "<<<PAGE 1>>>\n# 标题\n\n第一页正文。\n\n"
+        "<<<PAGE 2>>>\n\n"
+        "<<<PAGE 3>>>\n| 列 | 值 |\n| --- | --- |\n| A | 1 |"
     )
-    assert [row["page_from"] for row in rows] == [1, 2, 3]
 
 
-def test_mark_pages_does_not_stack_markers_when_the_header_appears_mid_page() -> None:
-    """同一行文字既在页首又在页中出现：每页仍只有一个标记，且不叠在同一行首。
-
-    探针命中即消费到末尾，不要求「命中处就是真正的页首」——页中被引用的那一段会被后一
-    页的第一处命中拿走，这是前缀匹配的已知边界（ADR-0010）。本用例守的是产物形状：标记
-    各占一行，中间必然隔着正文，不会像修复前那样三页挤在同一个行首。
-    """
-    lines = [
-        "统一页眉",
-        "正文里把页眉又抄了一遍：统一页眉",
-        "",
-        "统一页眉",
-        "第二章 审批流程。",
-        "",
-        "统一页眉",
-        "第三章 账号开通。",
-    ]
-    page_map = [(lines[0], 0), (lines[3], 1), (lines[6], 2)]
-
-    marked, warnings = mark_pages("\n".join(lines), page_map)
-
-    assert warnings == []
-    assert PAGE_MARKER_RE.findall(marked) == ["1", "2", "3"]
-    markers = list(PAGE_MARKER_RE.finditer(marked))
-    for first, second in zip(markers, markers[1:]):
-        # 相邻两个标记之间必须隔着真实正文（叠在同一行首时这里只剩一个换行）
-        assert marked[first.end() : second.start()].strip()
-
-
-def test_mark_pages_reports_missing_page_while_later_headers_stay_aligned() -> None:
-    """重复页眉之间缺了一页正文：该页告警跳过，后面的页照常吃到自己那一份页眉。"""
-    lines = [
-        "统一页眉",
-        "第一章 申请入口。",
-        "",
-        "统一页眉",
-        "第三章 账号开通。",
-    ]
-    page_map = [
-        (lines[0], 0),
-        (lines[1], 0),
-        ("对不上的第二页扫描件块", 1),
-        (lines[3], 2),
-        (lines[4], 2),
+def test_mark_page_sections_keeps_pages_aligned_with_repeated_headers() -> None:
+    """每页重复页眉不再依赖文本定位：页标记顺序固定，切片页码不会串页。"""
+    pages = [
+        ParsedPage(page_no=1, markdown="统一页眉\n第一章 申请入口。"),
+        ParsedPage(page_no=2, markdown="统一页眉\n第二章 审批流程。"),
+        ParsedPage(page_no=3, markdown="统一页眉\n第三章 账号开通。"),
     ]
 
-    marked, warnings = mark_pages("\n".join(lines), page_map)
+    marked = mark_page_sections(pages)
 
-    assert "<<<PAGE 2>>>" not in marked
-    assert marked.split("\n") == [
+    assert marked.splitlines() == [
         "<<<PAGE 1>>>",
         "统一页眉",
         "第一章 申请入口。",
+        "",
+        "<<<PAGE 2>>>",
+        "统一页眉",
+        "第二章 审批流程。",
         "",
         "<<<PAGE 3>>>",
         "统一页眉",
         "第三章 账号开通。",
     ]
-    assert len(warnings) == 1 and "第 2 页" in warnings[0]
+    assert PAGE_MARKER_RE.findall(marked) == ["1", "2", "3"]
 
 
-def test_mark_pages_is_idempotent_and_noop_without_page_map() -> None:
-    """已标注的正文重跑不叠标记；没有版面块的文档不插任何标记。"""
-    marked, _ = mark_pages("# 标题\n\n正文。", [("标题", 0)])
-    again, warnings = mark_pages(marked, [("标题", 0)])
-    assert again == marked and warnings == []
-
-    repeated = "\n".join(["统一页眉", "第一章。", "", "统一页眉", "第二章。"])
-    marked, _ = mark_pages(repeated, [("统一页眉", 0), ("统一页眉", 1)])
-    again, warnings = mark_pages(marked, [("统一页眉", 0), ("统一页眉", 1)])
-    assert again == marked and warnings == []
-
-    plain, plain_warnings = mark_pages("# 标题\n\n正文。", [])
-    assert plain == "# 标题\n\n正文。" and plain_warnings == []
+def test_mark_page_sections_is_empty_without_pages() -> None:
+    """无可分页结构（txt/md/csv）时不生成任何标记。"""
+    assert mark_page_sections([]) == ""
 
 
 def test_strip_markers_removes_scaffolding_and_returns_pages() -> None:

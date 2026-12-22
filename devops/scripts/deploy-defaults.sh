@@ -13,18 +13,18 @@
 #       `docker login <DOCKER_REPO_URL>` 预认证（凭证持久化于 ~/.docker/config.json），
 #       或临时导出 DOCKER_REPO_USERNAME / DOCKER_REPO_PASSWORD（仅 package.sh 推送镜像时使用）。
 #
-#   环境矩阵：dev | test | uat | prod（与 backend/env/ 下的文件一一对应）。
+#   环境矩阵：dev | test | sit | uat | prod（与 backend/env/ 下的文件一一对应）。
 # ==============================================================================
 
 # 初始化部署环境：校验环境名、导出部署侧变量默认值、校验应用配置文件存在
-#   用法: init_deploy_env <dev|test|uat|prod>
+#   用法: init_deploy_env <dev|test|sit|uat|prod>
 init_deploy_env() {
     local env_name="${1:-}"
 
     case "${env_name}" in
-        dev|test|uat|prod) ;;
+        dev|test|sit|uat|prod) ;;
         *)
-            echo "错误: 环境名仅支持 dev | test | uat | prod，当前值：${env_name}" >&2
+            echo "错误: 环境名仅支持 dev | test | sit | uat | prod，当前值：${env_name}" >&2
             exit 1
             ;;
     esac

@@ -9,7 +9,7 @@ set -e
 #     rollback.sh prod 20260921120000    # 用历史 tag 重新部署
 #     rollback.sh uat                    # 交互输入历史 tag
 #
-#   ENV ∈ dev | test | uat | prod，与 manual/deploy.sh 一致（配置唯一来源
+#   ENV ∈ dev | test | sit | uat | prod，与 manual/deploy.sh 一致（配置唯一来源
 #   backend/env/.env.<ENV>，部署侧变量取 deploy-defaults.sh 默认值）。
 #
 #   compose 无 Deployment 版本历史，回滚方式为「用历史镜像 tag 重新 up -d」：
@@ -23,7 +23,7 @@ set -e
 
 if [ $# -lt 1 ]; then
     echo "用法: $0 <ENV> [IMAGE_TAG]" >&2
-    echo "  ENV ∈ dev | test | uat | prod" >&2
+    echo "  ENV ∈ dev | test | sit | uat | prod" >&2
     exit 1
 fi
 

@@ -215,6 +215,22 @@ async def process_document(
 
     ``writer`` 为 None 时只跑到「组装好待写入行」为止，方便调用方自行控制事务；
     给了 writer 就把行交给它并以其返回条数作为写入结果。
+
+    Args:
+        path: 待解析文档路径。
+        identifiers: 每行都必须携带的标识字段。
+        index_field: 分片序号字段名。
+        data: 可选的文档字节内容，优先于 ``path`` 读取。
+        embedding_client: 可选的自定义向量客户端。
+        chunk_size: 分片大小；None 时使用默认值。
+        overlap: 相邻分片重叠长度；None 时使用默认值。
+        field_map: 分片字段到输出列的映射。
+        extra_fields: 附加到每行的固定字段。
+        writer: 可选的批量写入回调；None 时不写库。
+        on_stage: 可选的阶段进度回调。
+
+    Returns:
+        PipelineResult: 解析结果与写入统计。
     """
     async def notify(stage: str, phase: str, **info: Any) -> None:
         if on_stage is not None:
@@ -230,7 +246,7 @@ async def process_document(
         "succeeded",
         elapsed_ms=_elapsed_ms(stage_started),
         output_count=len(document.text),
-        detail={"source": document.source, "chars": len(document.text), "pages": len(document.page_map)},
+        detail={"source": document.source, "chars": len(document.text), "pages": len(document.pages)},
     )
 
     await notify(STAGE_CHUNK, "started")
@@ -260,7 +276,6 @@ async def process_document(
         vectors,
         identifiers=identifiers,
         index_field=index_field,
-        page_map=document.page_map,
         field_map=field_map,
         extra_fields=extra_fields,
     )

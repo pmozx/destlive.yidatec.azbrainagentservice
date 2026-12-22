@@ -1,4 +1,7 @@
-"""页码映射：把解析服务返回的 ``content_list``（版面块 + page_idx）兑换成「分片 → 页码」。
+"""通用页码定位：按「段落文本 → 页码」块映射顺序把分片对回页码。
+
+解析任务的 MinerU 路径不再使用文本反查（页标记直接来自规范化页结构）；本模块保留给
+通用 RAG 流水线（``process_document`` / ``build_embedding_rows``）的调用方按需传入块映射。
 
 为什么不能按块下标对齐：分片是在 Markdown 上重新拼装并做重叠的，与版面块不是一一对应
 （一个版面块可能被拆进两个分片，多个版面块也可能并进一个分片），只能靠文本反查。
@@ -30,19 +33,6 @@ _WINDOW_LEN = 160
 def _normalize(text: str) -> str:
     """统一口径：抹掉 Markdown 标记、折叠空白、转小写（全角/半角差异留给使用者）。"""
     return " ".join(_MARKDOWN_NOISE.sub(" ", (text or "").replace("\u3000", " ")).split()).lower()
-
-
-def build_page_map(content_list: list[dict] | None) -> list[tuple[str, int]]:
-    """从 content_list 提取 (块文本, page_idx)，只保留同时具备文本与页码的项。"""
-    pairs: list[tuple[str, int]] = []
-    for item in content_list or []:
-        if not isinstance(item, dict):
-            continue
-        text = str(item.get("text") or "").strip()
-        page_idx = item.get("page_idx")
-        if text and isinstance(page_idx, int):
-            pairs.append((text, page_idx))
-    return pairs
 
 
 class PageLocator:

@@ -2,7 +2,7 @@
 # ==============================================================================
 # 容器入口：按 ENVIRONMENT 选择运行环境后启动服务
 #
-#   必需变量：ENVIRONMENT（dev | test | uat | prod）
+#   必需变量：ENVIRONMENT（dev | test | sit | uat | prod）
 #   —— 部署侧把应用配置 env/.env.<ENVIRONMENT> 原样挂载到
 #      /home/env/.env.<ENVIRONMENT>（compose bind mount），应用内的
 #      app/config/setting.py 读取操作系统环境变量 ENVIRONMENT 后自行加载该文件；
@@ -19,13 +19,13 @@ set -e
 CONTAINER_PORT=8002
 
 case "${ENVIRONMENT:-}" in
-    dev|test|uat|prod) ;;
+    dev|test|sit|uat|prod) ;;
     "")
-        echo "[select-env] 错误: ENVIRONMENT 未设置（可选值：dev | test | uat | prod）" >&2
+        echo "[select-env] 错误: ENVIRONMENT 未设置（可选值：dev | test | sit | uat | prod）" >&2
         exit 1
         ;;
     *)
-        echo "[select-env] 错误: ENVIRONMENT 取值非法: ${ENVIRONMENT}（可选值：dev | test | uat | prod）" >&2
+        echo "[select-env] 错误: ENVIRONMENT 取值非法: ${ENVIRONMENT}（可选值：dev | test | sit | uat | prod）" >&2
         exit 1
         ;;
 esac

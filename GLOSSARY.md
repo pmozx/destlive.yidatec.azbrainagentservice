@@ -110,11 +110,11 @@
 
 **解析请求（parse request）** —— 一次执行的全部输入，不可变值对象。三类字段：任务身份（`job_id` / `attempt` / `from_step`）、原件来源（`data` / `object_key` / `file_url`；`data` 为空表示流水线自己按后两者取）、产物口径（`resource_type` / `chunk_enabled` / `prompt_text` / `model_key` / `metadata` / `language`）。`failure_code` / `failure_message` 没有默认值：它们要落库并按契约 `#02` 原样回传，属于调用方的词汇，领域层不预设。
 
-**跨步状态（parse state）** —— 步骤之间流转的东西，**只装产物**：正文、页码映射、告警、切片、页图、归档产物、建议，以及 FAQ 分段抽取已完成的那几段（失败重跑只补缺段用）；另有三个不进快照的中间对象（原件字节、预处理结果、解析器对象）。步骤序号与剩余步骤不计入——顺序属于执行器。
+**跨步状态（parse state）** —— 步骤之间流转的东西，**只装产物**：正文、总页数、告警、切片、页图、归档产物、建议，以及 FAQ 分段抽取已完成的那几段（失败重跑只补缺段用）；另有三个不进快照的中间对象（原件字节、预处理结果、解析器对象）。步骤序号与剩余步骤不计入——顺序属于执行器。
 
 **续跑快照（resume snapshot）** —— 步骤台账 `output` 列里可 JSON 化的那部分，是续跑的唯一依据。`source` / `preprocessed` / `document` / `chunked` 不进快照，所以 `preprocess` / `extract` / `artifacts` 必须同轮执行（`_resume_point` 强制把起点回退到 0）；`chunk` 不受此限，它只需要正文。`faq` 是分段抽取，失败那一轮的快照保留已完成段，重跑读回来只补缺段。
 
-**页标记（page marker）** —— 解析中间态正文里独占一行的 `<<<PAGE n>>>`，由服务端按版面块生成，是页码的唯一来源。它不是正文的一部分：切片正文、向量与内容摘要都必须先剥离它。页码不是「算出来的」，而是「标记给出来的」——这条区分是整个页码链路的立命之本。
+**页标记（page marker）** —— 解析中间态正文里独占一行的 `<<<PAGE n>>>`，由解析器给出的规范化页结构直接生成（每页恰好一个，空页也保留标记），是页码的唯一来源。它不是正文的一部分：切片正文、向量与内容摘要都必须先剥离它。页码不是「算出来的」，而是「标记给出来的」——这条区分是整个页码链路的立命之本。
 
 **依据页（evidence page）** —— 契约 `page_from` / `page_to` 的实际语义：该切片或该条问答的依据所在的那一页，**不是连续区间**。跨页时取起始页（问答取所报页中的最小页），于是 `page_to` 恒等于 `page_from`；无分页文档（txt / md / csv 等）统一记为第 1 页。
 
@@ -125,6 +125,12 @@
 **段级并发（segment concurrency）** —— FAQ 抽取同时进行的段数，由 `PARSE_FAQ_CONCURRENCY` 决定（默认 3，1 即串行，是排障回退路径）。并发不改变产物：切片按段号升序合并、warnings 按段号升序拼接，同一输入两次运行的顺序一致。任一最终失败仍整任务失败，不引入部分成功。
 
 **已完成段号集合（done indexes）** —— FAQ 续跑快照的进度口径：一组已成功段落的段号，而不是「连续完成了几段」。后者只能表达前缀，乱序完成时会把已完成段重做一遍并重复付费。某段做完了但没有问答同样记进集合（空切片），否则续跑会白调一次。分段规则变化后，集合里越界的段号一律丢弃并记日志；旧台账（`chunks` + `done_segments`）按连续前缀兼容读入。
+
+**解析器协议与实现** —— 按后缀分发到 `DocumentParser`（`app/core/rag/parsers.py`）；纯文本 / HTML 走内置解析器，PDF / Office / 图片由 MinerU 解析器接管并在启动期注册。解析结果含正文、规范化分页 `pages`（1 起页号 + 每页 Markdown，含空页）、`content_list`、`images`、`middle_json` 与 `meta`；没有分页信息的纯文本解析器 `pages` 为空。
+
+**私有化 MinerU 解析（private MinerU parse）** —— 通过内网部署的 MinerU 4.x V1 API（`/v1/tasks`）解析文档；后端客户端固定使用官方 `mineru` 包（`MinerUApiParser`）并与服务端镜像同版本，构造时读取一次配置快照（`MineruConfig`），按解析器的规范化分页逐页渲染 Markdown。启用时 `MINERU_BASE_URL` 必填，空地址或 `mineru.net` 公网域名在启动期直接失败；不保留公网 SaaS 路径，也没有「无 token 即 flash」的降级模式。
+
+**解析档位（MinerU tier）** —— `flash / basic / standard / advanced` 四档，由环境级 `MINERU_TIER` 固定传给服务端（不随请求变化）。`meta.mode` 记录服务端实际执行的档位（`extensions.mineru.tier`；Office/HTML 等原生文档固定为 flash），`meta.model` 记录 `mineru-<producer.version>`；官方 SDK 不暴露任务 ID，`meta.task_id` 为空串。
 
 **页图（page image）** —— 解析产物里按页渲染的 PNG 预览，落对象存储、库内只存引用；用于页面目录与切片页码联动。它与「PDF 原页预览」是两种不同的预览：页图是渲染快照，原页预览读的是归一化 PDF，能看完整版面且不受页数上限影响。
 

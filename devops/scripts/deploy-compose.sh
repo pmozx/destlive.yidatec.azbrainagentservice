@@ -38,7 +38,7 @@ COMPOSE_PROJECT="service-brain-agent"
 NETWORK="service-brain-agent"
 
 : "${APP_PORT:?请配置 APP_PORT（宿主机暴露端口，如 8002）}"
-: "${ENVIRONMENT:?请设置 ENVIRONMENT（目标环境名 dev|test|uat|prod）}"
+: "${ENVIRONMENT:?请设置 ENVIRONMENT（目标环境名 dev|test|sit|uat|prod）}"
 : "${APP_ENV_FILE:?请设置 APP_ENV_FILE（backend/env/.env.<环境> 的绝对路径）}"
 
 [ -f "${COMPOSE_FILE}" ] || { echo "错误: 缺少 ${COMPOSE_FILE}" >&2; exit 1; }

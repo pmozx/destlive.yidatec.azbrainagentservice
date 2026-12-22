@@ -164,14 +164,18 @@ def render_pdf_page(data: bytes, page_no: int, *, scale: float) -> RenderedPage:
 
 
 def extract_page_map(data: bytes) -> list[tuple[str, int]]:
-    """按页抽取 PDF 文本，产出与 MinerU ``content_list`` 同口径的 ``(页文本, page_idx)``。
+    """按页抽取 PDF 文本，产出 ``(页文本, page_idx)``，供通用 RAG 的 ``PageLocator`` 兜底定位页码。
 
-    MinerU 只有精准解析才回版面块；flash 模式下 ``page_map`` 为空，分片就全都没有页码，
-    「目录 / 页面预览」也就无法定位。既然预处理已经产出了 PDF，这里直接用 pdfium
-    取每页文本兜底：一个页面就是一块，``PageLocator`` 靠文本前缀就能把分片对回页。
+    一个页面就是一块，``PageLocator`` 靠文本前缀把分片对回页；解析任务主链路已改为
+    使用解析器给出的规范化页结构直接插页标记，不再经此反查。``page_idx`` 从 0 起
+    （定位器内部再 +1）。取不到文本的页（纯扫描件）跳过，不伪造页码。
+    同步阻塞，调用方放线程池里跑。
 
-    ``page_idx`` 从 0 起（与 ``content_list.page_idx`` 一致，定位器内部再 +1）。
-    取不到文本的页（纯扫描件）跳过，不伪造页码。同步阻塞，调用方放线程池里跑。
+    Args:
+        data: PDF 文件字节。
+
+    Returns:
+        list[tuple[str, int]]: 每页 ``(压缩空白后的页文本, 0 起页索引)``；无文本页跳过。
     """
     import pypdfium2 as pdfium
 

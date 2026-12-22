@@ -32,24 +32,33 @@ class ParsedImage:
 
 
 @dataclass(frozen=True)
+class ParsedPage:
+    """规范化分页正文：``page_no`` 从 1 起，``markdown`` 为该页正文（空页为空串）。"""
+
+    page_no: int
+    markdown: str
+
+
+@dataclass(frozen=True)
 class ParsedDocument:
     """解析结果：下游分片只吃 ``text``，``meta`` 会原样带到分片上。
 
-    ``page_map`` 是「段落文本 → 页码」映射（版面 JSON 提供），
-    供流水线给每个分片回填 ``page_no``；无页码信息的解析器留空即可。
+    ``pages`` 是解析器提供的规范化页结构（1 起页号 + 该页 Markdown，包含空页），
+    供解析任务直接生成页标记与页数；无分页信息的解析器留空。
 
-    ``content_list`` / ``images`` 是可选产物（仅精准解析提供）：
+    ``content_list`` / ``images`` / ``middle_json`` 是可选产物（MinerU 4.x 各档位均提供）：
     调用方可把它们连同 Markdown 一起落到对象存储，供在线预览与原样下载；
-    纯文本解析器两者均为空。
+    纯文本解析器三者均为空。
     """
 
     text: str
     source: str
     suffix: str
     meta: dict[str, Any] = field(default_factory=dict)
-    page_map: list[tuple[str, int]] = field(default_factory=list)
+    pages: list[ParsedPage] = field(default_factory=list)
     content_list: list[dict[str, Any]] = field(default_factory=list)
     images: list[ParsedImage] = field(default_factory=list)
+    middle_json: dict[str, Any] = field(default_factory=dict)
 
 
 @runtime_checkable

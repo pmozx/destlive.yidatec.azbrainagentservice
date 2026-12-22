@@ -12,7 +12,7 @@
 #   本编排不读取任何 .env 文件：同目录不放 .env 也没有 .env.example。需要外部
 #   注入的变量只剩三个，且都有默认值或必填校验：
 #     APP_IMAGE   必填，镜像全名:标签（由发布脚本传入）
-#     ENVIRONMENT 必填，dev|test|uat|prod（决定挂载哪个应用配置文件）
+#     ENVIRONMENT 必填，dev|test|sit|uat|prod（决定挂载哪个应用配置文件）
 #     APP_PORT    可选，宿主机端口，默认 8002
 #
 #   应用自身的配置与上面无关，唯一来源仍是 backend/env/.env.<ENVIRONMENT>：
@@ -40,7 +40,7 @@ services:
       - "${APP_PORT:-8002}:8002"
     environment:
       # 环境变量优先级高于 env 文件（pydantic-settings），这是唯一的容器级覆盖项
-      ENVIRONMENT: "${ENVIRONMENT:?ENVIRONMENT 未设置（目标环境 dev|test|uat|prod）}"
+      ENVIRONMENT: "${ENVIRONMENT:?ENVIRONMENT 未设置（目标环境 dev|test|sit|uat|prod）}"
     volumes:
       # 应用多环境配置：env 文件原样挂载进容器，由应用自行加载（只读）
       - "../../backend/env/.env.${ENVIRONMENT:?}:/home/env/.env.${ENVIRONMENT}:ro"

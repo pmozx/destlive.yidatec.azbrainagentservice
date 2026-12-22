@@ -29,7 +29,7 @@ from .asr import AsrClient, AsrError, AsrResult, create_asr_client
 from .base import BaseHttpClient
 from .embedding import EmbeddingClient, embedding_provider
 from .llm import LlmClient
-from .mineru import MineruClient, MineruDocument, MineruImage
+from .mineru import MineruClient, MineruConfig, MineruDocument, MineruImage, MineruPage
 from .rerank import RerankClient, RerankHit
 from .s3 import S3Client, S3ClientError, get_s3_client, reset_s3_client
 
@@ -44,8 +44,10 @@ __all__ = [
     "EmbeddingClient",
     "LlmClient",
     "MineruClient",
+    "MineruConfig",
     "MineruDocument",
     "MineruImage",
+    "MineruPage",
     "RerankClient",
     "RerankHit",
     "S3Client",

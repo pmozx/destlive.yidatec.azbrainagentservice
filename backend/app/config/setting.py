@@ -1,6 +1,6 @@
 import os
 from typing import Final, Optional, Dict
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 from dotenv import dotenv_values
 from pathlib import Path
@@ -423,16 +423,16 @@ class Settings(BaseSettings):
     SPACE_UPLOAD_MAX_FILES: int = Field(default=10, description="单次批量上传文档数上限")
     SPACE_UPLOAD_MAX_SIZE_MB: int = Field(default=50, description="单个文档大小上限（MB），超限逐份报错不回滚整批")
 
-    # ---- MinerU 文档解析（当前暂定的“内容提取”主路径）----
-    # 只处理二进制/版面类文档（PDF / Office / 图片）；纯文本与 HTML 仍走内置解析器，不浪费一次上传。
+    # ---- MinerU 文档解析（私有化部署 V1 /v1/tasks，仅本地客户端 SDK）----
+    # 只处理二进制/版面类文档（PDF / Office / 图片）；纯文本与 HTML 仍走内置解析器。
+    # 禁止回落到 mineru.net 公网 SaaS：启用时 BASE_URL 必填且校验非公网域名。
     MINERU_ENABLE: bool = Field(default=True, description="是否用 MinerU 接管 PDF/Office/图片解析")
-    MINERU_API_TOKEN: str = Field(default="", description="MinerU API Token（密钥，仅写 env）；留空则降级为 flash 模式")
-    MINERU_BASE_URL: str = Field(default="", description="MinerU 标准 API 地址（留空用 SDK 官方默认，私有化部署时覆盖）")
-    MINERU_FLASH_BASE_URL: str = Field(default="", description="MinerU 轻量解析 API 地址（留空用 SDK 内置默认）")
-    MINERU_MODEL: str = Field(default="vlm", description="精准解析模型：vlm / pipeline / html")
-    MINERU_TIMEOUT: int = Field(default=1800, description="解析轮询总超时（秒）；大文档成分钟级，不建议调小")
-    MINERU_OCR: bool = Field(default=True, description="是否启用 OCR（扫描件必须开）")
-    MINERU_LANGUAGE: str = Field(default="ch", description="文档语言代码（ch/en 等，影响 OCR 识别）")
+    MINERU_BASE_URL: str = Field(default="", description="私有化 MinerU V1 API 根地址（如 http://<解析机>:8000）")
+    MINERU_API_KEY: str = Field(default="", description="私有化 MinerU 服务鉴权 key（对应 api-server --api-key，可留空）")
+    MINERU_TIER: str = Field(default="basic", description="解析档位：flash / basic / standard / advanced")
+    MINERU_OCR_MODE: str = Field(default="auto", description="OCR 模式：auto / txt / ocr")
+    MINERU_TIMEOUT: int = Field(default=1800, description="解析总超时（秒）；超时会联动取消远端任务")
+    MINERU_MAX_CONCURRENCY: int = Field(default=1, description="客户端在途解析并发上限（单卡/CPU 建议 1）")
 
     # ---- S3 兼容对象存储（支持 MinIO / 华为云 OBS / 阿里云 OSS 等）----
     # 走 S3 协议：换云厂商只改 endpoint 与凭据；provider 标识服务商类型（用于适配差异）
@@ -607,6 +607,30 @@ class Settings(BaseSettings):
             raise ValueError(
                 "GSI_CONTRACT_SIGN_PATH_REWRITE_FROM 与 GSI_CONTRACT_SIGN_PATH_REWRITE_TO 必须同时配置或同时留空"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _require_private_mineru_config(self) -> "Settings":
+        """MinerU 启用时必须指向私有化解析服务，拒绝空地址与 mineru.net 公网 SaaS。"""
+        if not self.MINERU_ENABLE:
+            return self
+        raw = (self.MINERU_BASE_URL or "").strip().rstrip("/")
+        if not raw:
+            raise ValueError("MINERU_BASE_URL 未配置：启用 MinerU 时必须指向私有化解析服务（如 http://<解析机>:8000）")
+        parsed = urlsplit(raw)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or not host:
+            raise ValueError("MINERU_BASE_URL 必须是 http(s) 地址（如 http://<解析机>:8000）")
+        if host == "mineru.net" or host.endswith(".mineru.net"):
+            raise ValueError("MINERU_BASE_URL 禁止指向 MinerU 公网 SaaS（mineru.net），仅允许私有化部署地址")
+        if self.MINERU_TIER not in {"flash", "basic", "standard", "advanced"}:
+            raise ValueError("MINERU_TIER 必须是 flash / basic / standard / advanced 之一")
+        if self.MINERU_OCR_MODE not in {"auto", "txt", "ocr"}:
+            raise ValueError("MINERU_OCR_MODE 必须是 auto / txt / ocr 之一")
+        if self.MINERU_TIMEOUT <= 0:
+            raise ValueError("MINERU_TIMEOUT 必须为正整数（秒）")
+        if self.MINERU_MAX_CONCURRENCY <= 0:
+            raise ValueError("MINERU_MAX_CONCURRENCY 必须为正整数")
         return self
 
     @model_validator(mode="after")

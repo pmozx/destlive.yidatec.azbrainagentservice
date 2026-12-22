@@ -1,22 +1,19 @@
-"""MinerU 解析器：PDF / Office / 图片走 MinerU 做版面还原，产出 Markdown 作为分片输入。
+"""MinerU 解析器：PDF / Office / 图片走私有化 MinerU 做版面还原，产出 Markdown 作为分片输入。
 
-为什么是同步实现：``DocumentParser.parse`` 本来就在解析线程池里执行，MinerU 的
-“提交 + 轮询”（分钟级）会一直占住该线程——这正是独立线程池的用途，无需再包协程。
+为什么是同步实现：``DocumentParser.parse`` 本来就在解析线程池里执行，私有化 MinerU 的
+“提交 + 上传 + 轮询”（分钟级）会一直占住该线程——这正是独立线程池的用途，无需再包协程。
 
-MinerU 只接受“文件路径或 URL”：调用方给的是字节（上传流/对象存储）时，这里写临时文件
-中转并保留原文件名（MinerU 依据后缀推断模型），解析结束立即清理。
+本模块只做 MinerU 结果到项目解析产物的映射与启动期注册；字节中转临时文件、
+SDK 调用、结果物化与分页渲染都由 :class:`app.core.clients.mineru.MineruClient` 承担。
 """
 
-import shutil
-import tempfile
 from pathlib import Path
 
 from app.config.setting import settings
-from app.core.clients.mineru import MineruClient, MineruDocument
+from app.core.clients.mineru import MineruClient
 from app.core.logger import logger
-from app.utils.page_locator import build_page_map
 
-from .parsers import ParsedDocument, ParsedImage, register_parser
+from .parsers import ParsedDocument, ParsedImage, ParsedPage, register_parser
 
 # MinerU 支持且本地内置解析器不覆盖的类型（.txt/.md/.html 仍走本地，省一次上传）。
 # rtf/docm/xlsm/pptm 与 odf 会先被预处理转成 PDF，这里列出来是为了让上传白名单放行。
@@ -54,22 +51,23 @@ class MineruDocumentParser:
     def __init__(self, client: MineruClient | None = None) -> None:
         self._client = client
 
-    def _extract(self, path: Path, data: bytes | None) -> MineruDocument:
-        client = self._client or MineruClient()
-        if data is None:
-            return client.extract(path)
-
-        tmp_dir = Path(tempfile.mkdtemp(prefix="sbp_mineru_"))
-        try:
-            # 保留原文件名：MinerU 依据后缀选模型，改名成 tmp.bin 会直接判为不支持的类型
-            upload = tmp_dir / (path.name or f"document{path.suffix or '.pdf'}")
-            upload.write_bytes(data)
-            return client.extract(upload)
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+    def _client_or_default(self) -> MineruClient:
+        """取注入的客户端；未注入时惰性创建一次并复用。"""
+        if self._client is None:
+            self._client = MineruClient()
+        return self._client
 
     def parse(self, path: Path, data: bytes | None) -> ParsedDocument:
-        result = self._extract(path, data)
+        """解析单个文档并组装项目内解析产物。
+
+        Args:
+            path: 文档路径（保留文件名与后缀）。
+            data: 调用方已持有的字节；为空时直接读取 ``path``。
+
+        Returns:
+            ParsedDocument: 正文、规范分页、版面块、图片与原始 Middle JSON。
+        """
+        result = self._client_or_default().extract(path, data=data)
         return ParsedDocument(
             text=result.markdown,
             source=path.name,
@@ -82,10 +80,13 @@ class MineruDocumentParser:
                 "pages": result.page_count,
                 "parse_elapsed_ms": result.elapsed_ms,
             },
-            page_map=build_page_map(result.content_list),
-            # 版面 JSON 与图片只在精准解析（有 token）时才有；flash 模式两者皆空
+            pages=[
+                ParsedPage(page_no=page.page_no, markdown=page.markdown)
+                for page in result.pages
+            ],
             content_list=list(result.content_list),
             images=[ParsedImage(name=image.name, data=image.data) for image in result.images],
+            middle_json=dict(result.middle_json),
         )
 
 
@@ -93,17 +94,24 @@ def install_mineru_parser(parser: MineruDocumentParser | None = None) -> MineruD
     """按配置安装 MinerU 解析器（MINERU_ENABLE=true 时接管二进制文档后缀）。
 
     幂等：同名解析器重复注册会被替换，不会在注册表里堆叠。
+
+    Args:
+        parser: 可选注入的解析器实例（测试用）；为空时创建默认实例。
+
+    Returns:
+        MineruDocumentParser | None: 已安装的解析器；未启用时为 None。
     """
     if not settings.MINERU_ENABLE:
         logger.info("==== MinerU 解析未启用（MINERU_ENABLE=false），PDF/Office/图片将提示「暂不支持解析」 ====")
         return None
 
-    installed = parser or MineruDocumentParser()
+    installed = parser or MineruDocumentParser(client=MineruClient())
     register_parser(installed, prepend=True)
     logger.info(
-        "==== MinerU 解析已接管 {}（模式 {}，模型 {}）====",
+        "==== MinerU 解析已接管 {}（私有服务 {}，档位 {}，并发上限 {}）====",
         "/".join(installed.suffixes),
-        MineruClient().mode,
-        settings.MINERU_MODEL,
+        settings.MINERU_BASE_URL,
+        settings.MINERU_TIER,
+        settings.MINERU_MAX_CONCURRENCY,
     )
     return installed

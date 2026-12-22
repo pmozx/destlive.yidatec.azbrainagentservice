@@ -29,7 +29,7 @@ if [ -z "${IMAGE}" ]; then
     exit 1
 fi
 
-: "${ENVIRONMENT:?请设置 ENVIRONMENT（目标环境名 dev|test|uat|prod）}"
+: "${ENVIRONMENT:?请设置 ENVIRONMENT（目标环境名 dev|test|sit|uat|prod）}"
 : "${APP_ENV_FILE:?请设置 APP_ENV_FILE（backend/env/.env.<环境> 的绝对路径）}"
 
 if [ ! -f "${APP_ENV_FILE}" ]; then

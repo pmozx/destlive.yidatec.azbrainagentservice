@@ -181,4 +181,3 @@ class KbParseJobQueryParam(BaseQueryParam):
     resource_type: str | None = q_field("eq", description="资源类型")
     status: str | None = q_field("eq", description="任务状态")
     error_code: str | None = q_field("eq", description="失败码")
-

@@ -41,9 +41,7 @@ from app.core.document.sniff import (
 )
 from app.core.logger import logger
 
-# MinerU 免 token 的 flash 模式限制（见 core/clients/mineru.py 的模式说明），只用于告警
-_FLASH_MAX_BYTES = 10 * 1024 * 1024
-_FLASH_MAX_PAGES = 20
+# MinerU 私有化部署后不再有 flash 免 token 限制，预处理只保留 PDF 体积告警。
 
 _MARKDOWN_SUFFIXES = (".md", ".markdown")
 _HTML_SUFFIXES = (".html", ".htm")
@@ -142,7 +140,7 @@ class DocumentPreprocessor:
             )
 
         name = f"{Path(file_name).stem or 'document'}.pdf"
-        warnings = self._size_warnings(conversion.pdf, pages)
+        warnings = self._size_warnings(conversion.pdf)
         return PreprocessedDocument(
             name=name,
             data=conversion.pdf,
@@ -172,7 +170,7 @@ class DocumentPreprocessor:
             kind=DocumentKind.PDF,
             original_name=file_name,
             elapsed_ms=_elapsed_ms(started),
-            warnings=tuple(self._size_warnings(data, pages)),
+            warnings=tuple(self._size_warnings(data)),
             meta={"pages": pages, "input_bytes": len(data), "output_bytes": len(data)},
         )
 
@@ -260,16 +258,13 @@ class DocumentPreprocessor:
         return pages
 
     @staticmethod
-    def _size_warnings(pdf: bytes, pages: int) -> list[str]:
+    def _size_warnings(pdf: bytes) -> list[str]:
         warnings: list[str] = []
         limit = settings.PREPROCESS_MAX_PDF_BYTES
         if len(pdf) > limit:
             warnings.append(
                 f"PDF 大小 {len(pdf) / (1024 * 1024):.1f}MB，超过告警阈值 {limit // (1024 * 1024)}MB。"
             )
-        flash_mode = not (settings.MINERU_API_TOKEN or "").strip()
-        if flash_mode and (len(pdf) > _FLASH_MAX_BYTES or pages > _FLASH_MAX_PAGES):
-            warnings.append("PDF 超出 MinerU flash 限制（≤10MB 且 ≤20 页），建议配置 MINERU_API_TOKEN 走精准解析。")
         return warnings
 
 

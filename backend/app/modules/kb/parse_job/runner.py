@@ -20,7 +20,7 @@
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -36,7 +36,6 @@ from app.core.document import PreprocessedDocument
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.rag import ChunkedDocument, chunk_params, split_text
-from app.core.rag.page_render import extract_page_map
 from app.core.rag.parsers import ParsedDocument
 from app.core.step_ledger import StepOutcome, step_run
 
@@ -48,7 +47,7 @@ from .artifacts import (
     artifacts_available,
     load_normalized,
 )
-from .page_marks import mark_pages
+from .page_marks import mark_page_sections
 from .step import (
     PARSE_STEPS,
     STEP_ARTIFACTS,
@@ -93,13 +92,38 @@ class ParseRequest:
     file_url: str | None = None
 
 
+def _page_count_from_snapshot(extracted: dict[str, Any]) -> int:
+    """读取解析步快照页数；兼容旧快照中的 0 基 ``page_map``。
+
+    Args:
+        extracted: 解析步 ``output`` 快照。
+
+    Returns:
+        int: 总页数；无分页信息时为 0。
+    """
+    raw = extracted.get("page_count")
+    if raw is not None:
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            return 0
+    pages: list[int] = []
+    for row in extracted.get("page_map") or []:
+        if isinstance(row, (list, tuple)) and len(row) == 2:
+            try:
+                pages.append(int(row[1]))
+            except (TypeError, ValueError):
+                continue
+    return max(pages, default=-1) + 1
+
+
 @dataclass
 class ParseState:
     """一次执行中跨步骤流转的状态。
 
     字段分两类，刻意放在一起：
 
-    - **产物**（``text`` / ``page_map`` / ``warnings`` / ``chunks`` / ``pages`` /
+    - **产物**（``text`` / ``page_count`` / ``warnings`` / ``chunks`` / ``pages`` /
       ``artifacts`` / ``suggested`` / ``suggested_doc_type``）：续跑时从台账 ``output``
       快照恢复，见 :meth:`from_snapshots`；
     - **本轮中间对象**（``source`` / ``preprocessed`` / ``document`` / ``chunked``）：
@@ -112,7 +136,7 @@ class ParseState:
 
     request: ParseRequest
     text: str = ""
-    page_map: list[tuple[str, int]] = field(default_factory=list)
+    page_count: int = 0
     warnings: list[str] = field(default_factory=list)
     chunks: list[dict[str, Any]] = field(default_factory=list)
     pages: list[dict[str, Any]] = field(default_factory=list)
@@ -148,10 +172,7 @@ class ParseState:
         state = cls(
             request=request,
             text=str(restored_extract.get("text") or ""),
-            page_map=[
-                (str(key), int(page))
-                for key, page in restored_extract.get("page_map") or []
-            ],
+            page_count=_page_count_from_snapshot(restored_extract),
             warnings=list(restored_extract.get("warnings") or []),
             chunks=list(restored_chunks.get("chunks") or []),
             pages=list((outputs.get(STEP_PAGES) or {}).get("pages") or []),
@@ -360,17 +381,8 @@ async def _step_preprocess(state: ParseState) -> None:
         tracker.record(detail=detail, output=snapshot)
 
 
-def _page_total(page_map: Sequence[tuple[str, int]]) -> int:
-    """页码映射覆盖的总页数（``max(页号) + 1``，从 0 起编号；空映射为 0）。
-
-    不能取 ``len(page_map)``：映射是**版面块**到页号的投影，一页多块时块数远多于页数。
-    页数只用于两处口径——单任务规模闸门与 FAQ 的页号上界——两处必须同源。
-    """
-    return max((page for _, page in page_map), default=-1) + 1
-
-
 async def _step_extract(state: ParseState) -> None:
-    """解析：优先吃预处理给的归一化字节，产出正文、页码映射与告警。"""
+    """解析：优先吃预处理给的归一化字节，产出带页标记正文、页数与告警。"""
     request = state.request
     async with _track_step(request, STEP_EXTRACT) as tracker:
         if state.source is None:
@@ -389,33 +401,23 @@ async def _step_extract(state: ParseState) -> None:
             raise CustomException(
                 msg="文档解析后无有效内容。", status_code=status.HTTP_400_BAD_REQUEST
             )
-        page_map = list(state.document.page_map)
-        page_map_source = "mineru" if page_map else ""
-        # MinerU flash 模式不返回版面块，页图/目录会因缺页码而无法联动：
-        # 归一化 PDF 就在手里，按页抽文本兜底，分片仍能回填 page_from/page_to。
-        if not page_map and preprocessed is not None and preprocessed.is_pdf:
-            try:
-                page_map = await asyncio.to_thread(extract_page_map, preprocessed.data)
-            except Exception as exc:  # noqa: BLE001 页码只是辅助定位，失败不影响解析
-                logger.warning(
-                    "PDF 页文本提取失败（job_id={}）：{}", request.job_id, exc
-                )
-            else:
-                page_map_source = "pdf-text" if page_map else ""
-        state.page_map = page_map
+        pages = list(state.document.pages)
+        page_count = max((page.page_no for page in pages), default=0)
+        state.page_count = page_count
+        page_source = str(state.document.meta.get("parser") or "") if pages else ""
         # 单任务规模闸门：页数与正文长度解析完才知道，超限让任务 failed 并写清拆分建议
         # （不截断——截断后的产物会被当成完整内容入库）
-        page_total = _page_total(page_map)
-        limit_error = pipeline.document_limit_error(pages=page_total, chars=len(text))
+        limit_error = pipeline.document_limit_error(pages=page_count, chars=len(text))
         if limit_error:
             raise CustomException(
                 msg=limit_error, status_code=status.HTTP_400_BAD_REQUEST
             )
-        # 页标记：把「这一页从哪开始」变成正文里的事实，切片与 FAQ 都只数标记，
-        # 不再拿正文回版面块做逐字反查（跨语种必落空）。标记进入 extract 快照，
-        # 续跑只重切片时也能直接读出页码。
-        marked_text, mark_warnings = mark_pages(text, page_map)
-        if not page_map:
+        # 页标记直接来自规范化页结构：每页一枚、空页也保留标记，不再做文本反查。
+        if pages:
+            marked_text = mark_page_sections(pages)
+            mark_warnings: list[str] = []
+        else:
+            marked_text = text
             mark_warnings = [_NO_PAGINATION_WARNING]
         state.text = marked_text
         # preprocess 的告警（转换回退 / 编码归一）必须保留，不能在这里覆盖掉
@@ -429,11 +431,11 @@ async def _step_extract(state: ParseState) -> None:
                 "chars": len(text),
                 "images": len(state.document.images),
                 "section_chunks": len(chunked.chunks),
-                "page_map_source": page_map_source,
+                "page_source": page_source,
             },
             output={
                 "text": marked_text,
-                "page_map": [[key, page] for key, page in page_map],
+                "page_count": page_count,
                 "warnings": state.warnings,
                 "meta": dict(state.document.meta),
             },
@@ -493,9 +495,9 @@ async def _step_faq(state: ParseState) -> None:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
-        # 页号上界来自页码映射覆盖的页数；模板 v2 的 {{page_count}} 与 v1 的 {{language}}
+        # 页号上界来自解析步快照的总页数；模板 v2 的 {{page_count}} 与 v1 的 {{language}}
         # 都按本轮重渲染
-        page_count = _page_total(state.page_map)
+        page_count = state.page_count
         bone = assets.template.render(
             {"language": request.language, "page_count": max(page_count, 1)}
         )

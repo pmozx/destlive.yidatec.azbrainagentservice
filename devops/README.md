@@ -7,7 +7,7 @@
 | 运行形态 | **docker compose 单机部署**（不涉及 Kubernetes）；一个应用容器承载前端静态资源与后端 API   |
 | 基线参考 | `fastapi_admin_backend`（后端）与 `fastapi_admin_web`（前端）的 CI + devops 实践，流程骨架沿用、按单体工程简化 |
 
-> **配置唯一来源：应用自身的多环境文件 `backend/env/.env.<env>`**。`.gitlab-ci.yml` / `Jenkinsfile` 不配置任何环境变量（含口令），唯一职责是把目标环境名传给一键脚本 `devops/scripts/00-deploy-all.sh --env=<dev|test|uat|prod>`。应用运行配置不存在任何部署侧副本或渲染产物——`backend/env/.env.<env>` 在部署时**原样 bind 挂载**进容器 `/home/env/.env.<env>`，由应用内 `pydantic-settings` 自行加载。部署侧仅保留少量非口令默认值（`devops/scripts/deploy-defaults.sh`，入库、可被同名环境变量覆盖）；镜像仓库口令依赖执行机一次性 `docker login` 预认证（或临时导出 `DOCKER_REPO_USERNAME` / `DOCKER_REPO_PASSWORD`）。
+> **配置唯一来源：应用自身的多环境文件 `backend/env/.env.<env>`**。`.gitlab-ci.yml` / `Jenkinsfile` 不配置任何环境变量（含口令），唯一职责是把目标环境名传给一键脚本 `devops/scripts/00-deploy-all.sh --env=<dev|test|sit|uat|prod>`。应用运行配置不存在任何部署侧副本或渲染产物——`backend/env/.env.<env>` 在部署时**原样 bind 挂载**进容器 `/home/env/.env.<env>`，由应用内 `pydantic-settings` 自行加载。部署侧仅保留少量非口令默认值（`devops/scripts/deploy-defaults.sh`，入库、可被同名环境变量覆盖）；镜像仓库口令依赖执行机一次性 `docker login` 预认证（或临时导出 `DOCKER_REPO_USERNAME` / `DOCKER_REPO_PASSWORD`）。
 
 ---
 
@@ -33,7 +33,7 @@ build（门禁校验） → package（构建并推送镜像） → deploy（dock
 
 - **无 nginx 容器、无跨容器网络调用**：页面与接口同源，`/ui` 与 `/api*` 由同一进程提供，不存在跨域与反向代理配置；
 - 前后端版本天然对齐：一次构建出一个镜像，不存在「前端已发、后端未发」的错配；
-- 环境差异只由挂载的 `backend/env/.env.<env>` 决定，镜像本身与环境无关（同一镜像可用于四个环境）。
+- 环境差异只由挂载的 `backend/env/.env.<env>` 决定，镜像本身与环境无关（同一镜像可用于五个环境）。
 
 > 如后续引入独立网关（TLS 终结、多域名），只需在网关层反代到 `http://<部署机IP>:<APP_PORT>`，无需改动本仓库脚本。
 
@@ -43,6 +43,7 @@ build（门禁校验） → package（构建并推送镜像） → deploy（dock
 | ---- | -------------------- | --------------------------------------------------------------------- | ---------------------------------------- |
 | dev  | `backend/env/.env.dev`       | CI 自动（push `develop`）或 Jenkins / Run pipeline 传 `ENV_NAME=dev`  | 开发联调机                               |
 | test | `backend/env/.env.test`      | CI（Run pipeline 传 `ENV_NAME=test`）或部署机手动 `manual/deploy.sh test [TAG]` | 测试环境，独立数据库名            |
+| sit  | `backend/env/.env.sit`       | CI（Run pipeline 传 `ENV_NAME=sit`）或部署机手动 `manual/deploy.sh sit [TAG]`   | 系统集成测试环境（华为云），与 GSI 侧联调 |
 | uat  | `backend/env/.env.uat`       | 部署机手动 `manual/deploy.sh uat [TAG]`（交互确认）                   | 预发布，验证生产配置                     |
 | prod | `backend/env/.env.prod`      | 部署机手动 `manual/deploy.sh prod [TAG]`（交互确认）                  | 生产，口令只在部署机维护                 |
 
@@ -57,13 +58,13 @@ build（门禁校验） → package（构建并推送镜像） → deploy（dock
 | 服务个数   | 后端容器 + 前端 nginx 容器，靠共享 docker 网络互通      | **单容器**：前端静态资源随镜像构建、由 FastAPI 托管                |
 | 镜像构建   | 后端镜像（uv）、前端镜像（pnpm + nginx）各一个          | 一个 Dockerfile 两阶段：node 构建前端 → uv 运行时                 |
 | 部署形态   | compose（dev/sit）+ Kubernetes（uat/prod）双形态        | **仅 compose**，脚本内预留形态分派点                              |
-| 环境命名   | dev / sit / uat / prod                                  | **dev / test / uat / prod**（与本仓库 `backend/env/` 文件一致）           |
+| 环境命名   | dev / sit / uat / prod                                  | **dev / test / sit / uat / prod**（比基座多一个 test：公司虚拟机上的系统测试环境；与本仓库 `backend/env/` 文件一致）           |
 | 配置注入   | `backend/env/.env.<env>` 挂载进容器                     | 同左：`backend/env/.env.<env>` 挂载到 `/home/env/`                        |
 | 容器端口   | 容器内固定 8001，宿主机端口由 `BACKEND_PORT` 控制       | 容器内固定 **8002**，宿主机端口由 `APP_PORT` 控制（与 `main.py` 默认一致） |
 | 启动方式   | 入口脚本 `python main.py run --env=<env>`               | 入口脚本 `python -m uvicorn app:create_app --factory`（关掉热重载） |
 | 中间件     | `devops/common-server`（MySQL + Redis + Milvus）        | `devops/common-server`（**PostgreSQL 17 + pgvector + MinIO + Ollama / llama.cpp 模型服务**，可选用） |
 | 数据与向量 | 业务库 MySQL + 向量库 Milvus 两套存储                   | **单库合流**：业务表与向量表（`sbp_ai_kb_chunk`，含 `embedding vector` 列）同在 PostgreSQL，靠 pgvector + HNSW 检索 |
-| 对象存储   | 业务库 MySQL + 向量库 Milvus                            | **MinIO（S3 协议）**：当前唯一消费方是解析页图预览（`parse-previews/`，客户端在 `app/core/clients/s3.py`）；文档原件仍由 GSI 提供 URL 直拉 |
+| 对象存储   | 业务库 MySQL + 向量库 Milvus                            | **S3 协议对象存储**：dev / test / sit 用华为云 OBS（取值见部署机 `backend/env/.env.<env>` 的 `S3_*`），MinIO 是可选的自托管备用编排；消费方是解析页图预览与发布 PDF（`parse-previews/`，客户端在 `app/core/clients/s3.py`）；文档原件仍由 GSI 提供 URL 直拉 |
 
 ---
 
@@ -79,7 +80,7 @@ service_brain_agent/
 ├── backend/                                # 后端工程：应用代码、依赖、运行目录与多环境配置
 │   ├── main.py                             # 启动入口（默认 0.0.0.0:8002，本地热重载）
 │   ├── app/                                # api / modules / core / config / common / utils
-│   ├── env/                                # 多环境配置 .env / .env.<dev|test|uat|prod>（入库模板）
+│   ├── env/                                # 多环境配置 .env / .env.<dev|test|sit|uat|prod>（入库模板）
 │   ├── static/                             # 前端构建产物（/ui 托管）+ 后端静态资源
 │   ├── logs/  data/                        # 运行日志、SQLite 数据文件（gitignore）
 │   ├── tests/                              # pytest 用例
@@ -126,7 +127,7 @@ service_brain_agent/
 | 镜像仓库口令       | 执行机 `~/.docker/config.json` 或 CI 变量 `DOCKER_REPO_USERNAME` / `DOCKER_REPO_PASSWORD` | **否** | 严禁写入仓库任何文件；仅 `package.sh` 推送镜像时使用 |
 | 运行数据           | `devops/data/logs`、`devops/common-server/volumes/{postgres,minio,ollama,rerank}` | 否（gitignore） | 容器、对象存储与模型持久化目录，由脚本或 compose 自动创建 |
 
-容器内只有 **一个**环境变量覆盖项：`ENVIRONMENT`（取值 `dev|test|uat|prod`）。应用 `app/config/setting.py` 读取该变量后加载 `/home/env/.env.<ENVIRONMENT>`，因此 `backend/env/.env` 里的 `ENVIRONMENT=dev` 不会影响容器行为。
+容器内只有 **一个**环境变量覆盖项：`ENVIRONMENT`（取值 `dev|test|sit|uat|prod`）。应用 `app/config/setting.py` 读取该变量后加载 `/home/env/.env.<ENVIRONMENT>`，因此 `backend/env/.env` 里的 `ENVIRONMENT=dev` 不会影响容器行为。
 
 > `backend/env/.env.<env>` 中的 `HOST` / `PORT` / `RELOAD` 只对**宿主机直跑**（`cd backend && python main.py`）生效：容器内由入口脚本固定监听 `0.0.0.0:8002` 并关闭热重载（`main.py` 面向本地开发，`reload=True` 不适合容器）。**改容器内端口需同步改** `devops/config/entrypoint/00-select-env.sh`、`devops/brain-agent-server/docker-compose.yml` 的 healthcheck 与 Dockerfile 的 `EXPOSE`。
 
@@ -195,7 +196,7 @@ deploy-app:
 
 ### 5.2 Jenkins（`Jenkinsfile`）
 
-- 参数：`ENV_NAME`（choice：dev / test / uat / prod）、`IMAGE_TAG`（可选）；
+- 参数：`ENV_NAME`（choice：dev / test / sit / uat / prod）、`IMAGE_TAG`（可选）；
 - 单 stage `deploy-app`，执行 `bash devops/scripts/00-deploy-all.sh --env=${ENV_NAME:-dev}`；
 - 节点需：git、bash、docker CLI（含 `docker compose`）；推荐改为固定部署机标签 `agent { label 'service-brain-agent' }`；
 - 与 GitLab CI 二选一使用，避免同一环境被两个入口并发发布。
@@ -382,7 +383,7 @@ S3_ENABLE=true
 S3_ENDPOINT=http://service-brain-minio:9000    # 容器内按容器名；宿主进程改 http://<IP>:39900
 S3_ACCESS_KEY=service-brain
 S3_SECRET_KEY=...
-S3_BUCKET=service-brain                        # dev/test/uat 各建一个桶隔离
+S3_BUCKET=service-brain                        # 每个环境各建一个桶隔离
 S3_ADDRESSING_STYLE=path                       # MinIO 必须 path-style
 S3_AUTO_CREATE=true                            # 启动时幂等建桶
 ```

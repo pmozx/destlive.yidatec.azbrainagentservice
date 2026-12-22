@@ -9,7 +9,7 @@ set -e
 #     deploy.sh prod 20260921120000    # 部署指定 tag
 #     deploy.sh uat                    # 未传 tag 时交互输入
 #
-#   ENV ∈ dev | test | uat | prod，作用：
+#   ENV ∈ dev | test | sit | uat | prod，作用：
 #     1. 作为 ENVIRONMENT 传给部署脚本，决定挂载 backend/env/.env.<ENV> 进容器；
 #     2. 决定镜像名与端口等部署侧默认值（见 deploy-defaults.sh）。
 #
@@ -21,7 +21,7 @@ set -e
 
 if [ $# -lt 1 ]; then
     echo "用法: $0 <ENV> [IMAGE_TAG]" >&2
-    echo "  ENV ∈ dev | test | uat | prod" >&2
+    echo "  ENV ∈ dev | test | sit | uat | prod" >&2
     exit 1
 fi
 

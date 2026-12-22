@@ -9,7 +9,8 @@
 
     parse-normalized/<job_id>/<attempt>/normalized.pdf  预处理产物（Office 转出的 PDF）
     parse-artifacts/<job_id>/full.md            解析正文（MinerU 为版面还原后的 Markdown）
-    parse-artifacts/<job_id>/content_list.json  版面块列表（精准解析才有，flash 模式为空）
+    parse-artifacts/<job_id>/middle_json.json   官方 Middle JSON 协议真源（可重渲染 content_list）
+    parse-artifacts/<job_id>/content_list.json  版面块列表（MinerU 4.x 各档位均提供）
     parse-artifacts/<job_id>/images/001-<name>  内嵌图片（序号前缀避免同名覆盖）
 
 口径：对象存储未启用时归档直接跳过（步骤台账记 skipped）；上传失败抛给调用方，
@@ -33,6 +34,7 @@ _KEY_PREFIX = "parse-artifacts"
 _NORMALIZED_PREFIX = "parse-normalized"
 
 MARKDOWN_NAME = "full.md"
+MIDDLE_JSON_NAME = "middle_json.json"
 CONTENT_LIST_NAME = "content_list.json"
 NORMALIZED_NAME = "normalized.pdf"
 
@@ -101,6 +103,14 @@ def archive_document(
 
     同步阻塞（boto3 上传走网络），调用方请用 ``asyncio.to_thread`` 包一层。
     不做部分成功：任一件失败都抛异常，避免落库一份「一半能取、一半 404」的快照。
+
+    Args:
+        job_id: 解析任务 ID（用于对象键前缀）。
+        document: 解析产物（正文 / 版面 JSON / Middle JSON / 图片）。
+        client: 可选 S3 客户端；为空时取进程单例。
+
+    Returns:
+        dict[str, Any]: 已上传对象键与计数（用于落库与预签名）。
     """
     bucket = client or get_s3_client()
     prefix = _prefix(job_id)
@@ -121,6 +131,15 @@ def archive_document(
             content_type="application/json; charset=utf-8",
         )
 
+    middle_json_key: str | None = None
+    if document.middle_json:
+        middle_json_key = f"{prefix}/{MIDDLE_JSON_NAME}"
+        bucket.upload_bytes(
+            _json_bytes(document.middle_json),
+            middle_json_key,
+            content_type="application/json; charset=utf-8",
+        )
+
     image_keys: list[str] = []
     for index, image in enumerate(document.images, start=1):
         key = f"{prefix}/images/{_image_name(image.name, index)}"
@@ -129,14 +148,16 @@ def archive_document(
         image_keys.append(key)
 
     logger.info(
-        "MinerU 产物已归档：job_id={} markdown=1 json={} images={}",
+        "MinerU 产物已归档：job_id={} markdown=1 middle_json={} content_list={} images={}",
         job_id,
+        1 if middle_json_key else 0,
         1 if content_list_key else 0,
         len(image_keys),
     )
     return {
         "prefix": prefix,
         "markdown_key": markdown_key,
+        "middle_json_key": middle_json_key,
         "content_list_key": content_list_key,
         "image_keys": image_keys,
         "image_count": len(image_keys),
@@ -153,6 +174,13 @@ def presign_artifacts(
     """把落库的键投影成预签名 URL（给管理端详情用）；无产物或未接对象存储返回 None。
 
     ``presign_get`` 只做本地签名计算、不发网络请求，可直接在同步投影里调用。
+
+    Args:
+        artifacts: 落库的归档键字典。
+        ttl_seconds: 预签名有效期（秒）；为空取 ``PARSE_PREVIEW_TTL_SECONDS``。
+
+    Returns:
+        dict[str, Any] | None: 预签名结果；无产物或未启用对象存储时为 None。
     """
     if not artifacts or not artifacts_available():
         return None
@@ -160,10 +188,13 @@ def presign_artifacts(
         bucket = get_s3_client()
         expire = settings.PARSE_PREVIEW_TTL_SECONDS if ttl_seconds is None else ttl_seconds
         markdown_key = str(artifacts.get("markdown_key") or "")
+        middle_json_key = str(artifacts.get("middle_json_key") or "")
         content_list_key = str(artifacts.get("content_list_key") or "")
         rows = {
             "markdown_key": markdown_key,
             "markdown_url": bucket.presign_get(markdown_key, expires_in=expire) if markdown_key else None,
+            "middle_json_key": middle_json_key or None,
+            "middle_json_url": bucket.presign_get(middle_json_key, expires_in=expire) if middle_json_key else None,
             "content_list_key": content_list_key or None,
             "content_list_url": bucket.presign_get(content_list_key, expires_in=expire) if content_list_key else None,
             "images": [

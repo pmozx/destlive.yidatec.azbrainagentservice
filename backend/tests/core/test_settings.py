@@ -36,3 +36,33 @@ def test_driver_mapping_has_single_source() -> None:
     assert DatabaseTypeEnum.async_driver_for("mysql") == "mysql+aiomysql"
     assert DatabaseTypeEnum.async_driver_for("sqlite") == "sqlite+aiosqlite"
     assert DatabaseTypeEnum.async_driver_for("oracle") == "postgresql+asyncpg"
+
+
+def test_mineru_enabled_requires_private_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """启用 MinerU 时地址留空就在启动期失败，不再回落公网默认地址。"""
+    monkeypatch.setenv("MINERU_ENABLE", "true")
+    monkeypatch.setenv("MINERU_BASE_URL", "")
+
+    with pytest.raises(ValidationError) as excinfo:
+        Settings()
+
+    assert "MINERU_BASE_URL" in str(excinfo.value)
+
+
+def test_mineru_rejects_public_saas_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MinerU 只允许私有化部署地址，mineru.net 公网 SaaS 直接拒绝。"""
+    monkeypatch.setenv("MINERU_ENABLE", "true")
+    monkeypatch.setenv("MINERU_BASE_URL", "https://mineru.net/api")
+
+    with pytest.raises(ValidationError) as excinfo:
+        Settings()
+
+    assert "mineru.net" in str(excinfo.value)
+
+
+def test_mineru_disabled_allows_empty_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """关闭 MinerU 时允许地址留空，不影响不启用解析的部署形态。"""
+    monkeypatch.setenv("MINERU_ENABLE", "false")
+    monkeypatch.setenv("MINERU_BASE_URL", "")
+
+    assert Settings().MINERU_ENABLE is False

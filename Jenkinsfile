@@ -10,7 +10,7 @@
 //   变量清单与流水线设计见 devops/README.md。
 //
 //   参数：
-//     ENV_NAME   目标环境 dev | test | uat | prod（默认 dev）
+//     ENV_NAME   目标环境 dev | test | sit | uat | prod（默认 dev）
 //     IMAGE_TAG  可选；留空时缺省取时间戳 yyyyMMddHHmmss
 //
 //   与 GitLab CI 的关系：双入口并存，均以 --env=<环境名> 调用同一脚本；同一时间
@@ -45,7 +45,7 @@ pipeline {
     parameters {
         choice(
             name: 'ENV_NAME',
-            choices: ['dev', 'test', 'uat', 'prod'],
+            choices: ['dev', 'test', 'sit', 'uat', 'prod'],
             description: '目标环境：应用配置为 backend/env/.env.<env>（部署时挂载进容器）'
         )
         string(
