@@ -1,0 +1,84 @@
+# GPU (NVIDIA) compose for MinerU 4.x, adapted from docker/compose.yaml of opendatalab/MinerU.
+# Uses the GPU image alias required by compose (mineru-gpu:4).
+# Build on the dedicated build machine, push to Aliyun ACR, then on the deploy machine pull and
+# alias it: docker tag <DOCKER_REPO_URL>/<DOCKER_REPO_NAMESPACE>/mineru-gpu:4.4.6 mineru-gpu:4
+# Kept services for single-node GPU deployment: api (V1 Tasks API, flash/basic/standard), webui (Gradio).
+# Removed from the official compose: openai-server (vLLM-only VLM server) and router (multi-GPU worker manager).
+# Each service reserves GPU 0; for multiple GPUs adjust device_ids (e.g. ["0", "1"]) or run one api per GPU.
+
+name: service-brain-common-mineru-gpu
+
+services:
+  mineru-api:
+    image: mineru-gpu:4
+    container_name: mineru-api
+    restart: always
+    profiles: ["api"]
+    ports:
+      - 8000:8000
+    environment:
+      MINERU_MODEL_SOURCE: local
+    entrypoint: ["mineru-kit"]
+    command:
+      - api-server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --tier
+      - standard
+      # --api-key <KEY>  # Recommended in production: protected routes require Authorization: Bearer <KEY>.
+      # Explicit --tier standard opens flash/basic/standard; omit it to use hardware auto recommendation.
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    ipc: host
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/v1/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+
+  mineru-webui:
+    image: mineru-gpu:4
+    container_name: mineru-webui
+    restart: always
+    profiles: ["webui"]
+    ports:
+      - 7860:7860
+    environment:
+      MINERU_MODEL_SOURCE: local
+    entrypoint: ["mineru-kit"]
+    command:
+      - webui
+      - --server-name
+      - 0.0.0.0
+      - --server-port
+      - "7860"
+      # --no-enable-api  # Disable the Gradio event API.
+      # --api-server-tier standard  # Configure the managed V1 API server capability tier.
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    ipc: host
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:7860/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]

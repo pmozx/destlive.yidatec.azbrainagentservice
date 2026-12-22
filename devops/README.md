@@ -96,6 +96,10 @@ service_brain_agent/
     │   ├── docker-compose-postgres.yml     # PostgreSQL 17 + pgvector（独立编排）
     │   ├── docker-compose-minio.yml        # MinIO（S3 兼容对象存储，独立编排）
     │   ├── docker-compose-agent.yml        # Ollama（bge-m3 向量化）+ llama.cpp rerank（独立编排）
+    │   ├── Dockerfile.mineru-cpu           # MinerU 4.4.6 CPU 镜像（独立构建机构建）
+    │   ├── Dockerfile.mineru-gpu           # MinerU 4.4.6 GPU 镜像（NVIDIA，独立构建机构建）
+    │   ├── docker-compose-mineru-cpu.yml   # MinerU CPU 解析编排（镜像 alias mineru-cpu:4）
+    │   ├── docker-compose-mineru-gpu.yml   # MinerU GPU 解析编排（镜像 alias mineru-gpu:4）
     │   ├── initdb/00-init.sql              # 数据目录首次初始化：CREATE EXTENSION vector
     │   └── volumes/                        # 数据库、MinIO、Ollama 模型、rerank GGUF 持久化（gitignore，自动创建）
     ├── config/
@@ -353,6 +357,40 @@ curl -fsS http://service-brain-rerank:8001/v1/rerank \
 > - **模型来源**：rerank GGUF 默认从 `hf-mirror.com` 下载（国内直连 huggingface.co 通常不通），可用 `RERANK_MODEL_URL`
 >   指向 ModelScope、内网制品库或其他镜像站地址。
 
+#### 6.5.1 MinerU 私有化文档解析（可选）
+
+`devops/common-server/` 下另有 MinerU 4.4.6 的 CPU / GPU 镜像与编排。镜像由**独立构建机构建并推送到阿里云镜像仓库（ACR）**，部署机只拉取并打 alias 为 compose 需要的镜像名，不在部署机构建：
+
+| 项 | CPU | GPU |
+| --- | --- | --- |
+| Dockerfile | `devops/common-server/Dockerfile.mineru-cpu` | `devops/common-server/Dockerfile.mineru-gpu` |
+| compose | `devops/common-server/docker-compose-mineru-cpu.yml` | `devops/common-server/docker-compose-mineru-gpu.yml` |
+| compose 镜像 alias | `mineru-cpu:4` | `mineru-gpu:4` |
+| 运行条件 | 无需 GPU（ONNX + llama.cpp） | NVIDIA Turing+ / 匹配驱动，预留 GPU 0 |
+
+```bash
+# 镜像仓库变量沿用 deploy-defaults.sh 的现有默认值；MINERU_TAG 固定使用 MinerU 版本号，不加时间戳
+export DOCKER_REPO_URL="${DOCKER_REPO_URL:-crpi-7nbh1cvsjd338a37.cn-qingdao.personal.cr.aliyuncs.com}"
+export DOCKER_REPO_NAMESPACE="${DOCKER_REPO_NAMESPACE:-yidatec-mxx}"
+export MINERU_TAG="4.4.6"
+
+# 独立构建机（仓库根目录；无需 GPU，需与部署机同 CPU 架构，一般 linux/amd64）
+docker login "$DOCKER_REPO_URL"
+docker build -f devops/common-server/Dockerfile.mineru-cpu \
+  -t "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG" .
+docker push "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG"
+
+# 部署机：拉取后打 alias（别名必须与 compose 的 image 字段一致），再启动
+docker login "$DOCKER_REPO_URL"
+docker pull "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG"
+docker tag "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG" mineru-cpu:4
+docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api up -d
+```
+
+> GPU 版把命令中的 `mineru-cpu` 替换为 `mineru-gpu`、alias 替换为 `mineru-gpu:4`、compose 替换为 `docker-compose-mineru-gpu.yml`。
+> `docker tag` 只是本机别名，不重新下载或构建。应用侧 `MINERU_*` 配置、构建/推送/拉取细节与验收见
+> `00-document/01-服务大脑AI项目需求与架构文档/09-MinerU私有化部署与VLM推理配置方案.md` §3.4 / §六。
+
 ### 6.6 对象存储：MinIO（S3 兼容，可选，解析页图预览依赖）
 
 > **当前用途**：`app/core/clients/s3.py` 的 `S3Client` 负责把 PDF 页图传到 `parse-previews/<job_id>/page-<n>.png`，
@@ -427,15 +465,17 @@ ls -lh devops/data/logs/fastapiadmin.log
 # 停止（不删数据卷/网络）
 docker compose -p service-brain-agent -f devops/brain-agent-server/docker-compose.yml down
 
-# 公共中间件与模型服务（三个独立编排，与应用互不影响）
+# 公共中间件与模型服务（独立编排，与应用互不影响）
 docker compose -f devops/common-server/docker-compose-postgres.yml ps
 docker compose -f devops/common-server/docker-compose-minio.yml ps
 docker compose -f devops/common-server/docker-compose-agent.yml ps
+docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api ps
 
 # 逐个停止（不删 volumes 数据目录；按需只停其中一个）
 docker compose -f devops/common-server/docker-compose-agent.yml down
 docker compose -f devops/common-server/docker-compose-minio.yml down
 docker compose -f devops/common-server/docker-compose-postgres.yml down
+docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api down
 ```
 
 ### 6.9 独立服务器部署（只上传 devops）

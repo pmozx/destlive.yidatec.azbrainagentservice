@@ -1,0 +1,69 @@
+# CPU-only compose for MinerU 4.x, adapted from docker/compose.yaml of opendatalab/MinerU.
+# Uses the CPU image alias required by compose (mineru-cpu:4); no NVIDIA device reservations.
+# Build on the dedicated build machine, push to Aliyun ACR, then on the deploy machine pull and
+# alias it: docker tag <DOCKER_REPO_URL>/<DOCKER_REPO_NAMESPACE>/mineru-cpu:4.4.6 mineru-cpu:4
+# Profiles kept for CPU testing: api (V1 Tasks API, flash/basic/standard on one server), webui (Gradio).
+# Removed from the official compose: openai-server (vLLM-only VLM server) and router (manages GPU workers).
+
+name: service-brain-common-mineru-cpu
+
+services:
+  mineru-api:
+    image: mineru-cpu:4
+    container_name: mineru-api
+    restart: always
+    profiles: ["api"]
+    ports:
+      - 8000:8000
+    environment:
+      MINERU_MODEL_SOURCE: local
+    entrypoint: ["mineru-kit"]
+    command:
+      - api-server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --tier
+      - standard
+      # Explicit --tier standard opens flash/basic/standard; omit it to use hardware auto recommendation
+      # (CPU <12 logical cores would cap at basic, hiding standard).
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    ipc: host
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/v1/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  mineru-webui:
+    image: mineru-cpu:4
+    container_name: mineru-webui
+    restart: always
+    profiles: ["webui"]
+    ports:
+      - 7860:7860
+    environment:
+      MINERU_MODEL_SOURCE: local
+    entrypoint: ["mineru-kit"]
+    command:
+      - webui
+      - --server-name
+      - 0.0.0.0
+      - --server-port
+      - "7860"
+      # --no-enable-api  # Disable the Gradio event API.
+      # --api-server-tier standard  # Configure the managed V1 API server capability tier (default: auto).
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    ipc: host
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:7860/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s

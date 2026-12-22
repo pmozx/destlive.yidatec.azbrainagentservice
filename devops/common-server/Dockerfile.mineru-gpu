@@ -1,0 +1,36 @@
+# GPU (NVIDIA) MinerU 4.x image, adapted from docker/china/Dockerfile of opendatalab/MinerU.
+# Requires Linux + NVIDIA Turing or newer (7.5 <= Compute Capability <= 12.1).
+# Build machine may be GPU-less: models are downloaded during build; inference still needs a matching GPU.
+FROM docker.m.daocloud.io/vllm/vllm-openai:v0.30.0
+# vLLM 0.30.0's CUDA 12.9 image fails to import torchvision on amd64 (vllm #59057).
+# For CUDA 12.9 hosts, comment the FROM line above, uncomment the line below, and make sure the host driver matches.
+# FROM docker.m.daocloud.io/vllm/vllm-openai:v0.29.0-cu129
+
+# Switch PyPI index to a China mirror (default Tsinghua; override with --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple)
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
+# libgl1 for opencv support
+RUN apt-get update && \
+    apt-get install -y \
+        libgl1 && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install MinerU 4 with Torch; reuse vLLM from the base image.
+# Pin the exact version to keep the image aligned with backend `mineru==4.4.6`.
+RUN python3 -m pip install -U 'mineru[torch]==4.4.6' -i "${PIP_INDEX_URL}" --break-system-packages && \
+    python3 -m pip cache purge
+
+# Keep build-time model downloads and runtime selection aligned: GPU stack only.
+ENV MINERU_MODEL_SMALL_BACKEND=torch \
+    MINERU_MODEL_VLM_ENGINE=vllm \
+    MINERU_TELEMETRY_DISABLED=1
+
+# Download the Torch bundle and original VLM weights for standard/advanced.
+RUN /bin/bash -c "mineru-kit models download --tier standard --small-backend torch --vlm-engine vllm -s modelscope"
+
+# Force local models and keep official command dispatch style
+ENTRYPOINT ["/bin/bash", "-c", "export MINERU_MODEL_SOURCE=local && exec \"$@\"", "--"]
+
+# Default command: expose flash/basic/standard through one API server; override to run other mineru-kit subcommands
+CMD ["mineru-kit", "api-server", "--host", "0.0.0.0", "--port", "8000", "--tier", "standard"]

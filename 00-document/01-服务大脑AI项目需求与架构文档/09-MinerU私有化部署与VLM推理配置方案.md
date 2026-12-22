@@ -1,8 +1,8 @@
 # 09 · MinerU 私有化部署与 VLM 推理配置方案
 
-> 文档编号 `01-09` · 版本 v1.1 · 2026-12-22 · 编制人 孟星旭
+> 文档编号 `01-09` · 版本 v1.2 · 2026-12-22 · 编制人 孟星旭
 > 定位：MinerU 文档解析服务的私有化部署形态选型，以及「解析与 VLM 推理分离」时的配置口径与本项目接入改造清单。
-> 状态：**客户端迁移已实施（2026-12-22）**；GPU 主机与五环境内网地址仍待资源确认（见 §七），CPU standard 已实机验证。
+> 状态：**客户端迁移与规范化分页重构已实施（2026-12-22）**；五环境当前统一使用 `basic` 档，`standard` 档待 GPU 资源到位后切换；MinerU 镜像 Dockerfile 与 compose 已迁至 `devops/common-server/`，独立构建机 → 阿里云镜像仓库 → 部署机拉取并打 alias 的流程见 §3.4 / §六（§七资源事项仍待确认）。
 > 依据：MinerU 官方文档站（版本 `mineru-4.4.6`，2026-12-14 更新）、GitHub `opendatalab/MinerU` 仓库 `master` 分支的 `docker/compose.yaml` 与 `docker/china/Dockerfile`、本项目 `backend/` 现有实现。
 
 ---
@@ -19,7 +19,7 @@
 
 ### 1.2 目标
 
-1. 文档原件不出内网：MinerU 解析服务私有化部署，按 `standard` 档运行，VLM 能力真正生效（产出 `content_list`、图片与页码映射）。
+1. 文档原件不出内网：MinerU 解析服务私有化部署；当前五环境先统一 `basic` 档（无需 GPU），GPU/资源到位后切换 `standard` 档启用 VLM，产出 `content_list`、图片与页码映射。
 2. 支持「解析主机无 GPU、VLM 推理放在独立 GPU 主机」的形态（官方 `model.vlm.server_url` 能力），避免为了 MinerU 单独给解析机配卡。
 3. 明确本项目客户端（`MineruClient`）与私有化服务之间的协议差异和改造量，供排期与验收使用。
 
@@ -43,7 +43,7 @@
 
 - CPU 自动推荐：≥12 逻辑核 → Standard，4–11 核 → Basic，<4 核 → Flash；有 GPU 时四档全开。
 - `--tier` 是上限约束；不传或传 `auto` 按上述规则自动推荐。
-- 本文档的目标档位是 **`standard`**。
+- **当前运行口径**：五个环境 `MINERU_TIER` 统一为 `basic`（CPU 可运行）；本文档的后续目标档位是 **`standard`**，待 GPU 资源到位再切换。
 
 ### 2.2 引擎与包
 
@@ -98,10 +98,10 @@ mineru-kit models verify   --tier standard --small-backend torch --vlm-engine vl
 1. **GPU 机**（VLM 推理服务，OpenAI 兼容协议，只服务 MinerU2.5 权重）：
 
 ```bash
-# 官方 compose 中的 openai-server 服务等价命令
+# 官方 compose 中的 openai-server 服务等价命令（镜像可用 §3.4 推送的 GPU 镜像 alias mineru-gpu:4）
 docker run --gpus all --ipc=host --shm-size 32g -p 30000:30000 \
   -e MINERU_MODEL_SOURCE=local \
-  mineru:4 mineru-kit vlm-server --host 0.0.0.0 --port 30000
+  mineru-gpu:4 mineru-kit vlm-server --host 0.0.0.0 --port 30000
 # 显存不足时降低 KV 缓存占用：追加 --gpu-memory-utilization 0.5，仍不足再降到 0.4 及以下
 ```
 
@@ -109,8 +109,8 @@ docker run --gpus all --ipc=host --shm-size 32g -p 30000:30000 \
 
 2. **解析机**（应用 + MinerU 解析）：
 
-   - 官方 `docker/compose.yaml` 的 `api` 服务默认声明了 NVIDIA 设备预留（`deploy.resources.reservations.devices`）。CPU 解析机**要么使用官方镜像但去掉 GPU 预留/设备参数，要么用原生 Python 环境安装基础包 `mineru>=4.0,<5`**（不带 vLLM 镜像，避免强依赖 CUDA 驱动）。注意官方 `docker/china/Dockerfile` 基于 `vllm/vllm-openai` 镜像且安装的是 `mineru[torch]`，面向 GPU 机；CPU 解析机不要直接套用该 Dockerfile。
-   - 解析机的 MinerU 配置中把 VLM 指向 GPU 机（配置文件 `~/.mineru/config.yaml` 或环境变量）：
+   - CPU 解析机直接使用已迁移的 `devops/common-server/docker-compose-mineru-cpu.yml`（`Dockerfile.mineru-cpu` 为基础包 ONNX + llama.cpp，无 NVIDIA 预留、不依赖 CUDA 驱动；不要用 GPU 的 `Dockerfile.mineru-gpu` 底包）。它可独立承担 `basic` 档解析；若后续要跑 `standard` 且 VLM 在独立 GPU 机，按下一行把 VLM 指向 GPU 机。
+   - 解析机的 MinerU 配置中把 VLM 指向 GPU 机（配置文件 `~/.mineru/config.yaml` 或环境变量；容器部署时通过挂载配置或环境变量注入）：
 
 ```yaml
 model:
@@ -122,30 +122,95 @@ model:
     max_concurrency: 100
 ```
 
-   - 解析机的服务入口用 `mineru-kit api-server --host 0.0.0.0 --port 8000`（官方 compose 的 `api` 服务），健康检查 `GET /v1/health`；多解析机场景可在前面加 `mineru-kit router`（8002 端口，`--local-gpus auto --worker-tier standard --worker-concurrency 1`，或以 `--local-gpus none --upstream-url http://mineru-api:8000` 聚合已有 api 服务）。`webui`（7860）仅调试用，生产可不起。
+   - 解析机的服务入口用 `mineru-kit api-server --host 0.0.0.0 --port 8000`（已包含在 `docker-compose-mineru-cpu.yml` / `docker-compose-mineru-gpu.yml` 的 `api` 服务中），健康检查 `GET /v1/health`；多解析机场景可在前面加 `mineru-kit router`（8002 端口，`--local-gpus auto --worker-tier standard --worker-concurrency 1`，或以 `--local-gpus none --upstream-url http://mineru-api:8000` 聚合已有 api 服务）。`webui`（7860）仅调试用，生产可不起。
 
-### 3.3 GPU 机镜像构建（形态 A/B 共用）
+### 3.3 镜像文件位置与独立构建机
 
-官方国内构建文件 `docker/china/Dockerfile`（`master` 分支）要点：
+MinerU 解析服务的镜像与编排文件已统一迁入 `devops/common-server/`（原 92 资源清单中的副本已移除）：
+
+| 文件 | 用途 | compose 需要的镜像名 |
+| --- | --- | --- |
+| `devops/common-server/Dockerfile.mineru-cpu` | CPU 镜像（基础包，ONNX + llama.cpp） | `mineru-cpu:4` |
+| `devops/common-server/docker-compose-mineru-cpu.yml` | CPU 编排（`api` / `webui` profile，无 GPU 预留） | 同上 |
+| `devops/common-server/Dockerfile.mineru-gpu` | GPU 镜像（NVIDIA，`mineru[torch]` + vLLM） | `mineru-gpu:4` |
+| `devops/common-server/docker-compose-mineru-gpu.yml` | GPU 编排（`api` / `webui` profile，预留 GPU 0） | 同上 |
+
+- 两个 Dockerfile 均已固定 `mineru==4.4.6`（与后端依赖及解析服务版本一致）；构建时下载模型权重，构建机无需 GPU，但需足够的磁盘、内存和出网能力（默认 apt/PyPI 走清华源、`mineru-kit models download` 走 ModelScope，可用 `--build-arg PYPI_INDEX_URL=... / APT_MIRROR=...` 覆盖）。
+- **构建机与部署机分离**：独立构建机只负责 `docker build` / `docker push`；部署机不构建，只 `docker pull` + `docker tag` alias + `docker compose up -d`。
+- 构建机需与部署机同 CPU 架构（通常为 `linux/amd64`；跨架构构建时在 `docker build` 加 `--platform linux/amd64`）。GPU 镜像的构建机可无 GPU，但部署机需匹配的 NVIDIA Turing+ 显卡与驱动（以及 Docker GPU 支持）。
+- 版本升级/回滚：改 Dockerfile 中的精确版本或基础镜像后重新构建并推送新 tag；部署机按 tag 重新拉取，不使用 `:latest` 作为发布 tag。
+- 官方国内构建文件 `docker/china/Dockerfile`（`master` 分支）要点（本地 `Dockerfile.mineru-gpu` 即据此整理，并增加 apt/pip 国内源参数与精确版本固定）：
 
 ```dockerfile
 FROM docker.m.daocloud.io/vllm/vllm-openai:v0.30.0
 # 0.30.0（CUDA 12.9）镜像在 amd64 上 import torchvision 失败（vllm issue #59057），
 # 可改用注释中的备选底座： vllm/vllm-openai:v0.29.0-cu129
 RUN apt-get update && apt-get install -y libgl1
-RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' -i https://mirrors.aliyun.com/pypi/simple --break-system-packages
+RUN python3 -m pip install -U 'mineru[torch]==4.4.6' -i https://mirrors.aliyun.com/pypi/simple --break-system-packages
 ENV MINERU_MODEL_SMALL_BACKEND=torch MINERU_MODEL_VLM_ENGINE=vllm
 RUN mineru-kit models download --tier standard --small-backend torch --vlm-engine vllm -s modelscope
 ENTRYPOINT ["/bin/bash", "-c", "export MINERU_MODEL_SOURCE=local && exec \"$@\"", "--"]
 ```
 
+- `docker/china/` 下另有 `corex / dcu / gcu / kxpu / maca / mlu / musa / npu / ppu` 等国产卡 Dockerfile，官方文档注明这些旧适配面向 MinerU < 4，本次不采用（除非 GPU 来源落定为国产卡，则需单独评估）。
+
+### 3.4 阿里云镜像仓库：构建、推送、拉取与 alias 部署
+
+流程：**独立构建机 build + push 到阿里云容器镜像仓库（ACR） → 部署机 pull → `docker tag` 打 alias 为 compose 需要的镜像名 → `docker compose up -d`**。
+
+约定变量（`DOCKER_REPO_URL` / `DOCKER_REPO_NAMESPACE` 与 `devops/scripts/deploy-defaults.sh` 中的现有默认值保持一致；账号口令不写入仓库）：
+
 ```bash
-docker build -t mineru:4 -f docker/china/Dockerfile .
-docker run --gpus all --shm-size 32g --ipc=host -p 8000:8000 -p 30000:30000 -it mineru:4 /bin/bash
+export DOCKER_REPO_URL="crpi-7nbh1cvsjd338a37.cn-qingdao.personal.cr.aliyuncs.com"
+export DOCKER_REPO_NAMESPACE="yidatec-mxx"
+export MINERU_TAG="4.4.6"   # 固定与 MinerU 版本一致，不加时间戳
 ```
 
-- 版本锁定：镜像 tag 不会锁定 pip 的 `>=4.0,<5` 区间，上线镜像建议把安装行改成精确版本（如 `mineru[torch]==4.4.6`）并固定基础镜像 digest；构建后用 `python3 -c 'from mineru.version import __version__'` 回读确认。
-- `docker/china/` 下另有 `corex / dcu / gcu / kxpu / maca / mlu / musa / npu / ppu` 等国产卡 Dockerfile，官方文档注明这些旧适配面向 MinerU < 4，本次不采用（除非 GPU 来源落定为国产卡，则需单独评估）。
+1. **构建机（CPU 镜像）**
+
+```bash
+cd service_brain_agent
+docker login "$DOCKER_REPO_URL"
+docker build -f devops/common-server/Dockerfile.mineru-cpu \
+  -t "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG" .
+docker push "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG"
+```
+
+2. **构建机（GPU 镜像）**
+
+```bash
+docker build -f devops/common-server/Dockerfile.mineru-gpu \
+  -t "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-gpu:$MINERU_TAG" .
+docker push "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-gpu:$MINERU_TAG"
+```
+
+> `docker login` 使用团队分配的阿里云镜像仓库凭证（`~/.docker/config.json` 或 CI 注入，不入库）。推送后可回读版本确认：`docker run --rm "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG" python3 -c 'from mineru.version import __version__; print(__version__)'`。
+
+3. **部署机（拉取并 alias）**
+
+```bash
+docker login "$DOCKER_REPO_URL"
+
+# CPU 部署机
+docker pull "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG"
+docker tag "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-cpu:$MINERU_TAG" mineru-cpu:4
+
+# GPU 部署机
+docker pull "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-gpu:$MINERU_TAG"
+docker tag "$DOCKER_REPO_URL/$DOCKER_REPO_NAMESPACE/mineru-gpu:$MINERU_TAG" mineru-gpu:4
+```
+
+`docker tag` 只是在本机给同一个镜像再起别名，不复制也不重新下载；alias 名 `mineru-cpu:4` / `mineru-gpu:4` 必须与 compose 中 `image:` 字段一致。之后启动：
+
+```bash
+# CPU（解析 API :8000；webui 为可选调试 profile）
+docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api up -d
+
+# GPU（解析 API :8000，占用 GPU 0）
+docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile api up -d
+```
+
+日常无需变更 `MINERU_TAG`（固定为 `4.4.6`）；升级 MinerU 版本时同步改 Dockerfile 中的版本号与 `MINERU_TAG` 后重新「构建机 push → 部署机 pull + `docker tag` → `up -d`」。新的 `docker tag` 会覆盖本地同名 alias；如需回退旧版本，用对应的 `MINERU_TAG` 重新 pull + tag。
 
 ---
 
@@ -211,15 +276,19 @@ docker run --gpus all --shm-size 32g --ipc=host -p 8000:8000 -p 30000:30000 -it 
 
 ## 六、部署与验收步骤
 
-1. **GPU 机**：按 §3.3 构建镜像（固定版本），下载并校验模型权重；启动 `vlm-server`（§3.2-1）；`curl http://<gpu-host>:30000/health` 返回健康。
-2. **解析机**：安装基础包（或去掉 GPU 预留的官方镜像），写 `~/.mineru/config.yaml` 的 `model.vlm.server_url` 指向 GPU 机；启动 `api-server`；`GET http://<解析机>:8000/v1/health` 健康；`GET /v1/usage` 可读。
-3. **解析验收**：提交一份含图片与表格的 PDF（走本地上传，不走 URL），确认：
+1. **镜像构建与推送（独立构建机）**：按 §3.4 在构建机执行 `docker build` + `docker push`，把 `mineru-cpu:<TAG>` / `mineru-gpu:<TAG>` 推到阿里云镜像仓库；构建机无需 GPU，但需与部署机同 CPU 架构。
+2. **部署机拉取与 alias**：`docker pull` 后 `docker tag ... mineru-cpu:4`（或 `mineru-gpu:4`），再启动对应编排：
+   - CPU 部署机：`docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api up -d`；
+   - GPU 部署机：`docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile api up -d`（单机 GPU 一体化；解析机无 GPU + 独立 VLM 时按 §3.2 配置 `model.vlm.server_url`）。
+   健康检查：`curl -f http://<解析机>:8000/v1/health`；`GET /v1/usage` 可读。
+3. **应用配置**：把各环境 `backend/env/.env.<env>` 的 `MINERU_BASE_URL` 指向解析机内网地址；当前五环境 `MINERU_TIER=basic`，GPU 就绪后改 `standard`。需要鉴权时设置 `MINERU_API_KEY`（与启动参数 `--api-key` 一致）。
+4. **解析验收**：提交一份含图片与表格的 PDF（走本地上传，不走 URL），确认：
    - 返回 Markdown 非空、含图片引用与表格；
-   - 应用侧 `parse-artifacts/<job_id>/content_list.json` 与 `images/` 落盘；
-   - 步骤详情里 `page_map_source` 不是 `pdf-text` 兜底（`docs/README` 口径）；
+   - 应用侧 `parse-artifacts/<job_id>/` 落盘 `full.md`、`middle_json.json`、`content_list.json` 与 `images/`；
+   - 解析步骤快照记录 `page_count`，正文页标记 `<<<PAGE n>>>` 按解析器规范化页结构逐页生成（空页也保留标记），切片页码与页图联动正确，不再做正文文本反查；
    - 日志 `==== MinerU 解析完成（{}）：{} 页，{} 字，{} 图，模式 {}，耗时 {}ms ====` 中图数 > 0。
-4. **吞吐与超时**：并发 4 份中等文档观察 GPU 显存与排队（显存吃紧先调低 `--gpu-memory-utilization`），确认 `MINERU_TIMEOUT` 足够。
-5. **回滚**：客户端兼容双协议时，恢复 env 中的公网默认值即可回滚；若已切换官方 `mineru` 包则回滚需回退代码版本。
+5. **吞吐与超时**：并发 4 份中等文档观察 GPU 显存与排队（显存吃紧先调低 `--gpu-memory-utilization`），确认 `MINERU_TIMEOUT` 足够。
+6. **回滚**：应用侧回退部署版本或恢复 env 配置；MinerU 服务侧用历史 `MINERU_TAG` 重新 `docker pull` + `docker tag` alias 后 `docker compose up -d`。
 
 ---
 
@@ -256,35 +325,39 @@ docker run --gpus all --shm-size 32g --ipc=host -p 8000:8000 -p 30000:30000 -it 
 | 位置 | 变更 |
 | --- | --- |
 | `backend/pyproject.toml` / `uv.lock` | 移除 `mineru-open-sdk`，安装官方 `mineru==4.4.6`（与解析服务镜像版本一致） |
-| `backend/app/core/clients/mineru.py` | 改用官方 `MinerUApiParser`（`/v1/tasks`）：`parse_async(cancel_on_cancel=True)` + `asyncio.wait_for` 统一超时并取消远端任务；`ParseResult.save()` 物化结果包，`mineru.render` 从 `middle_json` 渲染 `content_list`；SDK 错误码映射 502/503/504；进程级信号量按 `MINERU_MAX_CONCURRENCY` 限流 |
-| `backend/app/core/rag/mineru.py` + `parsers.py` | `ParsedDocument` 新增 `middle_json`；`meta.mode` 取实际档位、`meta.model=mineru-<producer.version>`、`task_id` 置空、耗时取 SDK `duration_callback` |
+| `backend/app/core/clients/mineru.py` | 改用官方 `MinerUApiParser`（`/v1/tasks`）：`parse_async(cancel_on_cancel=True)` + `asyncio.wait_for` 统一超时并取消远端任务；构造时读取一次 `MineruConfig` 配置快照（代码默认 `basic`、不再在 `extract()` 内读全局开关）；`ParseResult.save()` 物化后只做一次 typed 解析，官方 `mineru.render` 渲染 `content_list` 并逐页渲染规范化分页 `pages`（1 起页号 + 每页 Markdown，含空页）；SDK 错误码映射 502/503/504；字节输入临时文件与进程级并发闸门都收口在客户端 |
+| `backend/app/core/rag/mineru.py` + `parsers.py` | 解析器只做映射与启动注册；`ParsedDocument` 以 `pages`（规范化分页）替代 `page_map`，新增 `middle_json`；`meta.mode` 取实际档位、`meta.model=mineru-<producer.version>`、`task_id` 置空、耗时取 SDK `duration_callback` |
+| `backend/app/modules/kb/parse_job/page_marks.py` + `runner.py` | 页标记改为按 `ParsedDocument.pages` 直接生成 `<<<PAGE n>>>`（空页也保留标记），不再从正文文本反查；`parse_job` 续跑快照用 `page_count`，兼容读取旧快照的 `page_map` 仅推算总页数 |
 | `backend/app/modules/kb/parse_job/artifacts.py` | `parse-artifacts/<job_id>/` 新增归档 `middle_json.json`，既有 `full.md / content_list.json / images/` 键保持不变；预签名投影新增 `middle_json_key / middle_json_url` |
 | `backend/app/core/document/preprocess.py` | 删除「PDF 超出 MinerU flash 限制，建议配置 token」告警 |
 | `backend/app/config/setting.py` + 五个 `env/.env.<env>` | 删除 `MINERU_API_TOKEN / FLASH_BASE_URL / MODEL / OCR / LANGUAGE`；新增私有化配置（下表），启用时 `MINERU_BASE_URL` 必填且拒绝 `mineru.net` |
+| 镜像与编排 | 从 92 资源清单迁入 `devops/common-server/`：`Dockerfile.mineru-cpu`、`Dockerfile.mineru-gpu`（固定 `mineru==4.4.6`）、`docker-compose-mineru-cpu.yml`、`docker-compose-mineru-gpu.yml`；构建/推送/alias 流程见 §3.4 |
 
 | 配置项 | 五环境当前值 | 说明 |
 | --- | --- | --- |
 | `MINERU_ENABLE` | `true` | 关闭时不做地址校验，PDF/Office/图片提示不支持 |
 | `MINERU_BASE_URL` | dev：`http://192.168.29.121:8000`；其余环境：`http://127.0.0.1:8000` 占位 | 私有解析服务根地址；**部署时替换为各环境解析机内网地址**；空或指向 `mineru.net` 启动失败 |
 | `MINERU_API_KEY` | 空 | 对应 `api-server --api-key`；生产建议开启并保持一致 |
-| `MINERU_TIER` | `standard` | `flash / basic / standard / advanced` |
+| `MINERU_TIER` | `basic` | 五环境当前统一 `basic`（CPU 可运行）；GPU 到位后切 `standard` 启用 VLM |
 | `MINERU_OCR_MODE` | `auto` | `auto / txt / ocr` |
 | `MINERU_TIMEOUT` | `1800` | 总超时秒数；超时联动取消远端任务 |
 | `MINERU_MAX_CONCURRENCY` | `1` | 进程内在途解析上限；GPU 多卡/显存充裕时可调大 |
 
 ### 9.2 CPU 实机验证（MinerU 4.4.6，`mineru-cpu:4`，`standard` 档）
 
-- 部署命令：`docker compose -f compose.mineru-cpu.yaml --profile api up -d`；健康检查返回 `version=4.4.6`、`task_output_formats=["default","docx","html","latex"]`。
+- 部署命令：`docker compose -f devops/common-server/docker-compose-mineru-cpu.yml --profile api up -d`（验证时使用同名镜像 `mineru-cpu:4`）；健康检查返回 `version=4.4.6`、`task_output_formats=["default","docx","html","latex"]`。
 - 两页 PDF（含标题、段落与嵌入图片）经官方 SDK 解析：
   - 结果包经 `ParseResult.save()` 产出 `markdown.md`、`middle_json.json`、`structured_content.json`（无 `content_list.json` 文件）；
   - `middle_json`：`schema="docvortex.middle"`、`schema_version="2.0"`、`extensions.mineru.tier="standard"`、`metadata.producer.version="4.4.6"`，页面 `page_idx` 从 0 起，块 `bbox` 为 0–1 归一化坐标；
-  - `content_list`（`mineru.render(..., RenderFormat.CONTENT_LIST)`）：5 条，字段含 `type / text / bbox / page_idx`（标题带 `text_level`），`build_page_map` 能正常得到 `(文本, page_idx)`，`page_map_source` 为 `mineru`；
+  - `content_list`（`mineru.render(..., RenderFormat.CONTENT_LIST)`）：5 条，字段含 `type / text / bbox / page_idx`（标题带 `text_level`）；
+  - 规范化分页：客户端从 `middle_json.pages` 按页渲染 `pages`（1 起页号 + 每页 Markdown，空页保留），解析任务层直接按页生成页标记，`parse_job` 快照记录 `page_count`；不再使用 `build_page_map` 做正文文本反查；
   - 模拟缓存命中再次解析耗时约 1.3–1.5 秒，首次约 8.4–10.9 秒（CPU）。
+- 当前五环境配置为 `basic`；上述 `standard` 验证用于确认 CPU 服务能力与输出协议，GPU 就绪切 `standard` 前后端仍应按 §六 重新验收。
 - GPU（Torch + vLLM）只改变推理引擎与速度/质量，Tasks 输出协议一致，同样不产 `content_list.json`；GPU 机器到位后按 §六补一次对比验收。
-- 开发环境联机验证（2026-12-22）：dev 指向 `192.168.29.121:8000` CPU 部署，`/v1/health` 返回 4.4.6、`/v1/tiers` 开放 `flash/basic/standard`；后端按 `.env.dev` 通过 `MineruClient` 解析一页 PDF 成功（`standard` 档、`mineru-4.4.6`，首次约 33 秒）。
+- 开发环境联机验证（2026-12-22）：dev 指向 `192.168.29.121:8000` CPU 部署，`/v1/health` 返回 4.4.6、`/v1/tiers` 开放 `flash/basic/standard`；后端按 `.env.dev` 通过 `MineruClient` 解析一页 PDF 成功（请求 `standard` 档、`mineru-4.4.6`，首次约 33 秒）。
 
 ### 9.3 仍待部署确认
 
 1. 其余环境解析机内网地址与 `MINERU_API_KEY`（dev 已指向 `192.168.29.121:8000`；test/sit/uat/prod 仍为 `127.0.0.1:8000` 占位，生产需替换并开启服务端 `--api-key`）；
-2. GPU 镜像（`Dockerfile.mineru-gpu` / `compose.mineru-gpu.yaml`，见 92 目录）实际构建与 standard 档验收；
+2. GPU 镜像（`devops/common-server/Dockerfile.mineru-gpu` + `docker-compose-mineru-gpu.yml`）在独立构建机构建并推送阿里云镜像仓库后，部署机拉取、打 `mineru-gpu:4` alias 并完成 `standard` 档验收；
 3. 前端/管理端若需要直接下载 `middle_json.json`，可消费预签名投影中新增的 `middle_json_url`。
