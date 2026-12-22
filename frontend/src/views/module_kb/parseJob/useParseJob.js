@@ -34,6 +34,7 @@ import {
   chunkPageText,
   failedStepIn,
   formatDuration,
+  formatFileSize,
   groupChunksByPage,
   groupStepAttempts,
   pickNormalizedPreviewRow,
@@ -55,7 +56,19 @@ export function useParseJob() {
   const { loading, list, total, pagination, query, load, search, reset, handlePageChange, handleSizeChange } = useTable(
     (params) => getParseJobList(buildQueryParams(params)),
     {
-      defaultQuery: { uuid: '', resource_type: '', status: '', error_code: '' },
+      defaultQuery: {
+        uuid: '',
+        resource_type: '',
+        status: '',
+        error_code: '',
+        file_name: '',
+        doc_id: '',
+        version_id: '',
+        tenant_id: '',
+        file_id: '',
+        metadata_key: '',
+        metadata_value: '',
+      },
     },
   )
 
@@ -580,6 +593,7 @@ export function useParseJob() {
     statusLabel,
     statusTagType,
     progressStatus,
+    formatFileSize,
     // 新建解析
     createVisible,
     creating,

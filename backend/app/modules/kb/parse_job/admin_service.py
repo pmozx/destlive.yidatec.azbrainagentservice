@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from fastapi import UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.config.setting import settings
 from app.core.base_schema import PageResultSchema
@@ -115,6 +116,40 @@ def _page_of(value: Any) -> int | None:
     return number if number is not None and number >= 0 else None
 
 
+def _meta_text(value: Any) -> str | None:
+    """file_meta 里的文本元信息：缺失/空白/复合值按「无」处理。"""
+    if value is None or isinstance(value, (dict, list, bool)):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _job_out(job: KbParseJobModel) -> KbParseJobOutSchema:
+    """任务行 → 列表出参：把 file_meta 里的关键元信息投影成平铺字段，不整包带出。"""
+    meta = job.file_meta or {}
+    return KbParseJobOutSchema(
+        id=job.id,
+        uuid=job.uuid,
+        created_time=job.created_time,
+        updated_time=job.updated_time,
+        resource_type=job.resource_type,
+        status=job.status,
+        progress=job.progress,
+        attempt=job.attempt,
+        error_code=job.error_code,
+        error_message=job.error_message,
+        file_name=_meta_text(meta.get("file_name")),
+        doc_id=_meta_text(meta.get("doc_id")),
+        version_id=_meta_text(meta.get("version_id")),
+        tenant_id=_meta_text(meta.get("tenant_id")),
+        file_size=_int_of(meta.get("file_size")),
+    )
+
+
+#: 精确匹配的 file_meta 顶层键：查询参数名与键名一致
+_META_EQ_KEYS: tuple[str, ...] = ("doc_id", "version_id", "tenant_id", "file_id")
+
+
 class KbParseJobAdminService:
     """解析任务管理服务（复用请求级会话；只读查询不写状态）。"""
 
@@ -127,11 +162,48 @@ class KbParseJobAdminService:
         page: PageRequest,
         search: KbParseJobQueryParam | None = None,
     ) -> PageResultSchema[KbParseJobOutSchema]:
-        """分页查询解析任务：默认按创建时间倒序（最新任务在最前）。"""
-        return await self.crud.page(
+        """分页查询解析任务：默认按创建时间倒序（最新任务在最前）。
+
+        元信息类条件（文件名 / doc_id 等）不是任务表列，从 ``Query`` 摘出来后翻成
+        ``file_meta`` 的 JSONB 路径条件下推到 SQL，不在内存里过滤。
+
+        Args:
+            page: 分页与排序请求；没传排序时按创建时间倒序。
+            search: 列表筛选条件，可叠加；元信息条件见 ``KbParseJobQueryParam``。
+
+        Returns:
+            PageResultSchema[KbParseJobOutSchema]: 带关键元信息字段投影的任务分页结果。
+        """
+        query = Query.of(search)
+        query, file_name = query.take("file_name")
+        query, metadata_key = query.take("metadata_key")
+        query, metadata_value = query.take("metadata_value")
+        meta_eq: dict[str, Any] = {}
+        for key in _META_EQ_KEYS:
+            query, meta_eq[key] = query.take(key)
+
+        file_meta = KbParseJobModel.file_meta
+        raw_filters: list[ColumnElement] = []
+        if file_name:
+            raw_filters.append(file_meta["file_name"].astext.like(f"%{file_name}%"))
+        for key, value in meta_eq.items():
+            if value:
+                raw_filters.append(file_meta[key].astext == str(value))
+        if metadata_key:
+            keyed = file_meta["metadata"][str(metadata_key)].astext
+            raw_filters.append(keyed.like(f"%{metadata_value}%") if metadata_value else keyed.isnot(None))
+
+        result = await self.crud.page(
             page.with_default_order([("created_time", "desc")]),
-            query=Query.of(search),
-            out_schema=KbParseJobOutSchema,
+            query=query,
+            raw_filters=raw_filters,
+        )
+        return PageResultSchema[KbParseJobOutSchema](
+            page_no=result.page_no,
+            page_size=result.page_size,
+            total=result.total,
+            has_next=result.has_next,
+            items=[_job_out(row) for row in result.items],
         )
 
     async def detail(self, job_id: str) -> KbParseJobDetailOutSchema:

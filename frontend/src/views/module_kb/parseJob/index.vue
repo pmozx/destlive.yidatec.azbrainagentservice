@@ -38,6 +38,27 @@
           <el-form-item label="失败码">
             <el-input v-model="query.error_code" placeholder="精确匹配" clearable style="width: 130px" @keyup.enter="search" />
           </el-form-item>
+          <el-form-item label="文件名">
+            <el-input v-model="query.file_name" placeholder="模糊匹配" clearable style="width: 170px" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="文档 ID">
+            <el-input v-model="query.doc_id" placeholder="精确匹配" clearable style="width: 150px" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="版本 ID">
+            <el-input v-model="query.version_id" placeholder="精确匹配" clearable style="width: 130px" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="租户 ID">
+            <el-input v-model="query.tenant_id" placeholder="精确匹配" clearable style="width: 130px" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="文件 ID">
+            <el-input v-model="query.file_id" placeholder="精确匹配" clearable style="width: 140px" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="元数据键">
+            <el-input v-model="query.metadata_key" placeholder="精确匹配键名" clearable style="width: 140px" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="元数据值">
+            <el-input v-model="query.metadata_value" placeholder="配合元数据键模糊匹配" clearable style="width: 170px" @keyup.enter="search" />
+          </el-form-item>
           <el-form-item>
             <el-button type="primary" :loading="loading" @click="search">查询</el-button>
             <el-button @click="reset">重置</el-button>
@@ -47,6 +68,21 @@
 
       <el-table v-loading="loading" :data="list" size="small" style="width: 100%">
         <el-table-column align="center" prop="uuid" label="任务 ID" min-width="200" show-overflow-tooltip />
+        <el-table-column align="center" label="文件名" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.file_name || '-' }}</template>
+        </el-table-column>
+        <el-table-column align="center" label="文档 ID" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.doc_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column align="center" label="版本 ID" width="90" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.version_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column align="center" label="租户 ID" width="110" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.tenant_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column align="center" label="文件大小" width="100">
+          <template #default="{ row }">{{ formatFileSize(row.file_size) }}</template>
+        </el-table-column>
         <el-table-column align="center" label="资源类型" width="100">
           <template #default="{ row }">{{ resourceTypeLabel(row.resource_type) }}</template>
         </el-table-column>
@@ -685,6 +721,7 @@ const {
   stepStatusLabel,
   stepTagType,
   formatDuration,
+  formatFileSize,
   stepSummary,
   stepAttempts,
   failedStep,

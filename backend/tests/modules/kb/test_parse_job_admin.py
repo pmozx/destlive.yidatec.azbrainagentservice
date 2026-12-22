@@ -51,6 +51,7 @@ PREVIEW_PATH = "/api/v1/kb/parse-jobs/preprocess/{job_id}/preview"
 PAGE_IMAGE_PATH = "/api/v1/kb/parse-jobs/{job_id}/pages/{page_no}"
 RETRY_PATH = "/api/v1/kb/parse-jobs/retry/{job_id}"
 DETAIL_PATH = "/api/v1/kb/parse-jobs/detail/{job_id}"
+LIST_PATH = "/api/v1/kb/parse-jobs/list"
 
 
 async def _prepare_tables() -> None:
@@ -160,6 +161,75 @@ async def test_admin_upload_generates_unique_job_ids() -> None:
     finally:
         await _cleanup(first_id)
         await _cleanup(second_id)
+
+
+@requires_db
+async def test_parse_job_list_projects_metadata_and_filters() -> None:
+    """列表投影 file_meta 关键字段，并按文件名 / 契约标识 / 业务元数据键值下推过滤。"""
+    await _prepare_tables()
+    tag = uuid.uuid4().hex[:8]
+    contract_id, upload_id = f"contract-{tag}", f"upload-{tag}"
+    doc_id, tenant_id = f"doc-{tag}", f"tenant-{tag}"
+    await PARSE_JOB_SERVICE.create_job(
+        job_id=contract_id,
+        resource_type="document",
+        file_meta={
+            "file_name": f"采购合同_{tag}.pdf",
+            "doc_id": doc_id,
+            "version_id": "v-2",
+            "tenant_id": tenant_id,
+            "file_id": f"file-{tag}",
+            "file_size": 2048,
+            "metadata": {"doc_type": "合同", "owner": "采购部"},
+        },
+    )
+    await PARSE_JOB_SERVICE.create_job(
+        job_id=upload_id,
+        resource_type="document",
+        file_meta={"file_name": f"上传手册_{tag}.md", "file_size": 12, "submitted_by": "admin"},
+    )
+    try:
+        listed = await call("GET", f"{LIST_PATH}?doc_id={doc_id}")
+        assert listed.status_code == 200
+        items = listed.json()["data"]["items"]
+        assert [item["uuid"] for item in items] == [contract_id]
+        item = items[0]
+        assert item["file_name"] == f"采购合同_{tag}.pdf"
+        assert item["doc_id"] == doc_id
+        assert item["version_id"] == "v-2"
+        assert item["tenant_id"] == tenant_id
+        assert item["file_size"] == 2048
+        assert "file_meta" not in item
+
+        # 管理端上传任务缺契约标识：投影为 null，不因缺键报错
+        uploaded = (await call("GET", f"{LIST_PATH}?file_name=手册_{tag}")).json()["data"]["items"]
+        assert [row["uuid"] for row in uploaded] == [upload_id]
+        assert uploaded[0]["doc_id"] is None and uploaded[0]["version_id"] is None
+        assert uploaded[0]["file_size"] == 12
+
+        by_file_id = (await call("GET", f"{LIST_PATH}?file_id=file-{tag}")).json()["data"]["items"]
+        assert [row["uuid"] for row in by_file_id] == [contract_id]
+
+        # 元数据键精确 + 值模糊，只在本任务租户内验证，避免同库其它行干扰
+        hit = (await call("GET", f"{LIST_PATH}?tenant_id={tenant_id}&metadata_key=owner&metadata_value=采购"))
+        assert [row["uuid"] for row in hit.json()["data"]["items"]] == [contract_id]
+        miss = (await call("GET", f"{LIST_PATH}?tenant_id={tenant_id}&metadata_key=owner&metadata_value=财务"))
+        assert miss.json()["data"]["total"] == 0
+
+        # 只填键 = 查「含该键的任务」（配合 tenant_id 收窄到本用例数据）
+        keyed = (await call("GET", f"{LIST_PATH}?tenant_id={tenant_id}&metadata_key=doc_type"))
+        assert [row["uuid"] for row in keyed.json()["data"]["items"]] == [contract_id]
+
+        # 只填值不填键：忽略该条件，不退化成全表 JSON 扫描
+        ignored = (await call("GET", f"{LIST_PATH}?tenant_id={tenant_id}&metadata_value=不存在的值"))
+        assert [row["uuid"] for row in ignored.json()["data"]["items"]] == [contract_id]
+
+        # 多条件 AND
+        both = await call("GET", f"{LIST_PATH}?doc_id={doc_id}&file_name=上传手册")
+        assert both.json()["data"]["total"] == 0
+    finally:
+        await _cleanup(contract_id)
+        await _cleanup(upload_id)
 
 
 async def _put_chunk(job_id: str, payload: dict[str, Any]):

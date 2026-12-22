@@ -152,7 +152,7 @@ class KbParsePublishOutSchema(BaseModel):
 
 
 class KbParseJobOutSchema(BaseSchema):
-    """解析任务列表响应（不返回原始 file_meta，避免大字段进列表）。"""
+    """解析任务列表响应（不返回原始 file_meta，仅投影关键元信息字段，避免大字段进列表）。"""
 
     uuid: str = Field(..., description="契约 job_id")
     resource_type: str = Field(..., description="document/faq")
@@ -161,6 +161,11 @@ class KbParseJobOutSchema(BaseSchema):
     attempt: int = Field(default=1, description="执行轮次（重跑会 +1）")
     error_code: str | None = Field(default=None, description="失败码")
     error_message: str | None = Field(default=None, description="失败说明")
+    file_name: str | None = Field(default=None, description="文件名（file_meta.file_name）")
+    doc_id: str | None = Field(default=None, description="业务文档 ID（file_meta.doc_id，仅契约任务）")
+    version_id: str | None = Field(default=None, description="业务版本 ID（file_meta.version_id，仅契约任务）")
+    tenant_id: str | None = Field(default=None, description="租户 ID（file_meta.tenant_id，仅契约任务）")
+    file_size: int | None = Field(default=None, description="文件大小（字节）")
 
 
 class KbParseJobDetailOutSchema(KbParseJobOutSchema):
@@ -175,9 +180,16 @@ class KbParseJobDetailOutSchema(KbParseJobOutSchema):
 
 
 class KbParseJobQueryParam(BaseQueryParam):
-    """解析任务查询参数。"""
+    """解析任务查询参数（元信息类条件由服务层翻成 ``file_meta`` 的 JSONB 路径过滤）。"""
 
     uuid: str | None = q_field("like", description="任务 ID")
     resource_type: str | None = q_field("eq", description="资源类型")
     status: str | None = q_field("eq", description="任务状态")
     error_code: str | None = q_field("eq", description="失败码")
+    file_name: str | None = q_field("like", max_length=255, description="文件名（模糊匹配）")
+    doc_id: str | None = q_field("eq", max_length=128, description="文档 ID（精确匹配）")
+    version_id: str | None = q_field("eq", max_length=128, description="版本 ID（精确匹配）")
+    tenant_id: str | None = q_field("eq", max_length=128, description="租户 ID（精确匹配）")
+    file_id: str | None = q_field("eq", max_length=128, description="文件 ID（精确匹配）")
+    metadata_key: str | None = q_field("eq", max_length=128, description="业务元数据键（精确匹配键名）")
+    metadata_value: str | None = q_field("like", max_length=255, description="业务元数据值（模糊匹配，需配合 metadata_key）")

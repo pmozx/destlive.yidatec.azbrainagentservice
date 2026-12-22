@@ -40,10 +40,32 @@ export function progressStatus(row) {
 /** 空值不下发：后端将空串视为「不筛选」 */
 export function buildQueryParams(params) {
   const result = { page_no: params.page_no, page_size: params.page_size }
-  ;['uuid', 'resource_type', 'status', 'error_code'].forEach((key) => {
+  ;[
+    'uuid',
+    'resource_type',
+    'status',
+    'error_code',
+    'file_name',
+    'doc_id',
+    'version_id',
+    'tenant_id',
+    'file_id',
+    'metadata_key',
+    'metadata_value',
+  ].forEach((key) => {
     if (params[key]) result[key] = params[key]
   })
   return result
+}
+
+/** 文件大小：1 KB 以下按字节，其余按 KB / MB 保留一位小数；缺失给横线 */
+export function formatFileSize(bytes) {
+  if (bytes === null || bytes === undefined || bytes === '') return '-'
+  const value = Number(bytes)
+  if (!Number.isFinite(value) || value < 0) return '-'
+  if (value < 1024) return `${Math.round(value)} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`
 }
 
 /** 步骤口径与后端 pipeline 一致：faq 与 chunk 按资源类型互斥，不会同时出现 */

@@ -256,7 +256,7 @@
             <el-descriptions-item label="请求">{{ detail.request_method }} {{ detail.request_path }}</el-descriptions-item>
             <el-descriptions-item label="响应码">{{ detail.response_code }}</el-descriptions-item>
             <el-descriptions-item label="鉴权方式">{{ detail.auth_mode || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="耗时">{{ detail.process_time ? `${detail.process_time} ms` : '-' }}</el-descriptions-item>
+            <el-descriptions-item label="耗时">{{ detail.process_time || '-' }}</el-descriptions-item>
             <el-descriptions-item label="来源 IP">{{ detail.request_ip || '-' }}</el-descriptions-item>
             <el-descriptions-item label="调用时间">{{ formatDateTime(detail.created_time) }}</el-descriptions-item>
             <el-descriptions-item v-if="detail.description" label="异常摘要" :span="2">
@@ -552,7 +552,7 @@ const columnSets = {
     { key: 'nonce_state', label: 'nonce', width: 96, get: nonceStateOf, tag: (row) => tagOf(NONCE_TAGS, nonceStateOf(row)) },
     { key: 'request_id', label: '追踪 ID', minWidth: 170, tooltip: true },
     { key: 'client_id', label: '调用方', width: 120, tooltip: true },
-    { key: 'process_time', label: '耗时', width: 88, format: (value) => (value ? `${value} ms` : '-') },
+    { key: 'process_time', label: '耗时', width: 88, format: (value) => value || '-' },
   ],
   nonces: [
     { key: 'created_time', label: '首用时间', width: 165, format: (value) => formatDateTime(value) },

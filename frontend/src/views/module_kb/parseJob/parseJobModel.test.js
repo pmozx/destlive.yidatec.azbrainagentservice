@@ -11,6 +11,7 @@ import {
   chunkPageText,
   failedStepIn,
   formatDuration,
+  formatFileSize,
   groupChunksByPage,
   groupStepAttempts,
   pickNormalizedPreviewRow,
@@ -33,13 +34,37 @@ test('buildQueryParams 只下发有值的筛选条件', () => {
     resource_type: 'faq',
     status: '',
     error_code: 'E1',
+    file_name: '合同',
+    doc_id: '',
+    version_id: '',
+    tenant_id: 'gsi-default',
+    file_id: '',
+    metadata_key: 'doc_type',
+    metadata_value: '',
   }
   assert.deepEqual(buildQueryParams(params), {
     page_no: 2,
     page_size: 20,
     resource_type: 'faq',
     error_code: 'E1',
+    file_name: '合同',
+    tenant_id: 'gsi-default',
+    metadata_key: 'doc_type',
   })
+})
+
+test('formatFileSize 按 B / KB / MB 换算，缺失与非法值给横线', () => {
+  assert.equal(formatFileSize(0), '0 B')
+  assert.equal(formatFileSize(512), '512 B')
+  assert.equal(formatFileSize(1024), '1.0 KB')
+  assert.equal(formatFileSize(2048), '2.0 KB')
+  assert.equal(formatFileSize(1024 * 1024), '1.0 MB')
+  assert.equal(formatFileSize(3.5 * 1024 * 1024), '3.5 MB')
+  assert.equal(formatFileSize(null), '-')
+  assert.equal(formatFileSize(undefined), '-')
+  assert.equal(formatFileSize(''), '-')
+  assert.equal(formatFileSize(-1), '-')
+  assert.equal(formatFileSize('abc'), '-')
 })
 
 test('状态与资源类型标签映射保留未知值兜底', () => {

@@ -75,7 +75,7 @@
         <el-table-column prop="request_path" label="请求路径" min-width="220" show-overflow-tooltip />
         <el-table-column prop="response_code" label="状态码" width="90" />
         <el-table-column label="耗时" width="90">
-          <template #default="{ row }">{{ row.process_time ? `${row.process_time} ms` : '-' }}</template>
+          <template #default="{ row }">{{ row.process_time || '-' }}</template>
         </el-table-column>
         <el-table-column prop="request_ip" label="来源 IP" width="140" show-overflow-tooltip />
         <el-table-column label="操作时间" width="170">
@@ -120,7 +120,7 @@
             </el-descriptions-item>
             <el-descriptions-item label="状态码">{{ detail.response_code }}</el-descriptions-item>
             <el-descriptions-item label="请求方式">{{ detail.request_method }}</el-descriptions-item>
-            <el-descriptions-item label="耗时">{{ detail.process_time ? `${detail.process_time} ms` : '-' }}</el-descriptions-item>
+            <el-descriptions-item label="耗时">{{ detail.process_time || '-' }}</el-descriptions-item>
             <el-descriptions-item label="请求路径" :span="2">{{ detail.request_path }}</el-descriptions-item>
             <el-descriptions-item label="查询字符串" :span="2">{{ detail.request_query || '-' }}</el-descriptions-item>
             <el-descriptions-item label="来源 IP">{{ detail.request_ip || '-' }}</el-descriptions-item>
