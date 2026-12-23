@@ -56,7 +56,12 @@ from ..chat_session.schema import (
 )
 from ..chat_session.service import ChatSessionNotFoundError
 from ..retrieval.schema import SearchHit, SearchQuery
-from ..retrieval.service import KbRetrievalService, RetrievalAuthorizationUnavailable, RetrievalEmbeddingUnavailable
+from ..retrieval.service import (
+    KbRetrievalService,
+    RetrievalAuthorizationUnavailable,
+    RetrievalEmbeddingUnavailable,
+    is_broad_query,
+)
 from . import sse
 from .crud import ChunkKey, KbChatEvidenceCRUD
 from .generation import GenerationRequest, get_answer_generator
@@ -475,12 +480,13 @@ class KbChatService:
         避免多团队发布单元把同一文档拆成多条引用。
         """
         started = perf_counter()
+        evidence_limit = settings.KB_RERANK_BROAD_TOP_N if is_broad_query(question) else settings.KB_RERANK_TOP_N
         result = await KbRetrievalService().natural_language_search(
             SearchQuery(
                 query=question,
                 tenant_id=self.tenant_id,
                 user_id=str(self.user_id),
-                limit=max(1, settings.KB_RERANK_TOP_N),
+                limit=max(1, evidence_limit),
             ),
             timing=timing,
         )

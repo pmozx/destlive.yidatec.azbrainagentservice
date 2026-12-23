@@ -50,6 +50,7 @@ class AuthorizedCandidate:
     doc_id: str
     record_id: str
     snapshot_json: str
+    resource_type: str = "document"
 
 
 @dataclass(frozen=True)

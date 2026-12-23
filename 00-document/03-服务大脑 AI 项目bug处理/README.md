@@ -235,14 +235,14 @@
 
 ### 修复方向与状态
 
-建议方案（待确认，属于 AI 检索增强）：
+已按推荐方案修复（本地代码）：
 
-1. **短词/枚举类查询增强**：识别“回归”这类短关键词或“所有/列出/全部涉及”类枚举意图，放宽精排窗口/返回上限（例如关键词类查询走关键词通道优先，或提高 `KB_RERANK_TOP_N` 并降低/跳过相对分闸），并将标题/摘要命中的文档纳入候选聚合。
-2. **标题命中兜底**：对标题/摘要与查询词精确匹配、但正文精排分较低的文档，提供“标题命中文档”补充召回策略（例如在回答中按文档来源汇总列出，或作为候选证据补齐），避免全部被 0.6 相对闸门裁掉。
-3. **数据治理**：UAT 中大量测试文档正文为占位字母，建议清理或补充真实内容；否则即使提高召回数量，答案仍只能说明“无实质内容”。
-4. 需和产品确认“列出所有涉及某词的知识”是否作为独立能力（跨文档枚举/汇总），还是仅调整检索召回策略，避免影响普通问答的抗噪能力。
+1. **短关键词/枚举类查询增强**：新增 `is_broad_query` / `_broad_keywords` 识别短关键词（单 token 且不超过 `SEARCH_BROAD_QUERY_MAX_CHARS`，如「回归」「成员」）及「列出所有/涉及/有哪些」类枚举问句；宽泛查询优先走关键词与标题/摘要通道，跳过精排相对闸门，按标题命中优先、关键词分次之排序，返回上限由 `KB_RERANK_BROAD_TOP_N` 提升到 20，并按 `SEARCH_BROAD_PER_PUBLICATION=1` 控制每发布单元只占一片，让证据位覆盖更多文档。
+2. **标题命中兜底**：新增 `KbSearchCRUD.title_candidates` 按发布单元标题/摘要检索命中文档（与正文通道共用授权、生效指针、租户与状态过滤），`_broad_ranked` 将与查询词匹配的标题/摘要文档排在仅有正文命中的候选之前，避免正文为占位模板、精排分低时被相对闸门整体裁掉。
+3. **测试补充**：新增宽泛查询识别、枚举问句关键词抽取、标题优先与每发布单元限流纯函数用例，以及宽泛查询列出多篇标题命中文档的数据库用例；本地通过纯函数单测、`check_docstrings.py`、`ruff`，数据库集成用例需有测试库时执行。
+4. **后续数据/产品事项**：UAT 中大量“回归”文档正文仍为占位字母或无关模板，需清理或补充真实内容；跨文档枚举是否作为独立产品能力仍需与产品确认。宽泛查询返回的证据分数是关键词相对分而非精排绝对分，问答层会按降级证据固定走充分性二判，避免无关内容直接进入回答。
 
-状态：待确认（尚未改代码）。
+状态：已修复（本地代码，待部署与数据库环境回归验证；UAT 占位数据需治理）。
 
 ---
 
@@ -294,15 +294,14 @@
 
 ### 修复方向与状态
 
-建议方案（待确认）：
+已按推荐方案修复（本地代码）：
 
-1. 在授权服务中补充 FAQ 发布单元：按契约联查 `sbp_faq_publication` + `sbp_faq` + `sbp_faq_record`，过滤 `deleted=0`、`status NOT IN ('Archived','Unpublished')`，按 `team in 用户团队` 取候选；生效规则优先 `access_rules_json`，为空/无效时再读 `record.snapshot_json`，复用现有 `resolve_effective_rule` / `is_rule_visible` 判定 `invisibleTeams` 与 `expireAt`。
-2. 将 FAQ 发布单元 ID 与文档发布单元 ID 合并返回给检索层（`KbChunkModel`/`KbPublicationModel` 已支持 `resource_type='faq'`，无需改检索 SQL 主体）。
-3. 确认管理端调试台/引用预览/历史消息等复用同一授权入口的地方是否需要同步展示 FAQ 主题与来源信息。
-4. 补充单测：FAQ 发布单元被授权集合包含、`access_rules_json` 含 `invisibleTeams` 时拒绝、`expireAt` 过期拒绝、与文档授权合并。
-5. 数据侧：补充 FAQ-0000189 的真实答案正文（当前是 `<p>测试-查找-测试</p>`）。
+1. **FAQ 发布单元纳入授权**：`SbpKmDocPublicationCRUD.list_authorized_candidates` 在原有文档候选之外联查 `sbp_faq_publication` + `sbp_faq` + `sbp_faq_record`，过滤 `sbp_faq.deleted=0`、`status NOT IN ('Archived','Unpublished')`，按 `team in 用户团队` 取候选；生效规则按契约优先 `access_rules_json`（去空白后非空），为空才回落到 `record.snapshot_json`。
+2. **复用现有可见判定**：FAQ 候选与文档候选合并返回给 `SbpKmDocPublicationService._visible_authorized_ids`，统一走 `resolve_effective_rule` / `is_rule_visible` 判定 `invisibleTeams` 与 `expireAt`；`AuthorizedCandidate` 增加 `resource_type` 标记（FAQ 为 `faq`），检索层 `KbChunkModel` / `KbPublicationModel` 已支持 `resource_type='faq'`，无需改检索 SQL 主体。
+3. **测试补充**：新增 FAQ 与文档候选合并授权、`invisibleTeams` 命中拒绝、`expireAt` 过期拒绝等纯函数用例；本地通过纯函数单测、`check_docstrings.py`、`ruff`，数据库集成用例需有测试库时执行。
+4. **后续事项**：UAT 中 FAQ-0000189「怎么查找部门成员」当前答案正文仍是 `<p>测试-查找-测试</p>` 占位内容，需补充真实答案后才能问答命中；管理端调试台/引用预览/历史消息若需展示 FAQ 主题与来源信息，后续再按统一授权入口同步确认。
 
-状态：待确认（尚未改代码）。
+状态：已修复（本地代码，待部署与数据库环境回归验证；FAQ 占位正文需补真实内容）。
 
 ---
 

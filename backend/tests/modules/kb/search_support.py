@@ -48,6 +48,9 @@ GSI_TABLES = (
     "sbp_km_doc",
     "sbp_km_doc_publication",
     "sbp_km_doc_record",
+    "sbp_faq",
+    "sbp_faq_publication",
+    "sbp_faq_record",
 )
 
 #: 生效快照：无排除团队、无到期日。不能给空串——``resolve_effective_rule`` 把「解析不出

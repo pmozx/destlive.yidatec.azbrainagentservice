@@ -41,6 +41,23 @@ _MAX_KEYWORDS = 8
 # 候选放大倍数：SQL 只做命中过滤，最终顺序由应用层打分/融合决定，需要多取一些
 _CANDIDATE_FACTOR = 5
 _CANDIDATE_FLOOR = 50
+# 宽泛/枚举类查询的意图词：命中即走关键词与标题优先通道，避免精排相对闸门只留单篇
+_BROAD_INTENT_CUES: tuple[str, ...] = ("列出", "列举", "所有", "全部", "涉及", "有哪些", "哪些", "清单", "汇总")
+# 从枚举问句里剥离意图词与附属名词，抽出真正要匹配的关键词（如「列出所有涉及回归的知识」→「回归」）
+_BROAD_QUERY_NOISE: tuple[str, ...] = (
+    *_BROAD_INTENT_CUES,
+    "请",
+    "相关",
+    "关于",
+    "有关",
+    "包含",
+    "知识",
+    "文档",
+    "资料",
+    "内容",
+    "条目",
+    "的",
+)
 
 
 def _stage_ms(started: float) -> int:
@@ -79,6 +96,35 @@ def _tokenize(query: str) -> tuple[str, ...]:
         if token and token not in tokens:
             tokens.append(token)
     return tuple(tokens[:_MAX_KEYWORDS])
+
+
+def is_broad_query(query: str) -> bool:
+    """识别短关键词或「列出所有/涉及」类枚举问句：这类查询需要跨文档召回而非单点精排。
+
+    Args:
+        query: 原始查询文本。
+
+    Returns:
+        bool: True 表示宽泛/枚举查询，应走关键词与标题优先通道。
+    """
+    tokens = _tokenize(query)
+    if not tokens:
+        return False
+    if any(cue in query for cue in _BROAD_INTENT_CUES):
+        return True
+    return len(tokens) == 1 and len(tokens[0]) <= max(1, settings.SEARCH_BROAD_QUERY_MAX_CHARS)
+
+
+def _broad_keywords(query: str) -> tuple[str, ...]:
+    """宽泛查询的匹配词：枚举问句剥掉意图词与附属名词，短词原样使用。"""
+    tokens = _tokenize(query)
+    if not any(cue in query for cue in _BROAD_INTENT_CUES):
+        return tokens
+    cleaned = query
+    for noise in sorted(_BROAD_QUERY_NOISE, key=len, reverse=True):
+        cleaned = cleaned.replace(noise, " ")
+    extracted = _tokenize(cleaned)
+    return extracted or tokens
 
 
 def _score(
@@ -166,6 +212,38 @@ def _keyword_scored(candidates: list[ChunkCandidate], keywords: tuple[str, ...])
     ]
     scored.sort(key=lambda item: (-item[0], item[1].publication_id, item[1].seq))
     return scored
+
+
+def _broad_ranked(
+    title_candidates: Sequence[ChunkCandidate],
+    keyword_candidates: Sequence[ChunkCandidate],
+    keywords: tuple[str, ...],
+) -> list[tuple[float, ChunkCandidate]]:
+    """宽泛查询排序：标题/摘要命中优先，其次关键词分；每发布单元限量以覆盖更多文档。
+
+    标题命中兜底专门解决「正文是模板/占位内容、正文精排分低」的文档被相对闸门整批裁掉：
+    只要标题或摘要含查询词，就排在仅有正文命中的候选之前进入证据列表。
+    """
+    title_keys = {(item.publication_id, item.record_id, item.seq) for item in title_candidates}
+    merged: dict[tuple[str, str, int], ChunkCandidate] = {}
+    for candidate in (*title_candidates, *keyword_candidates):
+        merged.setdefault((candidate.publication_id, candidate.record_id, candidate.seq), candidate)
+    rows: list[tuple[bool, float, ChunkCandidate]] = []
+    for candidate in merged.values():
+        key = candidate.publication_id, candidate.record_id, candidate.seq
+        title_or_summary = f"{candidate.title} {candidate.summary}".lower()
+        title_hit = key in title_keys or any(word.lower() in title_or_summary for word in keywords)
+        score = _score(
+            candidate.content,
+            candidate.heading,
+            keywords,
+            title=candidate.title,
+            summary=candidate.summary,
+        )
+        rows.append((title_hit, score, candidate))
+    rows.sort(key=lambda item: (0 if item[0] else 1, -item[1], item[2].publication_id, item[2].seq))
+    scored = [(score, candidate) for _, score, candidate in rows]
+    return _cap_per_publication(scored, cap=settings.SEARCH_BROAD_PER_PUBLICATION)
 
 
 def _cap_per_publication(
@@ -374,6 +452,8 @@ class KbRetrievalService:
             RetrievalEmbeddingUnavailable: 向量化不可用（契约转 503）。
         """
         keywords = _tokenize(data.query)
+        broad = is_broad_query(data.query)
+        broad_keywords = _broad_keywords(data.query) if broad else keywords
 
         started = perf_counter()
         authorized = await self.authorized_publication_ids(data.user_id)
@@ -401,14 +481,43 @@ class KbRetrievalService:
             _record(timing, "vector_ms", started)
             started = perf_counter()
             keyword_candidates = await crud.keyword_candidates(
-                keywords=keywords,
+                keywords=broad_keywords if broad else keywords,
                 tenant_id=data.tenant_id,
                 publication_ids=authorized,
                 limit=window,
             )
-            _record(timing, "keyword_ms", started)
+            if timing is not None:
+                timing["keyword_ms"] = max(0, _stage_ms(started))
+            title_candidates: list[ChunkCandidate] = []
+            if broad:
+                title_started = perf_counter()
+                title_candidates = await crud.title_candidates(
+                    keywords=broad_keywords,
+                    tenant_id=data.tenant_id,
+                    publication_ids=authorized,
+                    limit=window,
+                )
+                if timing is not None:
+                    timing["keyword_ms"] += _stage_ms(title_started)
 
         started = perf_counter()
+        if broad and (title_candidates or keyword_candidates):
+            broad_scored = _broad_ranked(title_candidates, keyword_candidates, broad_keywords)
+            if broad_scored:
+                _record(timing, "fuse_ms", started)
+                if timing is not None:
+                    timing["rerank_ms"] = 0
+                    timing["rerank_skipped"] = True
+                hits = _to_hits(broad_scored, limit=data.limit)
+                logger.info(
+                    "自然语言检索完成（宽泛查询）：user_id={} 授权发布单元={} 关键词候选={} 标题命中={} 命中={}",
+                    data.user_id,
+                    len(authorized),
+                    len(keyword_candidates),
+                    len(title_candidates),
+                    len(hits),
+                )
+                return SearchResult(hits=hits, authorized_publication_count=len(authorized), reranked=False)
         fused = _cap_per_publication(
             _rrf_fuse(vector_candidates, keyword_candidates),
             cap=settings.SEARCH_MAX_PER_PUBLICATION,

@@ -20,9 +20,13 @@ SNAP_OPEN = '{"invisibleTeams": []}'
 SNAP_BLOCKED = '{"invisibleTeams": ["team-a"]}'
 
 
-def _candidate(publication_id: str, snapshot: str) -> AuthorizedCandidate:
+def _candidate(publication_id: str, snapshot: str, *, resource_type: str = "document") -> AuthorizedCandidate:
     return AuthorizedCandidate(
-        publication_id=publication_id, doc_id=f"doc-{publication_id}", record_id=f"rec-{publication_id}", snapshot_json=snapshot
+        publication_id=publication_id,
+        doc_id=f"doc-{publication_id}",
+        record_id=f"rec-{publication_id}",
+        snapshot_json=snapshot,
+        resource_type=resource_type,
     )
 
 
@@ -132,3 +136,42 @@ async def test_list_authorized_publication_ids_unchanged() -> None:
     visible = await service.list_authorized_publication_ids(USER_ID)
     assert crud.narrowed == [None], "全量查询不收窄候选"
     assert visible == {"p1"}
+
+
+async def test_faq_candidates_merge_with_document_candidates() -> None:
+    """FAQ 发布单元与文档发布单元走同一可见判定，结果合并返回。"""
+    crud = _FakeCrud(
+        {"team-a"},
+        [
+            _candidate("doc-pub", SNAP_OPEN),
+            _candidate("faq-pub", SNAP_OPEN, resource_type="faq"),
+        ],
+    )
+    service = _service(crud)
+
+    visible = await service.authorize_publications(USER_ID, ["doc-pub", "faq-pub"])
+    assert visible == {"doc-pub", "faq-pub"}
+
+
+async def test_faq_access_rules_reject_invisible_team_and_expired() -> None:
+    """FAQ 生效规则与文档同口径：命中 invisibleTeams 或 expireAt 早于当天即拒绝。"""
+    crud = _FakeCrud(
+        {"team-a"},
+        [
+            _candidate("faq-hidden", SNAP_BLOCKED, resource_type="faq"),
+            _candidate(
+                "faq-expired",
+                '{"invisibleTeams": [], "expireAt": "2000-01-01"}',
+                resource_type="faq",
+            ),
+            _candidate(
+                "faq-visible",
+                '{"invisibleTeams": ["other-team"], "expireAt": "2999-01-01"}',
+                resource_type="faq",
+            ),
+        ],
+    )
+    service = _service(crud)
+
+    visible = await service.authorize_publications(USER_ID, ["faq-hidden", "faq-expired", "faq-visible"])
+    assert visible == {"faq-visible"}

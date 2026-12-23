@@ -7,6 +7,9 @@ from sqlalchemy import and_, func, select
 
 from app.core.query import PageRequest
 from app.modules_gsi.base import SbpReadCRUD
+from app.modules_gsi.faq.faq.model import SbpFaqModel
+from app.modules_gsi.faq.faq_publication.model import SbpFaqPublicationModel
+from app.modules_gsi.faq.faq_record.model import SbpFaqRecordModel
 from app.modules_gsi.km.doc.model import SbpKmDocModel
 from app.modules_gsi.km.doc_record.model import SbpKmDocRecordModel
 from app.modules_gsi.sys.audience_team.model import SbpSysAudienceTeamModel
@@ -53,7 +56,7 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
     async def list_authorized_candidates(
         self, *, team_keys: Sequence[str], publication_ids: Sequence[str] | None = None
     ) -> list[AuthorizedCandidate]:
-        """团队集合 → 候选发布单元（含生效快照的规则 JSON 与主记录状态）。
+        """团队集合 → 候选发布单元（文档与 FAQ，含生效快照的规则 JSON 与主记录状态）。
 
         三个 JOIN 缺一不可（契约 §四「候选数据必须继续执行的判断」第 3、4 步）：
 
@@ -62,6 +65,9 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
         - ``sbp_km_doc_record``：必须是 ``publication.record_id`` 指向的那一行，
           只有这一行的 ``snapshot_json`` 才是生效规则；
         - ``snapshot_json`` 是 ``text``（不是 jsonb），黑名单 / 有效期只能在应用层解析。
+
+        FAQ 发布单元按契约同口径联查 ``sbp_faq_publication`` / ``sbp_faq`` /
+        ``sbp_faq_record``，生效规则优先 ``access_rules_json``，空白时才回落到快照。
 
         ``publication_ids`` 不为 ``None`` 时在 SQL 侧就把候选收窄到这批 ID（#10 只算本页
         引用到的发布单元）；空集合直接返回空，不下发 ``IN ()``。传 ``None`` 保持原口径（#07 全量）。
@@ -109,7 +115,7 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
             sql = sql.where(SbpKmDocPublicationModel.id.in_(wanted))
         sql = sql.distinct()
         result = await self.db.execute(sql)
-        return [
+        doc_candidates = [
             AuthorizedCandidate(
                 publication_id=publication_id,
                 doc_id=doc_id,
@@ -117,6 +123,55 @@ class SbpKmDocPublicationCRUD(SbpReadCRUD[SbpKmDocPublicationModel]):
                 snapshot_json=snapshot_json or "",
             )
             for publication_id, doc_id, record_id, snapshot_json in result.all()
+            if publication_id
+        ]
+        faq_candidates = await self._list_authorized_faq_candidates(keys=keys, wanted=wanted)
+        return [*doc_candidates, *faq_candidates]
+
+    async def _list_authorized_faq_candidates(
+        self, *, keys: Sequence[str], wanted: Sequence[str] | None
+    ) -> list[AuthorizedCandidate]:
+        """FAQ 发布单元候选：生效规则优先 ``access_rules_json``，空白时才回落到快照 JSON。"""
+        sql = (
+            select(
+                SbpFaqPublicationModel.id,
+                SbpFaqPublicationModel.faq_id,
+                SbpFaqPublicationModel.record_id,
+                func.coalesce(
+                    func.nullif(func.btrim(SbpFaqPublicationModel.access_rules_json), ""),
+                    SbpFaqRecordModel.snapshot_json,
+                ),
+            )
+            .select_from(SbpFaqPublicationModel)
+            .join(
+                SbpFaqModel,
+                and_(
+                    SbpFaqModel.id == SbpFaqPublicationModel.faq_id,
+                    SbpFaqModel.deleted == 0,
+                    SbpFaqModel.status.notin_(DOC_REJECTED_STATUSES),
+                ),
+            )
+            .join(
+                SbpFaqRecordModel,
+                and_(
+                    SbpFaqRecordModel.id == SbpFaqPublicationModel.record_id,
+                    SbpFaqRecordModel.faq_id == SbpFaqPublicationModel.faq_id,
+                ),
+            )
+            .where(SbpFaqPublicationModel.team.in_(keys))
+        )
+        if wanted is not None:
+            sql = sql.where(SbpFaqPublicationModel.id.in_(wanted))
+        result = await self.db.execute(sql.distinct())
+        return [
+            AuthorizedCandidate(
+                publication_id=publication_id,
+                doc_id=faq_id,
+                record_id=record_id,
+                snapshot_json=effective_rules or "",
+                resource_type="faq",
+            )
+            for publication_id, faq_id, record_id, effective_rules in result.all()
             if publication_id
         ]
 

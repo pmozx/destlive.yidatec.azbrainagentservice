@@ -160,6 +160,17 @@ class Settings(BaseSettings):
             "给到 20 则必然耗尽预算，等于白付一次尾段耗时"
         ),
     )
+    SEARCH_BROAD_QUERY_MAX_CHARS: int = Field(
+        default=4,
+        description=(
+            "短关键词查询判定长度（字符）：单 token 且不超过该长度视为宽泛枚举查询，"
+            "改走关键词/标题优先通道，不经精排相对闸门裁掉标题命中文档"
+        ),
+    )
+    SEARCH_BROAD_PER_PUBLICATION: int = Field(
+        default=1,
+        description="宽泛查询每个发布单元保留的片段数：默认 1 片，让有限证据位覆盖更多知识文档",
+    )
     SEARCH_RERANK_DOC_CHARS: int = Field(
         default=500,
         description="送精排的单条正文字符上限（标题不截断）；实测 800→500 字符可省约 25% 耗时且不影响排序",
@@ -364,6 +375,10 @@ class Settings(BaseSettings):
     KB_RETRIEVE_TOP_K: int = Field(default=20, description="向量召回候选条数（精排前的粗排窗口）")
     KB_RETRIEVE_MIN_SCORE: float = Field(default=0.2, description="向量召回余弦相似度下限（1-距离）")
     KB_RERANK_TOP_N: int = Field(default=8, description="精排后保留条数（拼上下文的上限）")
+    KB_RERANK_BROAD_TOP_N: int = Field(
+        default=20,
+        description="短关键词/枚举类提问的证据条数上限：覆盖更多标题命中知识，避免宽泛问题只引用单篇",
+    )
     KB_RERANK_MIN_SCORE: float = Field(
         default=0.3,
         description="精排相关度绝对下限（0–1）：低于它判为无证据；同时作为逐条命中的保留下限。重排序服务不可用时该闸门跳过",

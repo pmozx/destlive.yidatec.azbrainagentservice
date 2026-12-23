@@ -229,6 +229,47 @@ class KbSearchCRUD:
         )
         return [_to_candidate(row) for row in rows.all()]
 
+    async def title_candidates(
+        self,
+        *,
+        keywords: tuple[str, ...],
+        tenant_id: str,
+        publication_ids: set[str],
+        limit: int,
+    ) -> list[ChunkCandidate]:
+        """取标题/摘要命中查询词的候选（宽泛枚举查询的标题命中兜底）。
+
+        与正文关键词通道共用授权与生效过滤；只按发布单元标题/摘要匹配，
+        让正文精排分低、但主题明确命中的文档不会被相对闸门整体裁掉。
+
+        Args:
+            keywords: 已切分去重的查询词（跨词 AND，词内标题/摘要 OR）。
+            tenant_id: 租户硬过滤。
+            publication_ids: 当前用户可检索的发布单元集合（授权下推）。
+            limit: 候选上限（不是最终返回条数）。
+        """
+        if not keywords or not publication_ids or limit <= 0:
+            return []
+        title_clause = and_(
+            *(
+                or_(
+                    KbPublicationModel.title.ilike(like_pattern(keyword), escape=LIKE_ESCAPE),
+                    KbPublicationModel.summary.ilike(like_pattern(keyword), escape=LIKE_ESCAPE),
+                )
+                for keyword in keywords
+            )
+        )
+        rows = await self.db.execute(
+            _candidate_select()
+            .where(
+                *_candidate_filters(tenant_id=tenant_id, publication_ids=publication_ids),
+                title_clause,
+            )
+            .order_by(KbChunkModel.publication_id, KbChunkModel.seq)
+            .limit(limit)
+        )
+        return [_to_candidate(row) for row in rows.all()]
+
     async def vector_candidates(
         self,
         *,

@@ -31,7 +31,14 @@ from app.core.clients import RerankHit
 from app.core.exceptions import CustomException
 from app.modules.kb.retrieval import service as retrieval_service
 from app.modules.kb.retrieval.crud import ChunkCandidate
-from app.modules.kb.retrieval.service import _cap_per_publication, _rerank, _rrf_fuse
+from app.modules.kb.retrieval.service import (
+    _broad_keywords,
+    _broad_ranked,
+    _cap_per_publication,
+    _rerank,
+    _rrf_fuse,
+    is_broad_query,
+)
 from app.modules_api.base import errors as contract_errors
 
 from tests.support import requires_db
@@ -120,6 +127,75 @@ def _candidate(seq: int, *, publication_id: str = "pub-rrf", vector_score: float
         page_to=None,
         vector_score=vector_score,
     )
+
+
+# ── 纯函数：宽泛/枚举查询识别与标题命中兜底 ───────────────────────────
+
+
+def _broad_candidate(
+    publication_id: str,
+    seq: int,
+    *,
+    title: str,
+    content: str,
+    summary: str = "",
+) -> ChunkCandidate:
+    return ChunkCandidate(
+        publication_id=publication_id,
+        resource_type="document",
+        resource_id=f"doc-{publication_id}",
+        record_id="record-broad",
+        version_id="1",
+        knowledge_no=KNOWLEDGE_NO,
+        revision=101,
+        title=title,
+        summary=summary,
+        chunk_id=f"record-broad:{publication_id}:{seq}",
+        seq=seq,
+        heading=None,
+        content=content,
+        page_from=None,
+        page_to=None,
+    )
+
+
+def test_broad_query_recognizes_short_keyword_and_enumeration_intent() -> None:
+    """短关键词（回归）与「列出所有/涉及」类枚举问句都走宽泛检索，普通长问句不受影响。"""
+    assert is_broad_query("回归") is True
+    assert is_broad_query("列出所有涉及回归的知识") is True
+    assert is_broad_query("如何申请 VPN？") is False
+    assert _broad_keywords("列出所有涉及回归的知识") == ("回归",)
+
+
+def test_broad_ranked_puts_title_hits_first_and_caps_per_publication() -> None:
+    """标题命中但正文是占位内容的文档排在正文命中之前，且每发布单元最多一片。"""
+    title_hit = _broad_candidate(
+        "pub-title",
+        1,
+        title="回归",
+        content="ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    )
+    title_hit_extra = _broad_candidate(
+        "pub-title",
+        2,
+        title="回归",
+        content="ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    )
+    body_hit = _broad_candidate(
+        "pub-body",
+        1,
+        title="岗位交接模板",
+        content="回归流程说明",
+    )
+
+    ranked = _broad_ranked(
+        [title_hit, title_hit_extra],
+        [body_hit, title_hit],
+        ("回归",),
+    )
+
+    assert [candidate.publication_id for _, candidate in ranked] == ["pub-title", "pub-body"]
+    assert [candidate.seq for _, candidate in ranked if candidate.publication_id == "pub-title"] == [1]
 
 
 # ── 纯函数：RRF 融合（精排分归一化在 tests/core/test_chat_rerank.py）─────────────────────
@@ -505,6 +581,33 @@ async def test_natural_language_reports_embedding_dependency_failure(monkeypatch
         assert error["retryable"] is True
     finally:
         await _cleanup([publication_id], [team_id])
+
+
+@requires_db
+async def test_natural_language_broad_keyword_lists_title_matched_documents() -> None:
+    """宽泛短词/枚举查询：标题命中的多篇文档都进结果，不被精排相对闸门裁成单篇。"""
+    await _ready()
+    team_id, group_code = await _team(members=[USER_ID])
+    first_id, _ = await _entry(
+        team=group_code,
+        title="回归",
+        chunks=[{"seq": 1, "content": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}],
+    )
+    second_id, _ = await _entry(
+        team=group_code,
+        title="回归07",
+        chunks=[{"seq": 1, "content": "占位字母正文"}],
+    )
+    try:
+        response = await _search(
+            _search_payload(query="列出所有涉及回归的知识", mode="natural_language", limit=5)
+        )
+        assert response.status_code == 200, response.text
+        hits = response.json()["hits"]
+        assert {hit["publication_id"] for hit in hits} == {first_id, second_id}
+        assert len(hits) == 2
+    finally:
+        await _cleanup([first_id, second_id], [team_id])
 
 
 @requires_db

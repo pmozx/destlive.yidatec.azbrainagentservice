@@ -104,7 +104,7 @@ class SbpKmDocPublicationService:
             user_id: 稳定数字主键的字符串形式（脏值按无权限返回空集）。
 
         Returns:
-            set[str]: 当前用户可检索的全部发布单元 ID（无团队 / 无可见时为空集）。
+            set[str]: 当前用户可检索的全部发布单元 ID（文档 + FAQ；无团队 / 无可见时为空集）。
         """
         return await self._visible_authorized_ids(user_id, publication_ids=None)
 
