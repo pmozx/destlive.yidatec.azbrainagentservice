@@ -279,11 +279,11 @@ environment { REGISTRY_PASSWORD = '硬编码口令' }
 
 ---
 
-### 【推荐】GIT-012 发布与环境矩阵：部署走 devops 脚本，发布前核对种子与手工 SQL
+### 【推荐】GIT-012 发布与环境矩阵：部署走 devops 脚本，发布前核对种子与手工库变更
 
 > 来源：项目实践
 
-**规约**：部署环境为 `dev`/`test`/`uat`/`prod`（配置来自部署挂载的 `/home/env/` 下 `.env.<env>`，`backend/env/.env.<env>` 为模板/唯一配置来源，不入库密钥）；部署通过 `devops/scripts/00-deploy-all.sh <env>`（由 Jenkins/GitLab 或人工触发）执行；发布前核对本次是否涉及种子 JSON 变更（`backend/sql/*.json`）与手工 patch SQL（`backend/sql/patch_*.sql`），需在发布说明中列明并确认已执行；单镜像单容器，前端随镜像构建并由 FastAPI `/ui` 同源托管。
+**规约**：部署环境为 `dev`/`test`/`uat`/`prod`（配置来自部署挂载的 `/home/env/` 下 `.env.<env>`，`backend/env/.env.<env>` 为模板/唯一配置来源，不入库密钥）；部署通过 `devops/scripts/00-deploy-all.sh <env>`（由 Jenkins/GitLab 或人工触发）执行；发布前核对本次是否涉及种子 JSON 变更（`backend/sql/*.json`）与手工库变更说明，需在发布说明中列明并确认已执行；单镜像单容器，前端随镜像构建并由 FastAPI `/ui` 同源托管。
 
 **原因**：项目无迁移工具（DB-009），表结构变更与种子初始化不随镜像自动完成，发布前不核对就会出现「接口 503/缺列」；环境配置挂载与镜像分离，模板与真实配置要明确区分。
 

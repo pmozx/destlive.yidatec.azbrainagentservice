@@ -13,10 +13,29 @@
       "timeout": 60,
       "max_retries": 2
     },
-    "description": "问答 / 灰区二判 / FAQ 抽取共用；连接与密钥只看本行（ADR-0009），api_key 是占位符——部署后在「模型配置」页替换成真实密钥（新库种子不带真实密钥）。FAQ 抽取吃的也是本行的 max_tokens（行值优先）：4096 够跑通；要更大的输出上限就按 backend/sql/patch_faq_model_row.sql 拆出 FAQ 专用行。问答的上限由用途配置钉住（KB_ANSWER_MAX_TOKENS），不受本行影响",
+    "description": "问答 / 灰区二判 / 旅程话术 / 建议元数据共用；连接与密钥只看本行（ADR-0009），api_key 是占位符——部署后在「模型配置」页替换成真实密钥（新库种子不带真实密钥）。FAQ 抽取使用独立行 faq-extract（max_tokens=16384），与问答互不牵制；问答的上限由用途配置钉住（KB_ANSWER_MAX_TOKENS），不受本行影响",
     "enabled": true,
     "is_default": true,
     "sort": 0
+  },
+  {
+    "model_type": "chat",
+    "model_config_name": "FAQ 抽取专用",
+    "model_config_key": "faq-extract",
+    "model_name": "deepseek-ai/DeepSeek-V4-Flash",
+    "model_provider": "",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "api_key": "sk-REPLACE-ME",
+    "default_config_json": {
+      "temperature": 0.2,
+      "max_tokens": 16384,
+      "timeout": 60,
+      "max_retries": 2
+    },
+    "description": "解析 FAQ 分段抽取专用（parse-faq 场景引用）：max_tokens 是 FAQ 输出的实际上限（行值优先，PARSE_FAQ_MAX_TOKENS=16384 只是行没写时的兜底）；api_key 是占位符，部署后在「模型配置」页替换成真实密钥",
+    "enabled": true,
+    "is_default": false,
+    "sort": 10
   },
   {
     "model_type": "embedding",
@@ -66,7 +85,7 @@
       "timeout": 120,
       "max_retries": 2
     },
-    "description": "语音质检录音转写（OpenAI 兼容 POST {base_url}/audio/transcriptions，multipart：model + file）；硅基流动 XingChenASR V3.2-Ultra 面向工业级场景，支持中英 + 60 种方言混说，按音频时长计费（¥0.000168/秒，约 ¥0.6/小时）；api_key 是占位符——部署后在「模型配置」页替换成真实密钥（可与对话行共用同一把硅基流动 key）；存量库需执行 backend/sql/patch_voice_asr_model_row.sql",
+    "description": "语音质检录音转写（OpenAI 兼容 POST {base_url}/audio/transcriptions，multipart：model + file）；硅基流动 XingChenASR V3.2-Ultra 面向工业级场景，支持中英 + 60 种方言混说，按音频时长计费（¥0.000168/秒，约 ¥0.6/小时）；api_key 是占位符——部署后在「模型配置」页替换成真实密钥（可与对话行共用同一把硅基流动 key）；存量库需按同样参数补齐该行",
     "enabled": true,
     "is_default": true,
     "sort": 0

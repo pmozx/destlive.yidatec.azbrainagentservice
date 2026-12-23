@@ -15,12 +15,12 @@
   {
     "agent_key": "parse-faq",
     "agent_name": "FAQ 提取",
-    "model_config_key": "deepseek-v4-flash",
+    "model_config_key": "faq-extract",
     "prompt_template_name": "parse_faq_extract",
     "prompt_template_version": 0,
     "tools_json": [],
     "middleware_json": [],
-    "description": "解析 FAQ 提取：骨架 parse_faq_extract，业务约束仍由契约 prompt_text 每单传入；不装配成图，经 AgentRuntime.scene 取用。",
+    "description": "解析 FAQ 提取：骨架 parse_faq_extract，模型 faq-extract（max_tokens=16384），业务约束仍由契约 prompt_text 每单传入；不装配成图，经 AgentRuntime.scene 取用。",
     "enabled": true,
     "is_default": false,
     "sort": 10

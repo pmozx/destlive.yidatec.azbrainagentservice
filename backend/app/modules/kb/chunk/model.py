@@ -34,7 +34,7 @@ class KbChunkModel(ModelMixin):
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
             # 检索过滤很重（租户 + 授权集 + 状态）：m 与 ef_construction 升一档，召回优先；
-            # 存量库的新参数由 backend/sql/patch_kb_chunk_hnsw_params.sql 离线重建
+            # 存量库需离线重建索引以应用新参数
             postgresql_with={"m": 24, "ef_construction": 200},
         ),
         {"comment": "知识切片（含 pgvector 向量，检索主战场）"},

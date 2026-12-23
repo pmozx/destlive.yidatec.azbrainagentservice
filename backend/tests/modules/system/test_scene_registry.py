@@ -1,4 +1,4 @@
-"""场景登记表与三份种子 + 运维 SQL 的一致性（``app.core.agents.scenes``）。
+"""场景登记表与三份种子的一致性（``app.core.agents.scenes``）。
 
 场景是代码接缝：``SCENES`` 说「哪个键属于哪个用途、要不要成图」，种子 JSON 说「这个键
 配哪个模板、哪个模型」。两边对不上时的表现是运行期才炸（FAQ 任务失败、建议元数据降级、
@@ -8,8 +8,7 @@
 2. 该行引用的模板在 ``sbp_ai_system_prompt_template.json`` 里存在且 ``active``；
 3. 该行引用的模型键在 ``sbp_ai_system_model_config.json`` 里存在且启用；
 4. ``graph`` 与场景类型一致：只有问答装配成图，其余场景用 ``AgentRuntime.scene`` 取用；
-5. 存量库脚本 ``patch_prompt_template_scenes.sql`` 覆盖同一批键与模板——新库靠种子、
-   存量库靠它，漏一条就是「新库好用、存量库失败」。
+5. FAQ 抽取场景指向独立 ``faq-extract`` 模型行，输出上限 16384。
 
 不连数据库：只读文件。
 """
@@ -38,8 +37,6 @@ from app.core.agents.profiles import purpose_timeout
 AGENT_SEED = "sbp_ai_system_agent_config.json"
 TEMPLATE_SEED = "sbp_ai_system_prompt_template.json"
 MODEL_SEED = "sbp_ai_system_model_config.json"
-PATCH_SQL = "patch_prompt_template_scenes.sql"
-DEC_PATCH_SQL = "patch_prompt_template_dec_answer.sql"
 
 #: 只有问答走图；其余场景不建图，也不占 checkpointer
 GRAPH_SCENES = {SCENE_KB_ANSWER}
@@ -128,25 +125,21 @@ def test_scene_model_keys_exist_and_are_chat_models() -> None:
         assert models[model_key]["model_type"] == "chat", f"{model_key} 不是对话模型"
 
 
-def test_ops_patch_sql_covers_the_same_rows() -> None:
-    """存量库脚本能补齐同一批场景行与模板（幂等 SQL 是存量库唯一的补数路径）。"""
-    sqls = {
-        name: (SCRIPT_DIR / name).read_text(encoding="utf-8")
-        for name in (PATCH_SQL, DEC_PATCH_SQL)
-    }
-    sql = "\n".join(sqls.values())
+def test_faq_scene_uses_dedicated_model_row() -> None:
+    """parse-faq 必须指向独立 faq-extract 模型行（max_tokens=16384）。"""
     agent_rows = {row["agent_key"]: row for row in _rows(AGENT_SEED)}
+    models = {row["model_config_key"]: row for row in _rows(MODEL_SEED)}
 
-    for key in NON_GRAPH_SCENES:
-        assert f"'{key}'" in sql, f"补数 SQL 缺 {key} 的登记行"
-        name = agent_rows[key]["prompt_template_name"]
-        assert f"'{name}'" in sql, f"补数 SQL 缺模板 {name}"
-    for name, script in sqls.items():
-        assert "WHERE NOT EXISTS" in script, f"{name} 必须幂等：重复执行不能撞主键或覆盖人工改动"
+    assert agent_rows[SCENE_PARSE_FAQ]["model_config_key"] == "faq-extract"
+    faq_model = models["faq-extract"]
+    assert faq_model["model_type"] == "chat"
+    assert faq_model["enabled"] is True
+    assert faq_model["is_default"] is False
+    assert faq_model["default_config_json"]["max_tokens"] == 16384
 
 
-def test_dec_answer_seed_rows_and_patch_sql_are_idempotent() -> None:
-    """新场景的模板 / 配置行与专用补数 SQL 一致，只插缺失行且可重复执行。"""
+def test_dec_answer_seed_rows_are_consistent() -> None:
+    """dec-answer 的模板与场景种子字段完整、启用且非默认。"""
     template_rows = [row for row in _rows(TEMPLATE_SEED) if row["name"] == "dec_answer"]
     assert len(template_rows) == 1
     template_row = template_rows[0]
@@ -166,13 +159,6 @@ def test_dec_answer_seed_rows_and_patch_sql_are_idempotent() -> None:
     assert agent_row["tools_json"] == [] and agent_row["middleware_json"] == []
     assert agent_row["enabled"] is True and agent_row["is_default"] is False
     assert agent_row["sort"] == 60
-
-    sql = (SCRIPT_DIR / DEC_PATCH_SQL).read_text(encoding="utf-8")
-    assert sql.count("WHERE NOT EXISTS") == 2
-    assert "'8f1a4c2d7b3e4f50a9c6d81b2e3f4a78'" in sql
-    assert "'9e2b5d3c8a4f5b61b0d7e92c3f4a5b89'" in sql
-    assert "UPDATE sbp_ai_system_prompt_template" not in sql
-    assert "UPDATE sbp_ai_system_agent_config" not in sql
 
 
 def test_purpose_timeout_for_dec_answer_reads_setting(monkeypatch: pytest.MonkeyPatch) -> None:

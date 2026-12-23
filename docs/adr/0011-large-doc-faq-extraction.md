@@ -6,7 +6,7 @@
 
 **Status**: accepted
 
-**落地范围**：决策 1–4 均已落地（票 01–04）：单任务上限保持不变、FAQ 预算归位与截断话术、`faq_answer` 模块、`done_indexes` 快照与段级并发（`PARSE_FAQ_CONCURRENCY`，1 即串行）；决策 3 的运维动作由 `backend/sql/patch_faq_model_row.sql` 提供（票 05）。
+**落地范围**：决策 1–4 均已落地（票 01–04）：单任务上限保持不变、FAQ 预算归位与截断话术、`faq_answer` 模块、`done_indexes` 快照与段级并发（`PARSE_FAQ_CONCURRENCY`，1 即串行）；决策 3 的模型行与场景绑定已进入种子（`faq-extract` 行 + `parse-faq` 指向），存量库通过重建系统配置表并重放种子同步。
 
 ## Decision
 
@@ -59,7 +59,7 @@
 - 契约零改动：`#01` / `#02` 的字段、错误码与 `progress` 形状不变；段级进度只进日志与 `warnings`。
 - 耗时：段数 N、并发 3 时，FAQ 步约为串行的 N/3 段时长；单段最坏 300 秒 × 3 次尝试，仍在 30 分钟卡死判定内。
 - 行为变化（对外可见）：① FAQ 不再受 `timeout` 影响，`max_tokens` 改由 `parse-faq` 引用的模型行决定（不再是问答那行）；② 段数比 30000 字时多约 1.5 倍，调用次数同比例上升（并发吸收时长，不吸收费用）；③ 失败回执与 `error_message` 带「第 k/共 N 段」前缀，截断话术带出模型行键与当前 `max_tokens`。
-- 部署动作（不发版）：新增 FAQ 专用模型行 → 把 `parse-faq` 场景行的 `model_config_key` 指过去 → `POST /api/v1/system/agent-runtime/reload`（前两步的幂等脚本：`backend/sql/patch_faq_model_row.sql`）。种子保持指向现有可用行，新库开箱可用。
+- 部署动作（不发版）：新增 FAQ 专用模型行 → 把 `parse-faq` 场景行的 `model_config_key` 指过去 → `POST /api/v1/system/agent-runtime/reload`；新库种子已直接写入 `faq-extract` 行并由 `parse-faq` 指向它，存量库重建系统配置表并重放种子后 reload 即可。
 - 风险：兜底 16384 可能超过某些模型的输出上限，所以 FAQ 专用行必须显式写 `max_tokens`（≤ 该模型上限）；行值永远优先。并发 3 可能触发 RPM / TPM 限流，退避与 `PARSE_FAQ_CONCURRENCY=1` 是回退路径。
 - 兼容：旧快照（`chunks` + `done_segments`）按前缀恢复，存量失败任务（如 `ff142049…`）升级后走管理端 retry 即可。
 - 实测依据：`9925ef28…`（4096 上限，8169 字段只出 1908 字即截断）、`16f907f4…`（无行上限，3/3 段串行成功）。

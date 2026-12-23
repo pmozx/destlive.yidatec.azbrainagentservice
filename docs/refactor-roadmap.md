@@ -287,7 +287,7 @@
 - `backend/app/modules/kb/parse_job/json_output.py` —— 「围栏 + 括号区间」提取唯一实现，FAQ 与建议元数据共用
 - `backend/app/modules/kb/parse_job/faq_extract.py` —— 编排：切段 → 按 `done_indexes` 只补缺段 → `Semaphore` + `TaskGroup` 并发（`PARSE_FAQ_CONCURRENCY`，设 1 即串行）→ 按段号合并；失败取消其余在飞段、保留已完成段写新形状快照，报错带「第 k/共 N 段失败」前缀
 - `backend/app/core/agents/profiles.py` —— FAQ 输出上限兜底 `PARSE_FAQ_MAX_TOKENS=16384` 落在 `builtin` 层（行值优先，场景不钉死数字）
-- `backend/sql/patch_faq_model_row.sql` —— 存量库运维三步（建 `faq-extract` 行 → 场景行指向 → reload），幂等且带「目标行存在且启用」守卫；`patch_model_config_no_env.sql` 第 4 段改为指向它
+- `faq-extract` 模型行与 `parse-faq` 场景绑定（原存量库运维脚本已清理，现由种子直接承载）——输出上限 16384 与场景指向随种子初始化；原模型配置补数脚本第 4 段的历史说明已随脚本清理
 - `docs/adr/0010`（页码归属）、`docs/adr/0011`（本线四个决策）；测试 `test_faq_extraction.py` / `test_faq_json_output.py` / `test_parse_runner.py`
 
 **四个决策**：① 不提高 200MB / 300 页 / 50 万字上限，也不替业务分册——拆分的 `doc_id` / `version` 归属只有业务知道；② 并发只改调度、不改产物：切片按段号升序合并、告警按段号拼接，同一输入两次运行可比对；③ 续跑语义从「连续完成几段」改成「已完成段号集合」，旧形状按前缀恢复（存量失败任务升级后直接 retry，不清台账）；④ 预算三角各自归位——输出上限按模型行、整体预算 300s 走 `purpose_timeout`、段大小 20000 字符，FAQ 与问答不再共用一条行的 `max_tokens`。

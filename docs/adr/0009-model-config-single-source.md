@@ -18,7 +18,7 @@
 - **对话模型按场景键取**：场景行 `sbp_ai_system_agent_config.model_config_key` 是唯一入口，`load_profile(purpose, key=...)` 只认配置表里的启用对话行；键为空或未命中即 `LookupError`，装配层归为「场景不可用」（503）。**没有「默认行兜底」**——场景行没填键就该在装配期暴露，而不是悄悄用默认模型答完。
 - **嵌入 / 重排序按各自默认行取**：客户端工厂同步读进程内快照，取该类型 `is_default` 的行；缺默认行、或该行 `base_url` 为空，直接 503，文案指出缺什么。装配报告同时记两类信息：`failures`（行不可构造的原因）与 `missing_defaults`（没有默认行的类型），启动日志一行可见。
 - **协议与分数口径进表**：嵌入协议由 `model_provider` 列显式表达（`ollama` / 其它一律 OpenAI 兼容），不再从 env 推断；重排序的 `score_is_logit` 进 `default_config_json` 白名单（缺省 `true` = llama.cpp logit 口径）。
-- **种子与存量库**：种子 json 写 docker 编排里的服务名（`http://service-brain-ollama:11434`、`http://service-brain-rerank:8001`），对话行的 `api_key` 是 `sk-REPLACE-ME` 占位符，不带任何真实密钥。存量库的种子是「表非空即整表跳过」，必须执行 `backend/sql/patch_model_config_no_env.sql` 补齐协议 / 地址 / 分数口径（幂等，只补空值），并重启进程（嵌入 / 重排序客户端是进程级单例）。
+- **种子与存量库**：种子 json 写 docker 编排里的服务名（`http://service-brain-ollama:11434`、`http://service-brain-rerank:8001`），对话行的 `api_key` 是 `sk-REPLACE-ME` 占位符，不带任何真实密钥。存量库的种子是「表非空即整表跳过」，需按种子补协议 / 地址 / 分数口径，或重建模型配置表并重放种子，再重启进程（嵌入 / 重排序客户端是进程级单例）。
 
 ## Considered Options
 
@@ -29,7 +29,7 @@
 
 ## Consequences
 
-- 升级顺序有要求：存量环境先执行 `patch_model_config_no_env.sql`（或在页面逐行补齐），再上代码；否则嵌入可能按 OpenAI 协议打 Ollama（404）、或两类服务直接 503。部署文档（README 的「模型服务」节）同步改写。
+- 升级顺序有要求：存量环境先补齐模型配置表中的协议 / 地址 / 分数口径（重建表并重放种子，或在页面逐行补齐），再上代码；否则嵌入可能按 OpenAI 协议打 Ollama（404）、或两类服务直接 503。部署文档（README 的「模型服务」节）同步改写。
 - 运维只在一处维护模型；页面改完即生效（写路径会清快照并重建连接类客户端），手工改库则需重启。
 - 缺行的故障形态提前：从运行期 401 / 404 / 连接错误，变成装配期失败清单 + 取用点 503，文案直接指向「哪一行、缺什么」。
 - 测试不能再靠环境变量走捷径：用例改为构造 `ModelProfile` 或注入行快照，断言也更贴近真实配置路径。
