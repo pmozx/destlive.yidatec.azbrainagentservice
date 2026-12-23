@@ -557,30 +557,24 @@
       </div>
     </el-drawer>
 
-    <!-- 切片编辑：左侧写 Markdown 源码，右侧实时预览（与列表共用同一个渲染器） -->
-    <el-dialog v-model="chunkEditor.visible" title="编辑切片" width="1000px" destroy-on-close>
+    <!-- 切片编辑：左侧 Milkdown 可编辑，右侧 Milkdown 只读预览 -->
+    <el-dialog v-model="chunkEditor.visible" title="编辑切片" width="1240px" top="6vh" destroy-on-close>
       <div class="kb-editor">
         <section class="kb-editor__pane">
           <header class="kb-editor__head">
-            <span>Markdown 源码</span>
+            <span>切片编辑</span>
             <span class="kb-editor__meta">#{{ chunkEditor.seq }} · {{ chunkEditor.content.length }} 字</span>
           </header>
-          <el-input
-            v-model="chunkEditor.content"
-            type="textarea"
-            :rows="17"
-            maxlength="20000"
-            resize="none"
-            placeholder="支持 Markdown：标题、列表、表格、代码块"
-            class="kb-editor__input"
-          />
+          <div class="kb-editor__body">
+            <MilkdownEditor v-model="chunkEditor.content" />
+          </div>
         </section>
         <section class="kb-editor__pane">
           <header class="kb-editor__head">
             <span>实时预览</span>
           </header>
-          <div class="kb-editor__preview">
-            <MarkdownView v-if="chunkEditor.content.trim()" :content="chunkEditor.content" />
+          <div class="kb-editor__body">
+            <MilkdownEditor v-if="chunkEditor.content.trim()" :model-value="chunkEditor.content" readonly />
             <el-empty v-else description="暂无内容" :image-size="60" />
           </div>
         </section>
@@ -673,6 +667,8 @@
 </template>
 
 <script setup>
+import { defineAsyncComponent } from 'vue'
+
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import MarkdownView from '@/components/common/MarkdownView.vue'
 import PdfPreview from '@/components/common/PdfPreview.vue'
@@ -680,6 +676,9 @@ import SectionCard from '@/components/common/SectionCard.vue'
 import { formatDateTime } from '@/utils/format'
 
 import { useParseJob } from './useParseJob'
+
+// Crepe 依赖 ProseMirror 整套，按需加载，不进解析页首屏
+const MilkdownEditor = defineAsyncComponent(() => import('@/components/common/MilkdownEditor.vue'))
 
 defineOptions({ name: 'KbParseJobView' })
 
@@ -1097,7 +1096,7 @@ const {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
-  height: 440px;
+  height: 560px;
 
   &__pane {
     @include flex($direction: column);
@@ -1126,28 +1125,10 @@ const {
     color: var(--app-text-secondary);
   }
 
-  &__input {
+  &__body {
     flex: 1;
     min-height: 0;
-
-    :deep(.el-textarea__inner) {
-      height: 100%;
-      font-family: var(--app-font-mono, monospace);
-      font-size: 12px;
-      line-height: 1.7;
-      box-shadow: none;
-
-      &:focus {
-        box-shadow: 0 0 0 1px var(--el-color-primary) inset;
-      }
-    }
-  }
-
-  &__preview {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    padding: 10px 12px;
+    overflow: hidden;
   }
 
   &__footer {
