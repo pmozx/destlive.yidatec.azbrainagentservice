@@ -367,12 +367,13 @@ data: {"code":"INTERNAL_ERROR","message":"...","retryable":true,"session_id":"ai
 `citations` 帧里的 `preview_url` 形如：
 
 ```
-/kb/documents/{publication_id}/preview?page=3
+/kb/documents/{publication_id}/preview?page=3&revision=101
 ```
 
 - 它是**相对 AI 管理端 API 前缀**的路径，不含 `user_id`；AI 侧按 `user_id` 实时计算授权（与问答同一套权限口径）；
 - `page` **只是阅读器定位提示**，不是分页参数，也不是切片边界；
-- 实际 AI 端点：`GET /api/v1/kb/documents/{publication_id}/preview?user_id={uid}&page={n}`，**不走 HMAC 签名**；
+- `revision` 固定预览引用时的历史版本，旧回答的引用原文保持不变；
+- 实际 AI 端点：`GET /api/v1/kb/documents/{publication_id}/preview?user_id={uid}&page={n}&revision={r}`，**不走 HMAC 签名**；
 - 成功返回 PDF/原件字节流，**支持 `Range`，按块返回 206**；无归档 PDF 时可能 307 重定向到原件地址。
 
 ### 8.2 GSI BFF 代理口径（推荐）
@@ -380,8 +381,8 @@ data: {"code":"INTERNAL_ERROR","message":"...","retryable":true,"session_id":"ai
 浏览器请求 GSI 自己的路由，BFF 服务端补 `user_id` 后转发：
 
 ```
-浏览器 → GET /api/kb/documents/{publication_id}/preview?page=3
-BFF    → GET {AI_BASE}/api/v1/kb/documents/{publication_id}/preview?user_id={当前登录用户}&page=3
+浏览器 → GET /api/kb/documents/{publication_id}/preview?page=3&revision=101
+BFF    → GET {AI_BASE}/api/v1/kb/documents/{publication_id}/preview?user_id={当前登录用户}&page=3&revision=101
 ```
 
 | 要点 | 约定 |
@@ -775,7 +776,7 @@ event: delta
 data: {"seq":2,"text":" VPN 申请，由负责人审核后开通账号。"}
 
 event: citations
-data: {"citations":[{"index":1,"title":"VPN 申请与开通流程","summary":"在服务台提交 VPN 申请，由负责人审核后开通账号。","page":3,"preview_url":"/kb/documents/pub-demo-001/preview?page=3"}]}
+data: {"citations":[{"index":1,"title":"VPN 申请与开通流程","summary":"在服务台提交 VPN 申请，由负责人审核后开通账号。","page":3,"preview_url":"/kb/documents/pub-demo-001/preview?page=3&revision=101"}]}
 
 event: done
 data: {"request_id":"request-20261204-0001","session_id":"ai-session-001","user_message_id":"ai-user-001","assistant_message_id":"ai-assistant-001","status":"completed","answer":"请在服务台提交 VPN 申请，由负责人审核后开通账号。[1]","citations":[{"index":1,"citation_id":"c1","resource_type":"document","resource_id":"doc-demo-001","publication_id":"pub-demo-001","record_id":"record-demo-001","version_id":"1","revision":101,"chunk_id":"ai-chunk-001","quote":"在服务台提交 VPN 申请，由负责人审核后开通账号。"}],"source_snapshots":[{"resource_type":"document","resource_id":"doc-demo-001","publication_id":"pub-demo-001","record_id":"record-demo-001","version_id":"1","revision":101}],"authorization_scope_id":"scope-001","no_evidence":false,"finish_reason":"stop","used_citation_indexes":[1],"protocol_version":2}

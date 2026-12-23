@@ -101,7 +101,7 @@ async def query_chat_sessions(payload: ChatSessionQueryRequest) -> ChatSessionLi
 async def query_chat_session_detail(
     session_id: str, payload: ChatSessionDetailRequest
 ) -> ChatSessionDetailResponse:
-    """`include_messages=false` 只回会话字段；历史消息逐条按最新知识授权判定可见性。"""
+    """`include_messages=false` 只回会话字段；历史消息按落库快照原样返回，不随知识版本变化隐藏。"""
     return await query_session_detail(session_id, payload)
 
 

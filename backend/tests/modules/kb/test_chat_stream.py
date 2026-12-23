@@ -145,7 +145,7 @@ async def test_chat_stream_orders_frames_and_persists_same_answer(monkeypatch: p
         assert [item["index"] for item in citations] == [1]
         assert citations[0]["title"] == TITLE
         assert citations[0]["page"] == 1
-        assert citations[0]["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1"
+        assert citations[0]["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1&revision=101"
 
         done = _first(frames, "done")
         assert done["answer"] == "".join(deltas)

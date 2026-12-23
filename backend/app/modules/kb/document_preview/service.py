@@ -59,13 +59,19 @@ class KbDocumentPreviewService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def load(self, *, publication_id: str, user_id: str, page: int = 1) -> PreviewPayload:
+    async def load(
+        self, *, publication_id: str, user_id: str, page: int = 1, revision: int | None = None
+    ) -> PreviewPayload:
         """取该发布单元的预览内容；未授权与不存在都按 404。
+
+        传入 ``revision`` 时固定预览该历史版本（归档 PDF 与来源指针都按该版本解析），
+        不传则预览当前生效版本。
 
         Args:
             publication_id: 发布单元 ID。
             user_id: 稳定数字主键的字符串形式，决定授权范围。
             page: 期望页码；只做入参校验，PDF 由前端阅读器定位。
+            revision: 历史版本号；为空表示当前生效版本。
         """
         del page  # 页码交给 pdf.js；服务端只回整份 PDF
         publication = await KbPublicationCRUD(self.db).get(publication_id=publication_id)
@@ -73,11 +79,12 @@ class KbDocumentPreviewService:
             raise CustomException(msg="文档不存在或无权访问。", status_code=status.HTTP_404_NOT_FOUND)
         await self._ensure_visible(publication_id, user_id)
 
-        archived = await self._archived_pdf(publication)
+        target_revision = revision if revision is not None else publication.current_revision
+        archived = await self._archived_pdf(publication, target_revision)
         if archived is not None:
             return PreviewPayload(data=archived, filename="normalized.pdf")
 
-        job_id = await self._resolve_job_id(publication)
+        job_id = await self._resolve_job_id(publication, target_revision)
         if job_id:
             normalized = await self._normalized_pdf(job_id)
             if normalized is not None:
@@ -96,11 +103,11 @@ class KbDocumentPreviewService:
         if publication_id not in visible:
             raise CustomException(msg="文档不存在或无权访问。", status_code=status.HTTP_404_NOT_FOUND)
 
-    async def _archived_pdf(self, publication: KbPublicationModel) -> bytes | None:
+    async def _archived_pdf(self, publication: KbPublicationModel, revision: int) -> bytes | None:
         """发布时归档的归一化 PDF；未开启对象存储或对象已被清理时返回 None。"""
         if not publication_archive_available():
             return None
-        key = publication_pdf_key(publication.publication_id, publication.current_revision)
+        key = publication_pdf_key(publication.publication_id, revision)
         try:
             if not await asyncio.to_thread(publication_pdf_exists, key):
                 return None
@@ -109,21 +116,34 @@ class KbDocumentPreviewService:
             logger.warning("发布态预览 PDF 读取失败（publication={} key={}）：{}", publication.publication_id, key, exc)
             return None
 
-    async def _resolve_job_id(self, publication: KbPublicationModel) -> str | None:
+    async def _resolve_job_id(self, publication: KbPublicationModel, revision: int) -> str | None:
         """按回执 → 版本来源指针 → doc_id 启发式的顺序找解析任务。"""
+        if revision != publication.current_revision:
+            # 历史版本只认该版本自己的来源指针，避免拿当前版本的原件冒充旧版
+            old = await KbRevisionCRUD(self.db).get_by_revision(
+                publication_id=publication.publication_id,
+                revision=revision,
+            )
+            if old is None:
+                return None
+            job_id = str(old.source_job_id or "").strip()
+            if not job_id:
+                job_id = str((old.metadata_ or {}).get("parse_job_id") or "").strip()
+            return job_id or None
+
         result = await KbParseResultCRUD(self.db).get_by_publication(publication.publication_id)
         if result is not None:
             return result.job_id
 
-        revision = await KbRevisionCRUD(self.db).get_by_revision(
+        revision_row = await KbRevisionCRUD(self.db).get_by_revision(
             publication_id=publication.publication_id,
-            revision=publication.current_revision,
+            revision=revision,
         )
-        if revision is not None:
+        if revision_row is not None:
             # 类型化指针是管理端新写入的权威值；老行 / 契约行只有 metadata 弱指针
-            job_id = str(revision.source_job_id or "").strip()
+            job_id = str(revision_row.source_job_id or "").strip()
             if not job_id:
-                job_id = str((revision.metadata_ or {}).get("parse_job_id") or "").strip()
+                job_id = str((revision_row.metadata_ or {}).get("parse_job_id") or "").strip()
             if job_id:
                 return job_id
 

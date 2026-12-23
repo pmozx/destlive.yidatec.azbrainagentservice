@@ -78,7 +78,7 @@ class ChatEvidence:
             "title": self.title,
             "summary": self._summary_text(),
             "page": self.page,
-            "preview_url": publication_preview_path(self.publication_id, self.page),
+            "preview_url": publication_preview_path(self.publication_id, self.page, self.revision),
         }
 
     def to_stored_citation(self) -> dict[str, Any]:
@@ -92,7 +92,7 @@ class ChatEvidence:
             "title": self.title,
             "summary": self._summary_text(),
             "page": self.page,
-            "preview_url": publication_preview_path(self.publication_id, self.page),
+            "preview_url": publication_preview_path(self.publication_id, self.page, self.revision),
         }
 
     def _summary_text(self) -> str:
@@ -208,13 +208,22 @@ def display_citation(citation: Mapping[str, Any]) -> dict[str, Any]:
     """
     page = max(1, int(citation.get("page") or 1))
     publication_id = str(citation.get("publication_id") or "")
+    try:
+        revision = int(citation.get("revision") or 0)
+    except (TypeError, ValueError):
+        revision = 0
+    if publication_id and revision > 0:
+        preview_url = publication_preview_path(publication_id, page, revision)
+    else:
+        preview_url = str(citation.get("preview_url") or "") or (
+            publication_preview_path(publication_id, page) if publication_id else ""
+        )
     return {
         "index": int(citation.get("index") or 0),
         "title": str(citation.get("title") or ""),
         "summary": str(citation.get("summary") or ""),
         "page": page,
-        "preview_url": str(citation.get("preview_url") or "")
-        or (publication_preview_path(publication_id, page) if publication_id else ""),
+        "preview_url": preview_url,
     }
 
 

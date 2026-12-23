@@ -8,15 +8,19 @@ _PUBLICATION_PREFIX = "kb-documents"
 _UNSAFE_ID = re.compile(r"[^A-Za-z0-9._-]")
 
 
-def publication_preview_path(publication_id: str, page: int = 1) -> str:
+def publication_preview_path(publication_id: str, page: int = 1, revision: int | None = None) -> str:
     """引用条目里的预览路径：同源接口，前端/GSI 各自补自己的 API 前缀。
 
     Args:
         publication_id: 发布单元 ID；非法字符替换为下划线，避免路径穿越。
         page: 命中页码（从 1 起），只作为阅读器定位提示。
+        revision: 引用时的版本号；传入后预览固定到该历史版本，省略则看当前生效版本。
     """
     safe_id = _UNSAFE_ID.sub("_", publication_id or "")
-    return f"/kb/documents/{safe_id}/preview?page={max(1, int(page))}"
+    path = f"/kb/documents/{safe_id}/preview?page={max(1, int(page))}"
+    if revision is not None and int(revision) > 0:
+        path += f"&revision={int(revision)}"
+    return path
 
 
 def publication_pdf_key(publication_id: str, revision: int) -> str:

@@ -26,12 +26,14 @@ async def preview_document_controller(
     publication_id: Annotated[str, Path(description="发布单元 ID", min_length=1, max_length=64)],
     user_id: Annotated[str, Query(min_length=1, max_length=64, description="用户主键（数字字符串），决定授权范围")],
     page: Annotated[int, Query(ge=1, description="期望页码；仅作为前端阅读器定位提示")] = 1,
+    revision: Annotated[int | None, Query(ge=1, description="历史版本号；传入后固定预览该版本，省略为当前生效版本")] = None,
 ) -> Response:
     """返回归一化 PDF 或原件；支持 ``Range`` 供 pdf.js 按块加载。"""
     payload = await KbDocumentPreviewService(db).load(
         publication_id=publication_id,
         user_id=user_id,
         page=page,
+        revision=revision,
     )
     if payload.redirect_url:
         return RedirectResponse(payload.redirect_url, status_code=307)

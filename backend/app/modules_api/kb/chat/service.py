@@ -212,7 +212,7 @@ async def query_sessions(payload: ChatSessionQueryRequest) -> ChatSessionListRes
 
 
 async def query_session_detail(session_id: str, payload: ChatSessionDetailRequest) -> ChatSessionDetailResponse:
-    """#10：会话字段 + 可选历史分页；历史逐条按**当前**知识授权判定是否可展示。
+    """#10：会话字段 + 可选历史分页；历史按落库快照原样展示，不随知识版本或授权变化重判。
 
     Args:
         session_id: 路径上的会话 ID；不存在与不属于本人同口径 404。
@@ -546,8 +546,8 @@ async def query_request_result(
 
     1. **归属复核**：``request_id`` 是全局键，猜中别人的 ID 不能看到别人的会话，
        不属于自己的按 404 隐藏（与 #10 同口径）；
-    2. **可见性复核**：答案依赖的知识可能已撤权、发布单元可能换版、会话可能已清空——
-       台账里存着结果不等于现在还能给，助手消息的可见性每次重新判定；
+    2. **结果存续复核**：会话被删除 / 清空后消息置为 deleted，旧结果不可再展示；
+       知识版本变化、停用、删权不隐藏历史结果（历史按落库快照原样展示）；
     3. **过期判定**：台账超过可查询期限回 409 ``RESULT_EXPIRED``，不是 404。
 
     Args:
@@ -674,10 +674,8 @@ async def _visible_result(
     if assistant is None or assistant.status != MESSAGE_ACTIVE or assistant.session_id != session_id:
         # 清空 / 删除会把消息置为 deleted：台账有结果，但现在不能再展示
         return None
-    if not (await service.dependency_visibility([assistant.knowledge_deps]))[0]:
-        return None
 
-    # DR-08 台账不存正文：答案每次从消息表补回，顺带复核「这条答案现在还应不应该给」
+    # DR-08 台账不存正文：答案每次从消息表补回；知识版本/授权变化不影响历史结果展示
     return ChatCompletionResponse.model_validate(
         {
             **ref,

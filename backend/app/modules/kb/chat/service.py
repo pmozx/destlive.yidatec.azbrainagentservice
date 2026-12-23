@@ -55,7 +55,6 @@ from ..chat_session.schema import (
     derive_title,
 )
 from ..chat_session.service import ChatSessionNotFoundError
-from ..publication.crud import KbPublicationCRUD
 from ..retrieval.schema import SearchQuery
 from ..retrieval.service import KbRetrievalService, RetrievalAuthorizationUnavailable, RetrievalEmbeddingUnavailable
 from . import sse
@@ -65,7 +64,6 @@ from .observability import ChatTurnObservation
 from .prompt import recall_block
 from .schema import (
     NO_EVIDENCE_ANSWER,
-    REASON_SOURCE_UNAVAILABLE,
     ChatEvidence,
     ChatTurn,
     HistoryMessage,
@@ -350,7 +348,7 @@ class KbChatService:
     async def history(
         self, *, session_id: str, cursor: str | None, limit: int, session: SessionRecord | None = None
     ) -> HistoryPage:
-        """按时间正序分页，并逐条判定依赖是否已失效（失效整条隐藏正文与引用）。
+        """按时间正序分页；历史消息按落库快照原样返回，不随知识版本或授权变化重判隐藏。
 
         Args:
             session_id: 会话 ID。
@@ -372,61 +370,12 @@ class KbChatService:
 
         has_next = len(rows) > limit
         rows = rows[:limit]
-        visibility = await self.dependency_visibility([row.knowledge_deps or [] for row in rows])
-        items = tuple(
-            HistoryMessage(
-                record=self.to_record(row),
-                content_visible=visible,
-                reason=None if visible else REASON_SOURCE_UNAVAILABLE,
-            )
-            for row, visible in zip(rows, visibility, strict=True)
-        )
+        items = tuple(HistoryMessage(record=self.to_record(row), content_visible=True) for row in rows)
         return HistoryPage(items=items, next_cursor=encode_cursor(offset + limit) if has_next else None)
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # §三  可见性（#10 / #15 共用）
+    # §三  归属与单条消息（#15 用）
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-    async def dependency_visibility(self, batches: Sequence[Sequence[dict[str, Any]]]) -> list[bool]:
-        """批量判定「消息的知识依赖是否仍全部有效」。
-
-        一个依赖有效的充要条件：发布单元仍在授权范围内，且当前生效快照仍是当时那版。
-        任一条件不满足即整条消息隐藏（契约 FR-RAG-08）——部分引用失效时，剩下的片段
-        已不足以支撑原答案，只藏一条引用反而会误导。授权只针对这批依赖引用到的 publication。
-
-        Args:
-            batches: 每条消息的知识依赖列表（``[{publication_id, record_id}, ...]``）。
-
-        Returns:
-            list[bool]: 与 ``batches`` 等长的可见结论（True = 正文可展示）。
-        """
-        publication_ids = {
-            str(dep.get("publication_id") or "")
-            for batch in batches
-            for dep in batch
-            if str(dep.get("publication_id") or "")
-        }
-        if not publication_ids:
-            # 没有知识依赖（用户消息 / 拒答消息）：本来就无需授权，直接可见
-            return [True] * len(batches)
-
-        authorized = await KbRetrievalService().authorize_publications(str(self.user_id), publication_ids)
-        pointers: dict[str, str | None] = {}
-        if authorized:
-            async with async_session_factory() as db:
-                pointers = await KbPublicationCRUD(db).effective_pointers(publication_ids & authorized)
-
-        results: list[bool] = []
-        for batch in batches:
-            visible = True
-            for dep in batch:
-                publication_id = str(dep.get("publication_id") or "")
-                record_id = str(dep.get("record_id") or "")
-                if publication_id not in authorized or pointers.get(publication_id) != record_id:
-                    visible = False
-                    break
-            results.append(visible)
-        return results
 
     async def owns_session(self, session_id: str, *, include_deleted: bool = False) -> bool:
         """会话是否属于本用户（#15 结果查询用，判定前先收窄归属）。

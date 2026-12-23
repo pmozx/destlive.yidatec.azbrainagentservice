@@ -161,7 +161,7 @@ async def test_chat_ask_answers_with_citations(monkeypatch: pytest.MonkeyPatch) 
         assert citation["index"] == 1
         assert citation["title"] == TITLE
         assert citation["page"] == 1
-        assert citation["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1"
+        assert citation["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1&revision=101"
         assert data["elapsed_ms"] >= 0
 
         # 落库仍是契约八元组的超集：#14/#10 按旧键投影，管理端历史直接渲染展示字段
@@ -174,7 +174,7 @@ async def test_chat_ask_answers_with_citations(monkeypatch: pytest.MonkeyPatch) 
         assert stored.citations[0]["publication_id"] == publication_id
         assert stored.citations[0]["chunk_id"] == f"{record_id}:1"
         assert stored.citations[0]["quote"] == CONTENT
-        assert stored.citations[0]["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1"
+        assert stored.citations[0]["preview_url"] == f"/kb/documents/{publication_id}/preview?page=1&revision=101"
 
         detail = await call("GET", f"/api/v1/kb/chat-session/detail/{data['session_id']}")
         assert detail.status_code == 200, detail.text

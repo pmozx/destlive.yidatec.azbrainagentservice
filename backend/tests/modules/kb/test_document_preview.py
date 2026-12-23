@@ -15,7 +15,7 @@ from sqlalchemy import delete, update
 
 from app.core.database import async_session_factory
 from app.modules.kb.document_preview import service as preview_service
-from app.modules.kb.document_preview.paths import publication_preview_path
+from app.modules.kb.document_preview.paths import publication_pdf_key, publication_preview_path
 from app.modules.kb.parse_job.admin_service import KbParseJobAdminService
 from app.modules.kb.parse_job.model import KbParseJobModel
 from app.modules.kb.parse_result.model import KbParseResultModel
@@ -44,6 +44,33 @@ async def _entry() -> tuple[int, str, str]:
 def test_publication_preview_path_is_relative_api_path() -> None:
     """引用条目里的路径是相对 API 前缀的：调用方补自己的前缀，不写死 /api/v1。"""
     assert publication_preview_path("pub-1", 3) == "/kb/documents/pub-1/preview?page=3"
+    assert (
+        publication_preview_path("pub-1", 3, 100)
+        == "/kb/documents/pub-1/preview?page=3&revision=100"
+    )
+
+
+@requires_db
+async def test_preview_fixes_requested_revision_archive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """带 revision 时固定读取该历史版本的归档 PDF，不回落当前版本。"""
+    await ready()
+    team_id, publication_id, _ = await _entry()
+    keys: list[str] = []
+
+    def fake_exists(key: str) -> bool:
+        keys.append(key)
+        return key == publication_pdf_key(publication_id, 100)
+
+    monkeypatch.setattr(preview_service, "publication_archive_available", lambda: True)
+    monkeypatch.setattr(preview_service, "publication_pdf_exists", fake_exists)
+    monkeypatch.setattr(preview_service, "load_publication_pdf", lambda key: PDF)
+    try:
+        response = await call("GET", _path(publication_id) + "&revision=100")
+        assert response.status_code == 200, response.text
+        assert response.content == PDF
+        assert keys == [publication_pdf_key(publication_id, 100)]
+    finally:
+        await cleanup([publication_id], [team_id])
 
 
 @requires_db
