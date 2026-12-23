@@ -61,11 +61,12 @@ def _hit(
     content: str = CONTENT,
     title: str = TITLE,
     summary: str = "",
+    resource_id: str | None = None,
 ) -> SearchHit:
     """一条 chunk 级命中（字段口径与 #07 一致，``snippet`` 是切片完整正文）。"""
     return SearchHit(
         resource_type="document",
-        resource_id=f"doc-{publication_id}",
+        resource_id=resource_id or f"doc-{publication_id}",
         publication_id=publication_id,
         record_id=record_id,
         version_id="1",
@@ -126,6 +127,24 @@ def test_chat_ask_schema_rejects_blank_question() -> None:
     """纯空白问题在入参层就被挡住：没有问题时检索与生成都没有意义。"""
     with pytest.raises(ValidationError):
         KbChatAskSchema(user_id="1", question="   ")
+
+
+def test_dedupe_resource_publications_keeps_best_publication_chunks() -> None:
+    """同一资源多个发布单元只留排序最前的发布单元，同一发布单元内的多切片保留。"""
+    hits = [
+        _hit("pub-first", "rec-first", seq=1, resource_id="doc-shared"),
+        _hit("pub-first", "rec-first", seq=2, resource_id="doc-shared"),
+        _hit("pub-second", "rec-second", seq=1, resource_id="doc-shared"),
+        _hit("pub-other", "rec-other", seq=1, resource_id="doc-other"),
+    ]
+
+    kept = chat_service._dedupe_resource_publications(hits)
+
+    assert [(hit.publication_id, hit.chunk_id) for hit in kept] == [
+        ("pub-first", "rec-first:1"),
+        ("pub-first", "rec-first:2"),
+        ("pub-other", "rec-other:1"),
+    ]
 
 
 async def test_chat_ask_rejects_non_numeric_user_id() -> None:
@@ -211,6 +230,50 @@ async def test_chat_ask_returns_no_evidence_without_recall(monkeypatch: pytest.M
         assert data["citations"] == []
     finally:
         await _drop_sessions(sessions)
+
+
+@requires_db
+async def test_chat_ask_dedupes_duplicate_publications_of_same_resource(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同一文档被多个团队发布时，问答只保留排序最前发布单元的引用，避免重复来源。"""
+    await ready()
+    team_id, group_code = await team(members=[USER_ID])
+    first_pub, first_rec = await entry(
+        team=group_code,
+        chunks=[{"seq": 1, "heading": "开通流程", "content": "第一份发布单元原文。"}],
+    )
+    second_pub, second_rec = await entry(
+        team=group_code,
+        chunks=[{"seq": 1, "heading": "开通流程", "content": "第二份发布单元原文。"}],
+    )
+    _stub_search(
+        monkeypatch,
+        [
+            _hit(first_pub, first_rec, content="第一份发布单元原文。", resource_id="doc-shared"),
+            _hit(second_pub, second_rec, content="第二份发布单元原文。", resource_id="doc-shared"),
+        ],
+    )
+    _stub_llm(monkeypatch, "按 [1] 办理。")
+    sessions: list[str] = []
+    try:
+        response = await call("POST", ASK_PATH, body=_body())
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        sessions.append(data["session_id"])
+
+        assert data["no_evidence"] is False
+        assert len(data["citations"]) == 1
+        assert data["citations"][0]["index"] == 1
+        assert data["citations"][0]["preview_url"].startswith(f"/kb/documents/{first_pub}/preview")
+        async with async_session_factory() as session:
+            stored = (
+                await session.execute(
+                    select(KbChatMessageModel).where(KbChatMessageModel.uuid == data["assistant_message_id"])
+                )
+            ).scalar_one()
+        assert [citation["publication_id"] for citation in stored.citations] == [first_pub]
+    finally:
+        await _drop_sessions(sessions)
+        await cleanup([first_pub, second_pub], [team_id])
 
 
 @requires_db

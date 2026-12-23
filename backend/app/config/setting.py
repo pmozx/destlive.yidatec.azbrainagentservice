@@ -375,8 +375,8 @@ class Settings(BaseSettings):
     KB_GRADE_JUDGE_ENABLE: bool = Field(
         default=False,
         description=(
-            "结构化输出二判：证据条数够但最高相关度偏低时，让模型判一次「资料是否足以回答」；"
-            "默认关闭（多一次模型调用就多一次延迟与费用），按环境开启"
+            "精排生效结果在灰区时是否二判“资料是否足以回答”；默认关闭（多一次模型调用就多一次延迟与费用），"
+            "按环境开启。精排跳过/降级时分数是 RRF 相对分（top1 恒为 1.0），问答固定对降级结果做二判，不受此开关控制"
         ),
     )
     KB_GRADE_JUDGE_TOP_SCORE: float = Field(

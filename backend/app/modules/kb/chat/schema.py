@@ -65,6 +65,8 @@ class ChatEvidence:
     summary: str = ""
     page: int = 1
     score: float = 0.0
+    #: 检索分数是否经精排校准；False 时 score 是 RRF 相对分（top1=1.0），二判不能只看分数阈值
+    reranked: bool = True
 
     @property
     def citation_id(self) -> str:

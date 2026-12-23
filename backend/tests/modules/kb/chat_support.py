@@ -60,14 +60,14 @@ def hit(publication_id: str, record_id: str) -> SearchHit:
     )
 
 
-def stub_search(monkeypatch: pytest.MonkeyPatch, hits: list[SearchHit]) -> None:
+def stub_search(monkeypatch: pytest.MonkeyPatch, hits: list[SearchHit], *, reranked: bool = True) -> None:
     """自然语言通道打桩：向量化未接入时也能验编排层（召回结果本身由 #07 用例负责）。"""
 
     async def fake_search(self, data, *, timing=None):  # noqa: ANN001, ANN202 - 打桩不需要精确签名
         if timing is not None:
             # 给观测层留一组非负分段耗时，验证问答链路确实把 timing 透传了下来
-            timing.update(authorize_ms=1, embed_ms=2, vector_ms=3, keyword_ms=4, fuse_ms=1, rerank_ms=5, rerank_skipped=False)
-        return SearchResult(hits=tuple(hits), authorized_publication_count=len(hits))
+            timing.update(authorize_ms=1, embed_ms=2, vector_ms=3, keyword_ms=4, fuse_ms=1, rerank_ms=5, rerank_skipped=not reranked)
+        return SearchResult(hits=tuple(hits), authorized_publication_count=len(hits), reranked=reranked)
 
     monkeypatch.setattr(KbRetrievalService, "natural_language_search", fake_search)
 

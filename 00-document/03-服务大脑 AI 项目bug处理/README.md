@@ -177,19 +177,20 @@
 ### 代码定位
 
 - 检索候选与每发布单元限流：`backend/app/modules/kb/retrieval/service.py` `_cap_per_publication`、`natural_language_search`
+- 证据去重：`backend/app/modules/kb/chat/service.py` `_dedupe_resource_publications`、`KbChatService._retrieve`
 - 证据组装与编号：`backend/app/modules/kb/chat/service.py` `KbChatService._retrieve`
 - 引用投影：`backend/app/modules/kb/chat/turn.py` `_project_citations`
 - 管理端/契约引用输出：`backend/app/modules_api/kb/chat/service.py` 的引用与 `source_snapshots` 投影
 
 ### 修复方向与状态
 
-建议方案（待确认）：
+已按推荐方案修复（本地代码）：
 
-1. 在检索结果进入证据前，按 `resource_id`（文档/FAQ 资源）去重，同一资源只保留排序最高的一个发布单元/切片作为证据，避免同一文档重复出现多个引用编号；或在检索结果层按 `resource_id` 归并后再分配证据编号。
-2. 若同一文档确实需要保留多个切片，也应按 `resource_id` 归并引用展示（同一条来源下挂多个片段/页码），确保 `citations` 与 `source_snapshots` 与 GSI 反馈页的来源口径一致。
-3. 补充单测：同一 `resource_id` 多个 active 发布单元时，回答只产生一个来源/引用；同时验证不同 `resource_id` 仍保留多条引用。
+1. 在 `KbChatService._retrieve` 中增加 `_dedupe_resource_publications`：检索命中按 `(resource_type, resource_id)` 锁定排序最前的发布单元，只保留该发布单元的切片命中，丢弃同一资源的其他团队发布单元；同一发布单元内的多个切片命中保留，不影响现有按切片引用和回答的行为。
+2. 新增纯函数单测 `test_dedupe_resource_publications_keeps_best_publication_chunks` 与数据库集成用例 `test_chat_ask_dedupes_duplicate_publications_of_same_resource`，校验同一资源多个发布单元只产生 1 条引用、且保留排序最前发布单元。
+3. 本地已通过 `check_docstrings.py`、`ruff` 与新增单测/`test_chat_turn.py`；数据库集成用例依赖测试库，待有库环境执行。
 
-状态：待确认（尚未改代码）。
+状态：已修复（本地代码，待部署与数据库环境回归验证）。
 
 ---
 
@@ -349,21 +350,22 @@
 
 ### 代码定位
 
-- 检索降级分支：`backend/app/modules/kb/retrieval/service.py` `_rrf_fuse`、`_rerank`（`len(fused) <= limit` 跳过与 `not used` 降级分支直接返回 RRF 窗口）
-- 相关度闸门与二判：`backend/app/core/chat/rerank.py` `grade`；`backend/app/config/setting.py` `KB_GRADE_JUDGE_ENABLE`（UAT 当前 false）、`KB_GRADE_JUDGE_TOP_SCORE`、`KB_RERANK_MIN_SCORE`、`KB_RERANK_RELATIVE_RATIO`
-- 引用投影与拒答：`backend/app/modules/kb/chat/turn.py`（仅 `_has_evidence=false` 时清空 citations）；`backend/app/core/chat/cite.py` `sanitize_citations` / `cited_indexes`
-- 提示词约束：`backend/sql/sbp_ai_system_prompt_template.json` 发布版
+- 检索降级分支与精排标记：`backend/app/modules/kb/retrieval/service.py` `_rrf_fuse`、`_rerank`、`natural_language_search`；`backend/app/modules/kb/retrieval/schema.py` `SearchResult.reranked`
+- 证据与二判：`backend/app/modules/kb/chat/schema.py` `ChatEvidence.reranked`；`backend/app/modules/kb/chat/service.py` `_dedupe_resource_publications`、`_retrieve`、`_insufficient`
+- 相关度闸门与配置：`backend/app/core/chat/rerank.py` `grade`；`backend/app/config/setting.py` `KB_GRADE_JUDGE_ENABLE`、`KB_GRADE_JUDGE_TOP_SCORE`、`KB_RERANK_MIN_SCORE`、`KB_RERANK_RELATIVE_RATIO`
+- 引用投影与拒答：`backend/app/modules/kb/chat/turn.py`（判为不足时走无证据拒答，固定 `NO_EVIDENCE_ANSWER`、清空 citations、`no_evidence=true`、`finish_reason=no_evidence`）；`backend/app/core/chat/cite.py` `sanitize_citations` / `cited_indexes`
+- 测试：`backend/tests/modules/kb/test_chat_grade.py`、`backend/tests/modules/kb/chat_support.py`
 
 ### 修复方向与状态
 
-建议方案（待确认）：
+已按推荐方案修复（本地代码）：
 
-1. **生成前控证据质量**：开启 `KB_GRADE_JUDGE_ENABLE`（或只对降级路径启用二判），对最高分处于灰区的证据调用充分性判定；判为不足时走无证据拒答，清空引用。
-2. **降级路径补相关度下限**：精排不可用时，不直接拿 RRF 相对分 1.0 当高置信证据；可结合关键词覆盖率/向量原始余弦分设最低门槛，或对纯 RRF 降级结果降低最大可信度并触发二判/拒答。需保持契约“精排不可用可降级召回”的口径，建议只收紧明显不相关的长尾。
-3. **回答拒答时清理引用**：当模型明确回答“无法获得/资料未涉及/没有找到”等无实质回答时，后处理将引用清空并把 `no_evidence`/`finish_reason` 置为拒答口径；同时在提示词中明确“若参考资料不足以回答问题，不要引用任何参考资料编号”，避免模型引用无关材料解释“未涉及”。
-4. 需和产品确认“无法回答时是否仍保留‘已参考哪些材料’的说明”这一边界；按当前 bug 口径应清空引用与来源。
+1. **标识精排降级**：`SearchResult` 新增 `reranked`，`natural_language_search` 在精排跳过/不可用降级时标记为 `false`；`ChatEvidence` 同步携带该标记，区分“精排绝对相关度”与“RRF 相对分（top1 恒为 1.0）”。
+2. **降级路径固定二判**：`KbChatService._insufficient` 对 `reranked=false` 的证据固定调用 `judge_sufficiency`，不再依赖 `KB_GRADE_JUDGE_ENABLE` 开关或 `top_score` 阈值判断；判为不足时由 `turn.py` 转无证据拒答，返回固定拒答话术、`no_evidence=true`、`finish_reason=no_evidence`、`citations=[]` 与空 `source_snapshots`。精排生效时仍保持原有“开关 + 灰区阈值”的触发条件。
+3. **不采用文本关键字后处理**：拒答时不提供参考资料的约束通过生成前充分性二判落实，避免用“无法/未找到”等关键字误伤正文中正常出现“资料未提及……”的合法回答；二判场景不可用/失败时仍按既有方案 fail-open，不影响问答可用性。
+4. **测试补充**：新增降级必判（开关关闭、`top_score=1.0` 仍判且判定不足转拒答清引用）、精排高分不额外判、以及 `test_chat_grade.py` 端到端数据库用例；本地通过纯函数单测、`check_docstrings.py`、`ruff`，数据库集成用例需有测试库时执行。
 
-状态：待确认（尚未改代码）。
+状态：已修复（本地代码，待部署与数据库环境回归验证）。
 
 ---
 
@@ -454,27 +456,20 @@
 
 ### 定位结论
 
-多余代码围栏来自旧版 MinerU 对 Word 转 PDF 后布局的 Markdown 还原结果，不是切片逻辑二次引入。修复路径需要先确认新的私有化 MinerU 4.4.6 是否仍产出同类围栏；若仍复现，需要在解析后增加针对 Word/列表场景的规范化清洗，或改用更适合代码/接口文档的解析方式。UAT 现有该文档的解析产物属于旧链路，建议重跑验证后再决定是否需要代码后处理。
+截图中的 ```txt / ```json 等代码围栏是切片正文中的合法 Markdown 格式标记（用于标识代码块或响应示例），不是解析产生的“多余内容”。GSI 页面当前按纯文本直接展示切片，因此把原始 Markdown 围栏符号显示出来了；AI 侧保留 Markdown 源格式用于检索与后续渲染是正确行为，无需在解析/切片阶段剥离围栏。建议 GSI 侧前端将切片内容按 Markdown 格式渲染，围栏会正常渲染为代码块而不是显示标记本身。
 
 ### 代码定位
 
 - 解析链路与切片：`backend/app/core/clients/mineru.py`、`backend/app/core/rag/mineru.py`、`backend/app/core/rag/chunker.py`
-- 解析产物落库：`backend/app/modules/kb/parse_job/runner.py`、`pipeline.py`
-- 解析器升级提交：`6a330b0 feat(parse): 接入私有化 MinerU 4.4.6 并重构规范化分页链路`
-- 历史任务数据：`sbp_ai_kb_parse_result`、`sbp_ai_kb_parse_step`
+- 切片正文原样保留 Markdown：`backend/app/core/rag/chunker.py`（代码块作为原子块保留）、`backend/app/modules/kb/parse_job/pipeline.py`（`content` 不做 HTML/围栏清洗）
+- 解析产物落库：`backend/app/modules/kb/parse_job/runner.py`
+- 前端展示侧：GSI 知识详情切片渲染（由 GSI 侧调整）
 
 ### 修复方向与状态
 
-建议方案（待确认）：
-
-1. **先重跑验证**：部署当前私有化 MinerU 4.4.6 版本后，重新解析「API文档.docx」，确认 `1.4/1.5` 节是否仍出现 `txt/json` 围栏及 JSON 结构错乱。
-2. 若新解析器仍复现：
-   - 增加解析后处理/规范化：识别“只包住单行列表项/短文本的孤立代码围栏”并去除围栏保留正文；对响应示例保留必要代码块，避免误删真实代码；
-   - 或调整预处理/解析档位（例如对 Word 文档评估保留原生文本结构而非仅依赖 PDF 版面还原）；
-   - 为「接口文档」类文档提供可配置的清洗规则与回归用例。
-3. 该问题与 131 来自同一份 KB-0000087 解析产物，建议一并验证，避免重复改两处。
-
-状态：待确认（需先重跑新解析器验证）。
+- 结论：非 AI 解析/切片缺陷，无需修改 AI 侧代码，按“无需处理”关闭。
+- 处理建议：GSI 前端渲染切片内容时使用 Markdown 渲染（代码围栏应渲染为代码块）；AI 侧继续保留切片原始 Markdown，不做围栏剥离，避免破坏代码块内容与检索语义。
+- 状态：已确认（用户确认无需处理，建议 GSI 侧前端使用 Markdown 渲染切片）。
 
 ---
 

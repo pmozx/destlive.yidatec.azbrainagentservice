@@ -52,6 +52,9 @@ class SearchResult:
     hits: tuple[SearchHit, ...]
     #: 本次授权可见的发布单元数：管理端据此区分「一条都无权看」与「有权看但库里没命中」
     authorized_publication_count: int = 0
+    #: 本结果分数是否经精排绝对相关度校准：False 表示精排跳过/降级，score 为 RRF 相对分（top1 恒为 1.0），
+    #: 不能把高分当成绝对置信度；问答层据此对降级结果补做证据充分性判定
+    reranked: bool = True
 
     @property
     def no_evidence(self) -> bool:

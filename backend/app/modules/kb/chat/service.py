@@ -55,7 +55,7 @@ from ..chat_session.schema import (
     derive_title,
 )
 from ..chat_session.service import ChatSessionNotFoundError
-from ..retrieval.schema import SearchQuery
+from ..retrieval.schema import SearchHit, SearchQuery
 from ..retrieval.service import KbRetrievalService, RetrievalAuthorizationUnavailable, RetrievalEmbeddingUnavailable
 from . import sse
 from .crud import ChunkKey, KbChatEvidenceCRUD
@@ -88,6 +88,40 @@ from .turn import (
 )
 
 _Snapshot = TurnSnapshot  # 兼容既有测试与内部注解的私有名
+
+
+def _dedupe_resource_publications(hits: Sequence[SearchHit]) -> list[SearchHit]:
+    """同一知识资源的多个团队发布单元只保留排序最前的发布单元及其切片命中。
+
+    同一份文档按多个受众团队发布时，AI 侧会存在多个 ``publication_id``、共享同一个
+    ``resource_id``；若全部进入证据，会表现为同一文档重复出现在引用里（AI 展示 3 个
+    来源，反馈页按资源只展示 1 个）。检索结果已按相关度排序，这里按资源锁定第一个
+    命中的发布单元，丢弃其余发布单元的切片；同一发布单元内的多切片命中不受影响。
+
+    Args:
+        hits: 检索返回的 chunk 级命中，按相关度从高到低排序。
+
+    Returns:
+        list[SearchHit]: 去重后的命中，保持原有顺序。
+    """
+    chosen_publications: dict[tuple[str, str], str] = {}
+    kept: list[SearchHit] = []
+    for hit in hits:
+        if not hit.resource_id:
+            kept.append(hit)
+            continue
+        key = (hit.resource_type, hit.resource_id)
+        winner = chosen_publications.setdefault(key, hit.publication_id)
+        if hit.publication_id != winner:
+            logger.info(
+                "问答证据按资源去重：resource={} 保留 publication={}，丢弃重复 publication={}",
+                hit.resource_id,
+                winner,
+                hit.publication_id,
+            )
+            continue
+        kept.append(hit)
+    return kept
 
 
 async def _answer_profile() -> ModelProfile:
@@ -436,6 +470,9 @@ class KbChatService:
         这种问法漏掉。向量化不可用时**不降级**成关键词检索（契约 #07 同一口径），
         交给上层按依赖故障处理。耗时与证据条数顺手记进 ``meter``（指标表与 trace 同源）；
         ``timing`` 是给观测层的检索分段耗时收集器，原样透传给检索服务。
+
+        检索命中先按 ``resource_id`` 去掉同一资源的重复发布单元，再按切片回查正文和编号；
+        避免多团队发布单元把同一文档拆成多条引用。
         """
         started = perf_counter()
         result = await KbRetrievalService().natural_language_search(
@@ -447,7 +484,7 @@ class KbChatService:
             ),
             timing=timing,
         )
-        hits = list(result.hits)
+        hits = _dedupe_resource_publications(result.hits)
         if not hits:
             meter.retrieve_ms = elapsed_ms(started)
             return []
@@ -488,6 +525,7 @@ class KbChatService:
                     summary=hit.summary,
                     page=hit.page_from or 1,
                     score=hit.score,
+                    reranked=result.reranked,
                 )
             )
         meter.evidences([evidence.score for evidence in evidences])
@@ -497,35 +535,45 @@ class KbChatService:
     async def _insufficient(
         self, question: str, evidences: Sequence[ChatEvidence], *, on_model_call: Callable[[], None] | None = None
     ) -> bool:
-        """灰区二判：条数与绝对分闸过关、但最高相关度偏低时，让模型判一次「资料够不够」。
+        """证据充分性二判：精排降级时必判，普通灰区按开关触发。
 
-        只在 ``KB_GRADE_JUDGE_ENABLE`` 打开且 ``top_score < KB_GRADE_JUDGE_TOP_SCORE`` 时
-        才多花一次模型调用；判定失败按「够答」处理（``judge_sufficiency`` 内部已降级），
+        精排跳过/降级时检索分数是 RRF 相对分（top1 恒为 1.0），不能当绝对置信度看，
+        否则无关文档也会过线；这类证据固定走一次二判，即使 ``KB_GRADE_JUDGE_ENABLE``
+        关闭也只对降级路径启用。精排生效时仍只在开关打开且 ``top_score < KB_GRADE_JUDGE_TOP_SCORE``
+        时判一次。判定失败按「够答」处理（``judge_sufficiency`` 内部已降级），
         给不出结论时宁可按原样回答，也不因为质检异常而拒答。
 
         Args:
             question: 本轮问题。
-            evidences: 检索拿到的证据（用于取 top_score 与拼判定上下文）。
+            evidences: 检索拿到的证据（用于取 top_score、降级标记与拼判定上下文）。
             on_model_call: 真要发起二判模型调用时的回调（同步问答用它把这次独立于生成图的
                 模型调用计入观测）；流式与不需要计数的调用方留空即可。
         """
-        if not settings.KB_GRADE_JUDGE_ENABLE or not evidences:
+        if not evidences:
             return False
         top_score = max((evidence.score for evidence in evidences), default=0.0)
-        if top_score >= settings.KB_GRADE_JUDGE_TOP_SCORE:
+        degraded = any(not evidence.reranked for evidence in evidences)
+        if not degraded and (
+            not settings.KB_GRADE_JUDGE_ENABLE or top_score >= settings.KB_GRADE_JUDGE_TOP_SCORE
+        ):
             return False
         if on_model_call is not None:
             # 二判是一次独立于生成图的模型调用，计入本轮调用次数（不数则判后拒答的轮会显示 0）
             on_model_call()
         sufficient, missing = await judge_sufficiency(question, recall_block(evidences))
-        trace_metadata(grade_judge="sufficient" if sufficient else "insufficient", grade_top_score=round(top_score, 4))
+        trace_metadata(
+            grade_judge="sufficient" if sufficient else "insufficient",
+            grade_top_score=round(top_score, 4),
+            grade_degraded=degraded,
+        )
         if sufficient:
             return False
         # 证据条数保留检索时那份（没进上下文），失败/拒答轮都靠 top_score 与这个标记区分
         logger.info(
-            "证据二判判为资料不足，转拒答：user_id={} 相关度={} 缺={}",
+            "证据二判判为资料不足，转拒答：user_id={} 相关度={} 降级={} 缺={}",
             self.user_id,
             round(top_score, 4),
+            degraded,
             missing or "未说明",
         )
         return True

@@ -414,17 +414,20 @@ class KbRetrievalService:
             cap=settings.SEARCH_MAX_PER_PUBLICATION,
         )
         _record(timing, "fuse_ms", started)
-        hits = _to_hits(await _rerank(data.query, fused, limit=data.limit, timing=timing), limit=data.limit)
+        rerank_timing: dict[str, Any] = timing if timing is not None else {}
+        hits = _to_hits(await _rerank(data.query, fused, limit=data.limit, timing=rerank_timing), limit=data.limit)
+        reranked = rerank_timing.get("rerank_skipped") is False
         logger.info(
-            "自然语言检索完成：user_id={} 授权发布单元={} 向量候选={} 关键词候选={} 融合={} 命中={}",
+            "自然语言检索完成：user_id={} 授权发布单元={} 向量候选={} 关键词候选={} 融合={} 命中={} 精排生效={}",
             data.user_id,
             len(authorized),
             len(vector_candidates),
             len(keyword_candidates),
             len(fused),
             len(hits),
+            reranked,
         )
-        return SearchResult(hits=hits, authorized_publication_count=len(authorized))
+        return SearchResult(hits=hits, authorized_publication_count=len(authorized), reranked=reranked)
 
     async def authorized_publication_ids(self, user_id: str) -> set[str]:
         """按 ``user_id`` 算可检索发布单元（JOIN 在 ``modules_gsi`` 内实现，此处只调用）。
