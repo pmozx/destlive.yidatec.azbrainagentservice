@@ -25,4 +25,4 @@ AZ 部署硬约束是 MinerU 只能私有化、禁止访问 mineru.net 公网 Sa
 
 ## 落地文档同步
 
-`00-document/01-服务大脑AI项目需求与架构文档/09-MinerU私有化部署与VLM推理配置方案.md` §九、`00-document/92-服务大脑-环境资源与凭据清单/02-MinerU应用与部署说明.md` §七、`GLOSSARY.md` 解析流水线「私有化 MinerU 解析」「解析档位」已加指针；MinerU 镜像 Dockerfile 与 compose 已迁入 `devops/common-server/`，独立构建机 → 阿里云镜像仓库 → 部署机 pull + alias 流程见 `devops/README.md` §6.5.1 与 09 §3.4。
+`00-document/01-服务大脑AI项目需求与架构文档/09-MinerU私有化部署与VLM推理配置方案.md` §九、`GLOSSARY.md` 解析流水线「私有化 MinerU 解析」「解析档位」已加指针；MinerU 镜像 Dockerfile 与 compose 已迁入 `devops/common-server/`，独立构建机 → 阿里云镜像仓库 → 部署机 pull + alias 流程见 `devops/README.md` §6.5.1 与 09 §3.4。
