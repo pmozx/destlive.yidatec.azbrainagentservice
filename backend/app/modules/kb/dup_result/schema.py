@@ -68,9 +68,9 @@ RESULT_TTL = timedelta(minutes=30)
 DEFAULT_GROUP_PAGE = 20
 MAX_GROUP_PAGE = 100
 MAX_MATCHES = 50
-# D06 切片级命中证据上限：契约要求「不静默截断，超过上限返回 RESULT_TOO_LARGE」，
-# 所以这是「超限就报错」的闸门，不是「截断到多少条」的窗口
-CHUNK_CHECK_MAX_MATCHES = 200
+# D06 切片级命中证据上限：契约 OpenAPI 的 matches.maxItems=20000，要求「不静默截断，
+# 超过上限返回 RESULT_TOO_LARGE」，所以这是「超限就报错」的闸门，不是「截断到多少条」的窗口
+CHUNK_CHECK_MAX_MATCHES = 20000
 
 # 比较与展示的长度上限：只影响「相似度算多长」「快照截多长」，不参与落库判定
 COMPARE_TEXT_LIMIT = 2000
