@@ -479,17 +479,31 @@ def _fingerprint(
     profile: ModelProfile,
     model: BaseChatModel | None = None,
 ) -> str:
-    """装配事实指纹：模型、模板（名称 + 版本 + 正文）、工具与中间件清单的摘要。
+    """装配事实指纹：模型连接、模板（名称 + 版本 + 正文）、工具与中间件清单的摘要。
 
     ``model`` 为空表示这一行不建图（非图场景），此时用档案标识代替实例上的模型名——
-    同样能反映「换了模型」。
+    同样能反映「换了模型」。模型档案的连接字段也要入摘要：改密钥 / 端点 / 采样参数后
+    重载必须重建图，不能因为模型名没变就复用持有旧连接的实例。
     """
     digest = hashlib.sha1()
     model_name = str(getattr(model, "model_name", "") or "") or profile.label
+    key_digest = hashlib.sha256((profile.api_key or "").encode("utf-8")).hexdigest()[:16]
+    profile_identity = json.dumps(
+        [
+            profile.key,
+            profile.model,
+            profile.provider,
+            profile.base_url,
+            key_digest,
+            json.dumps(dict(profile.params), sort_keys=True, ensure_ascii=False, default=str),
+        ],
+        ensure_ascii=False,
+    )
     parts = (
         row.key,
         row.model_key,
         model_name,
+        profile_identity,
         template.name,
         str(template.version),
         template.text,

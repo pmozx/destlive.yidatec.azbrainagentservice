@@ -92,10 +92,17 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     runtime = _FakeRuntime(_report())
     agents = _FakeAgentCRUD(db=object(), rows=[_agent(1, "kb-answer")])
     invalidations: list[int] = []
+    model_invalidations: list[int] = []
     monkeypatch.setattr(service_module, "SystemAgentConfigCRUD", lambda db: agents)
     monkeypatch.setattr(service_module, "get_agent_runtime", lambda: runtime)
     monkeypatch.setattr(service_module, "invalidate_agent_assembly", lambda: invalidations.append(1))
-    return SimpleNamespace(runtime=runtime, agents=agents, invalidations=invalidations)
+    monkeypatch.setattr(service_module, "invalidate_model_config_cache", lambda: model_invalidations.append(1))
+    return SimpleNamespace(
+        runtime=runtime,
+        agents=agents,
+        invalidations=invalidations,
+        model_invalidations=model_invalidations,
+    )
 
 
 def test_routes_are_registered() -> None:
@@ -160,6 +167,7 @@ async def test_reload_invalidates_then_rebuilds(env: SimpleNamespace) -> None:
     result = await AgentRuntimeService(db=object()).reload()
 
     assert env.invalidations == [1]
+    assert env.model_invalidations == [1], "重载也要让模型配置快照过期，读取最新密钥/地址"
     assert env.runtime.reloads == 1
     assert result.pending_reload is False
     assert result.agent_keys == ["kb-answer"]

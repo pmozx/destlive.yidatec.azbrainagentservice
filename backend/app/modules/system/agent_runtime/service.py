@@ -15,6 +15,7 @@ from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.agents import invalidate_model_config_cache
 from app.core.agents.assembly import AgentRuntime, get_agent_runtime, invalidate_agent_assembly
 from app.core.logger import logger
 from app.modules.system.agent_config.crud import SystemAgentConfigCRUD
@@ -36,11 +37,12 @@ class AgentRuntimeService:
     async def reload(self) -> AgentRuntimeOutSchema:
         """按当前配置重建全部智能体，并回同一形状。
 
-        先 ``invalidate`` 再 ``ensure_loaded``：行内容没变时后者会直接复用上一版，
-        而管理端点「重载」想要的正是「不管有没有变化，都按现在库里的样子重建」。
+        先让智能体装配与模型配置快照都过期，再 ``ensure_loaded``：行内容没变时后者会直接
+        复用上一版，而管理端点「重载」要按现在库里的模型密钥 / 地址 / 模板重建图。
         """
         runtime = get_agent_runtime()
         invalidate_agent_assembly()
+        invalidate_model_config_cache()
         await runtime.ensure_loaded()
         logger.info("管理端触发装配重载：可用={}", list(runtime.report.agent_keys) or "无")
         return await self._snapshot(runtime)

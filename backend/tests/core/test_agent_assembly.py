@@ -67,6 +67,7 @@ class _Harness:
             }
         )
         self.models: dict[str, Any] = models if models is not None else {"m1": SimpleNamespace(model_name="m1")}
+        self.profile_overrides: dict[str, dict[str, Any]] = {}
         self.checkpointer = object()
         self.captured: list[dict[str, Any]] = []
         self.template_calls: list[tuple[str, int]] = []
@@ -85,7 +86,12 @@ class _Harness:
     async def _profile(self, key: str, purpose: str) -> ModelProfile:
         if key not in self.models:
             raise LookupError(f"模型配置键 {key} 不存在或未启用")
-        return ModelProfile(purpose=purpose, key=key, model=key)
+        return ModelProfile(
+            purpose=purpose,
+            key=key,
+            model=key,
+            **self.profile_overrides.get(key, {}),
+        )
 
     async def _model(self, key: str) -> Any:
         if key not in self.models:
@@ -195,6 +201,26 @@ async def test_fingerprint_reuse_skips_factory_and_rebuilds_on_template_change()
     assert len(harness.captured) == 2
     assert third.fingerprints["kb-answer"] != first.fingerprints["kb-answer"]
     assert harness.captured[1]["system_prompt"] == "BONE CHANGED"
+
+
+async def test_fingerprint_rebuilds_graph_when_model_connection_changes() -> None:
+    """模型名不变、只改端点或密钥：重载必须重建图，不能复用持有旧连接的实例。"""
+    harness = _Harness([_row()])
+    first = await harness.runtime.ensure_loaded()
+    assert len(harness.captured) == 1
+
+    replacement = SimpleNamespace(model_name="m1")
+    harness.models["m1"] = replacement
+    harness.profile_overrides["m1"] = {
+        "base_url": "https://new-gateway.example/v1",
+        "api_key": "sk-new-key",
+    }
+    harness.runtime.invalidate()
+    second = await harness.runtime.ensure_loaded()
+
+    assert len(harness.captured) == 2
+    assert second.fingerprints["kb-answer"] != first.fingerprints["kb-answer"]
+    assert harness.captured[1]["model"] is replacement
 
 
 def test_compose_system_prompt_keeps_business_first() -> None:

@@ -640,3 +640,56 @@
 3. 知识发布与重复治理：越权切片与处置/分组/租户类错误改为数量或通用描述，不再拼内部 chunk_id / hit_id / 租户列表。
 4. 语音质检：步骤失败对外统一使用该步兜底文案（不再拼接场景键、配置表名或未知异常类型），预选规则版本错误不再回显预选值。
 5. 测试：`backend/tests/modules_api/base/test_contract_seams.py`、`backend/tests/modules_api/kb/test_chat_completion.py`、`backend/tests/modules/kb/test_parse_runner.py`、`backend/tests/modules/kb/test_parse_job.py`、`backend/tests/modules/voice/test_qc01_tracer.py`。
+
+---
+
+## 1152751166001000254
+
+【业务平台-座席端-知识库】AI询问"医药相关小知识"，提示"服务内部处理失败"
+
+### 基本信息
+
+| 项目 | 内容 |
+| --- | --- |
+| TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000254 |
+| 环境 | sit |
+| 严重程度 / 优先级 | normal / medium |
+| 状态 | new |
+| 报告人 | peifei.jia |
+| 处理人 | 吴强;xingxu.meng |
+| 测试账号 | test-zx |
+| 创建时间 | 2026-12-24 10:03:51 |
+
+### 现象与复现
+
+test-zx 在座席端知识库发起 AI 提问「医药相关小知识」，界面提示「服务内部处理失败」。用户指定的会话 `9f408034-aa13-47fb-a8ed-0416b77568ae` 在 SIT 库中标题为「新对话」、消息数为 0。同一账号下其他有证据命中的提问（如「医药」「测试」之前的轮次）在近期也出现同类失败；纯粹无证据的提问（如「测试」）可以正常返回拒答。
+
+### 排查过程
+
+1. **SIT 数据核对**（数据来源：`119.3.181.134:39990/service_brain`）：该会话创建于 10:01:35，10:01:47 发起流式问答后失败，请求台账记为 `INTERNAL_ERROR`，未写入消息，因此会话停留在「新对话 / 0 条消息」。
+2. **指标定位**：该轮问答命中 2 条证据（最高分 0.9985），检索耗时约 10–12 秒，生成阶段约 0.14–0.19 秒即失败，`tokens_in/out=0`，失败码 `MODEL_FAILED`；同一时段所有有证据进入生成的轮次均失败，无证据走拒答的轮次正常。说明检索正常，失败发生在模型生成调用。
+3. **现场配置变化**：SIT 系统配置表在 12-23 17:03 重建后，所有有证据的问答开始持续失败（此前同日 14:00 左右仍正常）。12-24 10:09 模型连通性测试返回成功；10:13 有人在管理端更新模型配置密钥并执行智能体重载，但 10:13:51、10:14:38、10:15:10 的问答仍为 `MODEL_FAILED`。
+4. **取到真实异常**：通过 SIT 管理端试问接口对同一会话复现，提示：
+   `LLM 服务 调用失败：OpenAIAuthenticationError: Error code: 401 - {'code': 30014, 'message': 'Token is invalid.'}`。
+5. **根因链**：配置表重建时模型行曾以占位密钥进入进程，启动期装配出的问答图持有了旧模型实例；之后管理端已把模型行密钥更新为有效值，且直接点「模型连通性测试」走数据库最新行可以通过，但「智能体重载」复用了已有的问答图，图里的旧模型实例没有重建，继续拿着旧密钥请求上游而收到 401。重载缓存指纹只包含模型名、模板、工具与中间件，没有包含 base_url / provider / 密钥 / 参数。
+
+### 定位结论
+
+- 检索与证据判定正常，故障点在生成阶段上游鉴权 `401 Token is invalid`。
+- 数据库当前模型配置正确（同一行做连通性测试通过），问题是进程内问答图缓存了旧密钥模型实例；模型配置更新或管理端 reload 后，因装配指纹未变化而继续复用旧图。
+- 对外只显示通用内部错误，未暴露真实原因；这也是界面只能看到「服务内部处理失败」的原因。
+
+### 代码定位
+
+- `backend/app/core/agents/assembly.py`：`_fingerprint` 只摘要了 `model_name` 等字段，未包含 `provider / base_url / api_key / params`；`_build_one` 命中旧指纹时直接复用已编译问答图，导致模型连接信息变更不生效。
+- `backend/app/modules/system/agent_runtime/service.py`：`reload` 只对智能体装配打标重建，未联动刷新模型运行时快照，现场直接改库/换密钥后的一次 reload 无法保证拿到新连接。
+- `backend/app/modules/system/model_config/service.py`：连通性测试每次按数据库行重新构造档案，因此会出现「页面测试通过、实际问答仍 401」的现象。
+
+### 修复方向与状态
+
+1. **现场恢复（优先）**：重启 SIT AI 服务进程，让问答图按当前数据库中的有效密钥重新装配；当前模型行连通性测试已通过。仅点管理端「智能体重载」无法修复旧图缓存。
+2. **代码修复（已完成本地）**：
+   - `assembly._fingerprint` 纳入模型档案的 `key / model / provider / base_url / 密钥摘要 / params`，模型连接信息变化即重建问答图；
+   - `agent-runtime/reload` 同步调用 `invalidate_model_config_cache()`，重载时重新读取模型配置；
+   - 回归测试：`backend/tests/core/test_agent_assembly.py`（模型名不变但换端点/密钥必须重建图）、`backend/tests/modules/system/test_agent_runtime_admin.py`（重载同时失效模型快照）。
+3. 状态：代码已修复（本地），待部署回归验证；文档待同步 TAPD。
