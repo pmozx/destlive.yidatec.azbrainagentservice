@@ -13,6 +13,12 @@ from mineru.parser import ParseResult
 
 from app.config.setting import settings
 from app.core.clients.mineru import MineruClient, MineruDocument, MineruImage, MineruPage
+from app.core.clients.mineru_online import (
+    MineruOnlineConfig,
+    MineruOnlineError,
+    MineruOnlinePage,
+    MineruOnlineResult,
+)
 from app.core.exceptions import CustomException
 from app.core.rag.mineru import MineruDocumentParser
 from app.core.rag.parsers import ParsedPage
@@ -53,6 +59,8 @@ def _client(**kwargs: Any) -> MineruClient:
         "tier": "standard",
         "ocr_mode": "auto",
         "timeout": 10,
+        # 单测默认关闭公网兜底，避免读到环境里的真实 token 后发起联网请求
+        "online_config": MineruOnlineConfig(enabled=False, api_token=""),
     }
     defaults.update(kwargs)
     return MineruClient(**defaults)
@@ -298,6 +306,177 @@ def test_parser_assembles_pages_and_middle_json() -> None:
     assert document.meta["model"] == "mineru-4.4.6"
     assert document.meta["task_id"] == ""
     assert document.meta["parse_elapsed_ms"] == 9
+    assert document.meta["provider"] == "private"
+
+
+def _online_config(**overrides: Any) -> MineruOnlineConfig:
+    """测试用公网兜底配置（默认关闭，用例按需开启）。"""
+    values: dict[str, Any] = {
+        "enabled": True,
+        "base_url": "https://mineru.net/api/v4",
+        "api_token": "test-token",
+        "model": "vlm",
+        "is_ocr": True,
+        "language": "ch",
+        "timeout": 10.0,
+        "max_concurrency": 1,
+    }
+    values.update(overrides)
+    return MineruOnlineConfig(**values)
+
+
+def _failing_private_parser(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """把私有官方 parser 换成按指定 ``code`` 失败的替身。"""
+    import mineru.parser as parser_module
+
+    class _FailingParser:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        async def parse_async(self, path: str, **kwargs: Any) -> Any:
+            error = RuntimeError("boom")
+            error.code = code  # type: ignore[attr-defined]
+            error.message = "boom"  # type: ignore[attr-defined]
+            raise error
+
+    monkeypatch.setattr(parser_module, "MinerUApiParser", _FailingParser)
+
+
+def _stub_online_result(filename: str = "a.pdf") -> MineruOnlineResult:
+    """公网兜底成功结果的最小替身。"""
+    return MineruOnlineResult(
+        markdown="# 公网正文",
+        pages=(MineruOnlinePage(page_no=1, markdown="# 公网正文"),),
+        content_list=[{"type": "text", "text": "公网正文", "page_idx": 0}],
+        images=(),
+        page_count=1,
+        filename=filename,
+        task_id="batch-1",
+        mode="vlm",
+        model="mineru.net-vlm",
+        elapsed_ms=7,
+        middle_json={"pages": [{"page_idx": 0}]},
+    )
+
+
+def test_extract_falls_back_to_online_on_private_parse_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """私有解析失败（资源/临时类）且显式开启兜底时，调用一次公网并标记 provider。"""
+    import app.core.clients.mineru as mineru_module
+
+    source = tmp_path / "a.pdf"
+    source.write_bytes(b"%PDF-1.4")
+    _failing_private_parser(monkeypatch, "parse_failed")
+    calls: list[str] = []
+
+    class _FakeOnlineClient:
+        def __init__(self, config: MineruOnlineConfig) -> None:
+            assert config.enabled is True
+            assert config.api_token == "test-token"
+
+        def extract(self, target: Path) -> MineruOnlineResult:
+            calls.append(target.name)
+            return _stub_online_result(target.name)
+
+    monkeypatch.setattr(mineru_module, "MineruOnlineClient", _FakeOnlineClient)
+    client = _client(online_config=_online_config())
+
+    doc = client.extract(source)
+
+    assert calls == ["a.pdf"]
+    assert doc.provider == "mineru.net"
+    assert doc.task_id == "batch-1"
+    assert doc.model == "mineru.net-vlm"
+    assert doc.middle_json == {"pages": [{"page_idx": 0}]}
+
+
+@pytest.mark.parametrize("code", ["invalid_api_key", "quality_tier_unavailable"])
+def test_extract_does_not_fall_back_on_auth_or_tier_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: str
+) -> None:
+    """鉴权/档位问题属于配置错误，不触发公网兜底。"""
+    import app.core.clients.mineru as mineru_module
+
+    source = tmp_path / "a.pdf"
+    source.write_bytes(b"%PDF-1.4")
+    _failing_private_parser(monkeypatch, code)
+    calls: list[str] = []
+
+    class _FakeOnlineClient:
+        def __init__(self, config: MineruOnlineConfig) -> None:
+            pass
+
+        def extract(self, target: Path) -> MineruOnlineResult:
+            calls.append(target.name)
+            return _stub_online_result(target.name)
+
+    monkeypatch.setattr(mineru_module, "MineruOnlineClient", _FakeOnlineClient)
+
+    with pytest.raises(CustomException):
+        _client(online_config=_online_config()).extract(source)
+    assert calls == []
+
+
+def test_extract_does_not_fall_back_when_disabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """兜底默认关闭：即使私有解析失败也不访问公网。"""
+    source = tmp_path / "a.pdf"
+    source.write_bytes(b"%PDF-1.4")
+    _failing_private_parser(monkeypatch, "parse_failed")
+    client = _client(online_config=_online_config(enabled=False, api_token=""))
+
+    with pytest.raises(CustomException) as excinfo:
+        client.extract(source)
+    assert excinfo.value.status_code == 502
+
+
+def test_extract_combines_primary_and_fallback_errors_without_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """公网也失败时抛出合并 502，文案包含两边原因且不泄漏 token。"""
+    import app.core.clients.mineru as mineru_module
+
+    source = tmp_path / "a.pdf"
+    source.write_bytes(b"%PDF-1.4")
+    _failing_private_parser(monkeypatch, "parse_failed")
+
+    class _FailingOnlineClient:
+        def __init__(self, config: MineruOnlineConfig) -> None:
+            pass
+
+        def extract(self, target: Path) -> MineruOnlineResult:
+            raise MineruOnlineError("公网服务失败", reason="upstream")
+
+    monkeypatch.setattr(mineru_module, "MineruOnlineClient", _FailingOnlineClient)
+
+    with pytest.raises(CustomException) as excinfo:
+        _client(online_config=_online_config()).extract(source)
+
+    assert excinfo.value.status_code == 502
+    assert "私有化 MinerU 解析失败" in excinfo.value.msg
+    assert "公网 mineru.net 兜底失败" in excinfo.value.msg
+    assert "test-token" not in excinfo.value.msg
+
+
+def test_translate_error_marks_only_resource_or_transient_failures_eligible() -> None:
+    """错误归因表：只有超时/不可达/解析类错误允许兜底。"""
+    client = _client(online_config=_online_config())
+
+    class _FakeSdkError(Exception):
+        def __init__(self, code: str) -> None:
+            super().__init__(code)
+            self.code = code
+            self.message = code
+
+    assert client._translate_error(_FakeSdkError("parse_failed"), "a.pdf").fallback_eligible is True
+    assert client._translate_error(TimeoutError("slow"), "a.pdf").fallback_eligible is True
+    assert client._translate_error(_FakeSdkError("invalid_api_key"), "a.pdf").fallback_eligible is False
+    assert (
+        client._translate_error(_FakeSdkError("quality_tier_unavailable"), "a.pdf").fallback_eligible
+        is False
+    )
 
 
 def test_install_mineru_parser_logs_private_config(monkeypatch: pytest.MonkeyPatch) -> None:

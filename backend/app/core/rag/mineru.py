@@ -1,10 +1,11 @@
-"""MinerU 解析器：PDF / Office / 图片走私有化 MinerU 做版面还原，产出 Markdown 作为分片输入。
+"""MinerU 解析器：PDF / Office / 图片优先走私有化 MinerU，显式开启时可兜底公网 mineru.net。
 
-为什么是同步实现：``DocumentParser.parse`` 本来就在解析线程池里执行，私有化 MinerU 的
+为什么是同步实现：``DocumentParser.parse`` 本来就在解析线程池里执行，MinerU 的
 “提交 + 上传 + 轮询”（分钟级）会一直占住该线程——这正是独立线程池的用途，无需再包协程。
 
 本模块只做 MinerU 结果到项目解析产物的映射与启动期注册；字节中转临时文件、
-SDK 调用、结果物化与分页渲染都由 :class:`app.core.clients.mineru.MineruClient` 承担。
+私有 SDK 调用、公网兜底协议、结果物化与分页渲染都由
+:class:`app.core.clients.mineru.MineruClient` 承担。
 """
 
 from pathlib import Path
@@ -79,6 +80,7 @@ class MineruDocumentParser:
                 "task_id": result.task_id,
                 "pages": result.page_count,
                 "parse_elapsed_ms": result.elapsed_ms,
+                "provider": getattr(result, "provider", "private"),
             },
             pages=[
                 ParsedPage(page_no=page.page_no, markdown=page.markdown)
@@ -108,10 +110,11 @@ def install_mineru_parser(parser: MineruDocumentParser | None = None) -> MineruD
     installed = parser or MineruDocumentParser(client=MineruClient())
     register_parser(installed, prepend=True)
     logger.info(
-        "==== MinerU 解析已接管 {}（私有服务 {}，档位 {}，并发上限 {}）====",
+        "==== MinerU 解析已接管 {}（私有服务 {}，档位 {}，并发上限 {}，公网兜底 {}）====",
         "/".join(installed.suffixes),
         settings.MINERU_BASE_URL,
         settings.MINERU_TIER,
         settings.MINERU_MAX_CONCURRENCY,
+        "已开启（mineru.net）" if settings.MINERU_FALLBACK_ENABLE else "关闭",
     )
     return installed

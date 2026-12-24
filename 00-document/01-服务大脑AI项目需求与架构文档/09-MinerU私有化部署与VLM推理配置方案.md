@@ -331,7 +331,7 @@ docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile a
 | `backend/app/modules/kb/parse_job/page_marks.py` + `runner.py` | 页标记改为按 `ParsedDocument.pages` 直接生成 `<<<PAGE n>>>`（空页也保留标记），不再从正文文本反查；`parse_job` 续跑快照用 `page_count`，兼容读取旧快照的 `page_map` 仅推算总页数 |
 | `backend/app/modules/kb/parse_job/artifacts.py` | `parse-artifacts/<job_id>/` 新增归档 `middle_json.json`，既有 `full.md / content_list.json / images/` 键保持不变；预签名投影新增 `middle_json_key / middle_json_url` |
 | `backend/app/core/document/preprocess.py` | 删除「PDF 超出 MinerU flash 限制，建议配置 token」告警 |
-| `backend/app/config/setting.py` + 五个 `env/.env.<env>` | 删除 `MINERU_API_TOKEN / FLASH_BASE_URL / MODEL / OCR / LANGUAGE`；新增私有化配置（下表），启用时 `MINERU_BASE_URL` 必填且拒绝 `mineru.net` |
+| `backend/app/config/setting.py` + 五个 `env/.env.<env>` | 删除 `MINERU_API_TOKEN / FLASH_BASE_URL / MODEL / OCR / LANGUAGE`；新增私有化配置（下表），启用时 `MINERU_BASE_URL` 必填且拒绝 `mineru.net`；另设默认关闭的公网兜底配置（`MINERU_FALLBACK_*`），显式开启时要求 token 且基址仅允许 `https://mineru.net` |
 | 镜像与编排 | 从 92 资源清单迁入 `devops/common-server/`：`Dockerfile.mineru-cpu`、`Dockerfile.mineru-gpu`（固定 `mineru==4.4.6`）、`docker-compose-mineru-cpu.yml`、`docker-compose-mineru-gpu.yml`；构建/推送/alias 流程见 §3.4 |
 
 | 配置项 | 五环境当前值 | 说明 |
@@ -343,6 +343,14 @@ docker compose -f devops/common-server/docker-compose-mineru-gpu.yml --profile a
 | `MINERU_OCR_MODE` | `auto` | `auto / txt / ocr` |
 | `MINERU_TIMEOUT` | `1800` | 总超时秒数；超时联动取消远端任务 |
 | `MINERU_MAX_CONCURRENCY` | `1` | 进程内在途解析上限；GPU 多卡/显存充裕时可调大 |
+| `MINERU_FALLBACK_ENABLE` | `false` | 是否允许私有化失败后兜底 `mineru.net`（默认关闭；鉴权/档位/输入错误不兜底） |
+| `MINERU_FALLBACK_BASE_URL` | `https://mineru.net/api/v4` | 公网兜底 API 根地址；只允许 `https://mineru.net` 域名，防止 token 外泄 |
+| `MINERU_FALLBACK_API_TOKEN` | 空 | 公网 mineru.net Token；只写 env/密钥管理，不提交仓库；开启兜底时必填 |
+| `MINERU_FALLBACK_MODEL` | `vlm` | `vlm / pipeline / MinerU-HTML` |
+| `MINERU_FALLBACK_OCR` / `MINERU_FALLBACK_LANGUAGE` | `true` / `ch` | 公网请求的 OCR 开关与文档语言 |
+| `MINERU_FALLBACK_TIMEOUT` / `MINERU_FALLBACK_MAX_CONCURRENCY` | `1800` / `1` | 公网兜底总超时与独立并发上限 |
+
+> 公网兜底默认关闭，仅在私有路径出现超时/不可达/解析失败（如 SIT 共享机内存不足导致 `PDF render worker exited: -9`）时尝试一次；`meta.provider` 记录 `private` 或 `mineru.net`。生产环境开启前须完成数据外发合规审批，SIT 可在部署侧注入 token 并设置 `MINERU_FALLBACK_ENABLE=true`。
 
 ### 9.2 CPU 实机验证（MinerU 4.4.6，`mineru-cpu:4`，`standard` 档）
 

@@ -30,6 +30,7 @@ from .base import BaseHttpClient
 from .embedding import EmbeddingClient, embedding_provider
 from .llm import LlmClient
 from .mineru import MineruClient, MineruConfig, MineruDocument, MineruImage, MineruPage
+from .mineru_online import MineruOnlineConfig, MineruOnlineError, MineruOnlineResult
 from .rerank import RerankClient, RerankHit
 from .s3 import S3Client, S3ClientError, get_s3_client, reset_s3_client
 
@@ -47,6 +48,9 @@ __all__ = [
     "MineruConfig",
     "MineruDocument",
     "MineruImage",
+    "MineruOnlineConfig",
+    "MineruOnlineError",
+    "MineruOnlineResult",
     "MineruPage",
     "RerankClient",
     "RerankHit",

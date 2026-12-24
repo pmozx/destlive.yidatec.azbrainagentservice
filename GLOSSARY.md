@@ -128,7 +128,9 @@
 
 **解析器协议与实现** —— 按后缀分发到 `DocumentParser`（`app/core/rag/parsers.py`）；纯文本 / HTML 走内置解析器，PDF / Office / 图片由 MinerU 解析器接管并在启动期注册。解析结果含正文、规范化分页 `pages`（1 起页号 + 每页 Markdown，含空页）、`content_list`、`images`、`middle_json` 与 `meta`；没有分页信息的纯文本解析器 `pages` 为空。
 
-**私有化 MinerU 解析（private MinerU parse）** —— 通过内网部署的 MinerU 4.x V1 API（`/v1/tasks`）解析文档；后端客户端固定使用官方 `mineru` 包（`MinerUApiParser`）并与服务端镜像同版本，构造时读取一次配置快照（`MineruConfig`），按解析器的规范化分页逐页渲染 Markdown。启用时 `MINERU_BASE_URL` 必填，空地址或 `mineru.net` 公网域名在启动期直接失败；不保留公网 SaaS 路径，也没有「无 token 即 flash」的降级模式。
+**私有化 MinerU 解析（private MinerU parse）** —— 通过内网部署的 MinerU 4.x V1 API（`/v1/tasks`）解析文档；后端客户端固定使用官方 `mineru` 包（`MinerUApiParser`）并与服务端镜像同版本，构造时读取一次配置快照（`MineruConfig`），按解析器的规范化分页逐页渲染 Markdown。启用时 `MINERU_BASE_URL` 必填，空地址或 `mineru.net` 公网域名在启动期直接失败；主路径默认不访问公网 SaaS，也没有「无 token 即 flash」的降级模式。
+
+**公网 MinerU 兜底（public mineru.net fallback）** —— 私有化 MinerU 出现资源/临时故障（超时、服务不可达、解析失败，如渲染子进程被 OOM 杀掉）时，在 `MINERU_FALLBACK_ENABLE=true` 显式开启且配置 `MINERU_FALLBACK_API_TOKEN` 的前提下，由 `mineru_online.py` 用 `httpx` 直连 `https://mineru.net/api/v4` 兜底一次。默认关闭；token 只随 `mineru.net` API 请求发送，不发给预签名上传/下载地址；鉴权、档位、输入与结果转换错误不兜底；`meta.provider` 记录 `private` / `mineru.net`。生产开启前须完成数据外发合规审批。
 
 **解析档位（MinerU tier）** —— `flash / basic / standard / advanced` 四档，由环境级 `MINERU_TIER` 固定传给服务端（不随请求变化）。`meta.mode` 记录服务端实际执行的档位（`extensions.mineru.tier`；Office/HTML 等原生文档固定为 flash），`meta.model` 记录 `mineru-<producer.version>`；官方 SDK 不暴露任务 ID，`meta.task_id` 为空串。
 

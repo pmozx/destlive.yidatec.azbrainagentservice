@@ -440,9 +440,9 @@ class Settings(BaseSettings):
     SPACE_UPLOAD_MAX_FILES: int = Field(default=10, description="单次批量上传文档数上限")
     SPACE_UPLOAD_MAX_SIZE_MB: int = Field(default=50, description="单个文档大小上限（MB），超限逐份报错不回滚整批")
 
-    # ---- MinerU 文档解析（私有化部署 V1 /v1/tasks，仅本地客户端 SDK）----
+    # ---- MinerU 文档解析（私有化部署 V1 /v1/tasks + 可选公网 mineru.net 兜底）----
     # 只处理二进制/版面类文档（PDF / Office / 图片）；纯文本与 HTML 仍走内置解析器。
-    # 禁止回落到 mineru.net 公网 SaaS：启用时 BASE_URL 必填且校验非公网域名。
+    # 主路径仍强制私有化地址；公网 mineru.net 仅在显式开启兜底时作为备用。
     MINERU_ENABLE: bool = Field(default=True, description="是否用 MinerU 接管 PDF/Office/图片解析")
     MINERU_BASE_URL: str = Field(default="", description="私有化 MinerU V1 API 根地址（如 http://<解析机>:8000）")
     MINERU_API_KEY: str = Field(default="", description="私有化 MinerU 服务鉴权 key（对应 api-server --api-key，可留空）")
@@ -450,6 +450,26 @@ class Settings(BaseSettings):
     MINERU_OCR_MODE: str = Field(default="auto", description="OCR 模式：auto / txt / ocr")
     MINERU_TIMEOUT: int = Field(default=1800, description="解析总超时（秒）；超时会联动取消远端任务")
     MINERU_MAX_CONCURRENCY: int = Field(default=1, description="客户端在途解析并发上限（单卡/CPU 建议 1）")
+    MINERU_FALLBACK_ENABLE: bool = Field(
+        default=False,
+        description="私有化 MinerU 发生资源/临时故障时是否允许兜底到 mineru.net 公网服务（默认关闭，需显式开启并配置 token）",
+    )
+    MINERU_FALLBACK_BASE_URL: str = Field(
+        default="https://mineru.net/api/v4",
+        description="公网 MinerU v4 API 根地址（只允许 https://mineru.net 域名）",
+    )
+    MINERU_FALLBACK_API_TOKEN: str = Field(
+        default="",
+        description="公网 mineru.net API Token（仅写 env/密钥管理，不能提交到仓库）",
+    )
+    MINERU_FALLBACK_MODEL: str = Field(
+        default="vlm",
+        description="公网兜底模型版本：vlm / pipeline / MinerU-HTML",
+    )
+    MINERU_FALLBACK_OCR: bool = Field(default=True, description="公网兜底是否开启 OCR")
+    MINERU_FALLBACK_LANGUAGE: str = Field(default="ch", description="公网兜底文档语言（如 ch / en）")
+    MINERU_FALLBACK_TIMEOUT: int = Field(default=1800, description="公网兜底解析总超时（秒）")
+    MINERU_FALLBACK_MAX_CONCURRENCY: int = Field(default=1, description="公网兜底在途解析并发上限")
 
     # ---- S3 兼容对象存储（支持 MinIO / 华为云 OBS / 阿里云 OSS 等）----
     # 走 S3 协议：换云厂商只改 endpoint 与凭据；provider 标识服务商类型（用于适配差异）
@@ -648,6 +668,30 @@ class Settings(BaseSettings):
             raise ValueError("MINERU_TIMEOUT 必须为正整数（秒）")
         if self.MINERU_MAX_CONCURRENCY <= 0:
             raise ValueError("MINERU_MAX_CONCURRENCY 必须为正整数")
+        return self
+
+    @model_validator(mode="after")
+    def _require_mineru_fallback_config(self) -> "Settings":
+        """公网兜底默认关闭；显式开启时必须启用主解析、配置 token 且地址只能是 mineru.net。"""
+        if not self.MINERU_FALLBACK_ENABLE:
+            return self
+        if not self.MINERU_ENABLE:
+            raise ValueError("MINERU_FALLBACK_ENABLE=true 时也必须设置 MINERU_ENABLE=true")
+        if not (self.MINERU_FALLBACK_API_TOKEN or "").strip():
+            raise ValueError(
+                "MINERU_FALLBACK_API_TOKEN 未配置：开启公网 mineru.net 兜底前请先注入可用 token"
+            )
+        raw = (self.MINERU_FALLBACK_BASE_URL or "").strip().rstrip("/")
+        parsed = urlsplit(raw)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (host == "mineru.net" or host.endswith(".mineru.net")):
+            raise ValueError("MINERU_FALLBACK_BASE_URL 必须是 https://mineru.net 域名（防止 token 外泄）")
+        if self.MINERU_FALLBACK_MODEL not in {"vlm", "pipeline", "MinerU-HTML"}:
+            raise ValueError("MINERU_FALLBACK_MODEL 必须是 vlm / pipeline / MinerU-HTML 之一")
+        if self.MINERU_FALLBACK_TIMEOUT <= 0:
+            raise ValueError("MINERU_FALLBACK_TIMEOUT 必须为正整数（秒）")
+        if self.MINERU_FALLBACK_MAX_CONCURRENCY <= 0:
+            raise ValueError("MINERU_FALLBACK_MAX_CONCURRENCY 必须为正整数")
         return self
 
     @model_validator(mode="after")

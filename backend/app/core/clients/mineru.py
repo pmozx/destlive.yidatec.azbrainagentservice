@@ -1,24 +1,25 @@
-"""MinerU 私有化解析客户端（官方 mineru SDK 门面）：提交 → 上传 → 轮询 → 下载结果包。
+"""MinerU 解析客户端（官方私有 SDK 门面）：私有优先，显式配置时可兜底公网 mineru.net。
 
 设计要点：
-1. 只连私有化部署的 V1 API（官方 ``mineru.parser.MinerUApiParser``，``/v1/tasks`` 协议）；
+1. 主路径只连私有化部署的 V1 API（官方 ``mineru.parser.MinerUApiParser``，``/v1/tasks`` 协议）；
    启用时必须配置 ``MINERU_BASE_URL``，配置校验会拒绝空地址与 ``mineru.net`` 公网 SaaS；
 2. 同步门面 + 线程池执行：调用方在独立解析线程里阻塞等待，内部用官方异步入口
    ``parse_async(cancel_on_cancel=True)`` 驱动，从而在统一超时后联动取消远端任务；
 3. 官方 SDK 不暴露任务 ID，异常类型 ``_V1APIError`` 也是私有的；这里只通过
    ``code`` / ``stage`` 等属性映射成 502/503/504 可读报错，避免把私有类型泄漏给调用方；
 4. 解析结果由官方 ``ParseResult.save()`` 物化图片，再从物化后的 typed ``ParseResult``
-   读取页结构、渲染 ``content_list`` 与逐页 Markdown；``middle_json`` 原样保留给产物归档。
+   读取页结构、渲染 ``content_list`` 与逐页 Markdown；``middle_json`` 原样保留给产物归档；
+5. 仅当 ``MINERU_FALLBACK_ENABLE=true`` 且私有路径出现资源/临时故障（超时、不可达、
+   解析失败）时，才调用一次公网 ``mineru.net`` v4 适配器兜底；鉴权、档位、输入文件与
+   结果转换类错误不兜底，避免把配置错误或确定失败静默转移出去。
 """
 
 import asyncio
 import shutil
 import tempfile
-import threading
 import time
-from collections.abc import Coroutine, Iterator
+from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -27,12 +28,33 @@ from urllib.parse import urlsplit
 from fastapi import status
 
 from app.config.setting import settings
+from app.core.clients.mineru_online import (
+    MineruOnlineClient,
+    MineruOnlineConfig,
+    ProcessParseGate,
+)
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 
 _T = TypeVar("_T")
 
 _TEXT_MEMBERS = frozenset({"markdown.md", "middle_json.json", "structured_content.json"})
+
+
+class _MineruClientError(CustomException):
+    """私有化 MinerU 客户端异常，附带是否允许触发公网兜底的归因标记。"""
+
+    def __init__(
+        self,
+        msg: str,
+        *,
+        status_code: int,
+        fallback_eligible: bool = False,
+        reason: str = "",
+    ) -> None:
+        super().__init__(msg=msg, status_code=status_code)
+        self.fallback_eligible = fallback_eligible
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -99,6 +121,7 @@ class MineruDocument:
     model: str
     elapsed_ms: int
     middle_json: dict[str, Any]
+    provider: str = "private"
 
 
 class _CollectingWriter:
@@ -126,35 +149,7 @@ class _CollectingWriter:
         self.files[path] = data.encode("utf-8")
 
 
-class _ProcessParseGate:
-    """进程级解析并发闸门：按并发上限惰性创建信号量，配置变化时重建。"""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._semaphore: threading.BoundedSemaphore | None = None
-        self._limit = 0
-
-    @contextmanager
-    def slot(self, limit: int) -> Iterator[None]:
-        """占据一个受限解析槽位。
-
-        Args:
-            limit: 当前并发上限（小于 1 时按 1 处理）。
-
-        Yields:
-            None: 占据槽位期间执行解析调用。
-        """
-        normalized = max(1, int(limit or 1))
-        with self._lock:
-            if self._semaphore is None or self._limit != normalized:
-                self._semaphore = threading.BoundedSemaphore(normalized)
-                self._limit = normalized
-            semaphore = self._semaphore
-        with semaphore:
-            yield
-
-
-_PARSE_GATE = _ProcessParseGate()
+_PARSE_GATE = ProcessParseGate()
 
 
 def mineru_sdk_available() -> bool:
@@ -250,6 +245,7 @@ class MineruClient:
         ocr_mode: str | None = None,
         timeout: float | None = None,
         max_concurrency: int | None = None,
+        online_config: MineruOnlineConfig | None = None,
     ) -> None:
         base = config or MineruConfig.from_settings()
         self.config = MineruConfig(
@@ -262,6 +258,7 @@ class MineruClient:
                 1, int(max_concurrency if max_concurrency is not None else base.max_concurrency)
             ),
         )
+        self.online_config = online_config or MineruOnlineConfig.from_settings()
 
     @property
     def base_url(self) -> str:
@@ -336,43 +333,54 @@ class MineruClient:
         code = str(getattr(exc, "code", "") or "").strip()
         message = str(getattr(exc, "message", "") or exc).strip()
         if isinstance(exc, TimeoutError) or code == "timeout" or getattr(exc, "timed_out", False):
-            return CustomException(
+            return _MineruClientError(
                 msg=f"{self.service_name} 解析超时（{self.config.timeout:g} 秒），已请求取消远端任务：{filename}",
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                fallback_eligible=True,
+                reason="timeout",
             )
         if code == "invalid_api_key":
-            return CustomException(
+            return _MineruClientError(
                 msg=f"{self.service_name} 鉴权失败：请检查 MINERU_API_KEY 与服务端 --api-key 是否一致",
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                reason="auth",
             )
         if code == "quality_tier_unavailable":
-            return CustomException(
+            return _MineruClientError(
                 msg=(
                     f"{self.service_name} 未提供档位「{self.config.tier}」："
                     "请检查服务端 --tier 开放上限（不会自动降档）"
                 ),
                 status_code=status.HTTP_502_BAD_GATEWAY,
+                reason="tier",
             )
         stage = str(getattr(exc, "stage", "") or "").strip()
         if stage:
             attempts = int(getattr(exc, "attempts", 0) or 0)
-            return CustomException(
+            return _MineruClientError(
                 msg=f"{self.service_name} 服务不可达（阶段 {stage}，尝试 {attempts} 次）：{self.config.base_url}（{exc}）",
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                fallback_eligible=True,
+                reason="transport",
             )
         if code:
-            return CustomException(
+            return _MineruClientError(
                 msg=f"{self.service_name} 解析失败（{code}）：{message}",
                 status_code=status.HTTP_502_BAD_GATEWAY,
+                fallback_eligible=True,
+                reason=code,
             )
         if isinstance(exc, FileNotFoundError):
-            return CustomException(
+            return _MineruClientError(
                 msg=f"{self.service_name} 无法解析：文件不存在 {filename}",
                 status_code=status.HTTP_400_BAD_REQUEST,
+                reason="input",
             )
-        return CustomException(
+        return _MineruClientError(
             msg=f"{self.service_name} 调用异常（{type(exc).__name__}）：{exc}",
             status_code=status.HTTP_502_BAD_GATEWAY,
+            fallback_eligible=True,
+            reason="unexpected",
         )
 
     def _to_document(self, result: Any, *, filename: str, elapsed_ms: int) -> MineruDocument:
@@ -390,7 +398,11 @@ class MineruClient:
         try:
             result.save(writer)
         except Exception as exc:  # 官方结果包物化失败（缺图/结构异常）
-            raise self._translate_error(exc, filename) from exc
+            translated = self._translate_error(exc, filename)
+            if isinstance(translated, _MineruClientError):
+                translated.fallback_eligible = False
+                translated.reason = "result"
+            raise translated from exc
 
         files = writer.files
         markdown = files.get("markdown.md", b"").decode("utf-8").strip()
@@ -484,7 +496,7 @@ class MineruClient:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def _extract_file(self, target: Path) -> MineruDocument:
-        """提交单个已落盘的本地文件到私有化服务并收敛结果。
+        """先走私有化解析；满足条件且显式开启兜底时调用一次公网 mineru.net。
 
         Args:
             target: 本地文件路径。
@@ -497,6 +509,37 @@ class MineruClient:
                 msg=f"{self.service_name} 无法解析：文件不存在 {target}",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            return self._extract_private_file(target)
+        except CustomException as exc:
+            if not self._can_fallback(exc):
+                raise
+            logger.warning(
+                "私有化 MinerU 解析失败（{}，reason={}），尝试公网 mineru.net 兜底：{}",
+                target.name,
+                getattr(exc, "reason", ""),
+                exc.msg,
+            )
+            try:
+                return self._extract_online_file(target)
+            except CustomException as fallback_exc:
+                logger.error(
+                    "MinerU 公网兜底也失败：{} | primary={} | fallback={}",
+                    target.name,
+                    exc.msg,
+                    fallback_exc.msg,
+                )
+                raise self._combined_error(exc, fallback_exc) from fallback_exc
+
+    def _extract_private_file(self, target: Path) -> MineruDocument:
+        """提交单个已落盘的本地文件到私有化服务并收敛结果。
+
+        Args:
+            target: 本地文件路径。
+
+        Returns:
+            MineruDocument: 解析产物。
+        """
         _ensure_private_base_url(self.config.base_url)
 
         parser = self._new_parser()
@@ -513,7 +556,7 @@ class MineruClient:
         elapsed_ms = int(durations[0]) if durations else int((time.perf_counter() - started) * 1000)
         document = self._to_document(result, filename=target.name, elapsed_ms=elapsed_ms)
         logger.info(
-            "==== MinerU 解析完成（{}）：{} 页，{} 字，{} 图，档位 {}，模型 {}，耗时 {}ms ====",
+            "==== MinerU 私有解析完成（{}）：{} 页，{} 字，{} 图，档位 {}，模型 {}，耗时 {}ms ====",
             document.filename,
             document.page_count,
             len(document.markdown),
@@ -523,3 +566,70 @@ class MineruClient:
             elapsed_ms,
         )
         return document
+
+    def _can_fallback(self, exc: CustomException) -> bool:
+        """仅显式开启兜底且主路径错误属于资源/临时故障时允许回落。"""
+        return bool(self.online_config.enabled and getattr(exc, "fallback_eligible", False))
+
+    def _extract_online_file(self, target: Path) -> MineruDocument:
+        """调用公网 mineru.net 适配器并把结果映射为项目内 ``MineruDocument``。
+
+        Args:
+            target: 本地文件路径。
+
+        Returns:
+            MineruDocument: 标记 ``provider=mineru.net`` 的解析产物。
+        """
+        result = MineruOnlineClient(self.online_config).extract(target)
+        document = MineruDocument(
+            markdown=result.markdown,
+            pages=tuple(
+                MineruPage(page_no=page.page_no, markdown=page.markdown)
+                for page in result.pages
+            ),
+            content_list=list(result.content_list),
+            images=tuple(
+                MineruImage(name=image.name, data=image.data) for image in result.images
+            ),
+            page_count=result.page_count,
+            filename=result.filename,
+            task_id=result.task_id,
+            mode=result.mode,
+            model=result.model,
+            elapsed_ms=result.elapsed_ms,
+            middle_json=dict(result.middle_json),
+            provider="mineru.net",
+        )
+        logger.info(
+            "==== MinerU 公网兜底解析完成（{}）：{} 页，{} 字，{} 图，模型 {}，耗时 {}ms ====",
+            document.filename,
+            document.page_count,
+            len(document.markdown),
+            len(document.images),
+            document.model,
+            document.elapsed_ms,
+        )
+        return document
+
+    def _combined_error(
+        self, primary: CustomException, fallback: CustomException
+    ) -> CustomException:
+        """合并主路径与兜底失败文案，保留可用于解析任务映射的状态码。"""
+        fallback_status = getattr(fallback, "status_code", status.HTTP_502_BAD_GATEWAY)
+        status_code = (
+            fallback_status
+            if fallback_status in {
+                status.HTTP_502_BAD_GATEWAY,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                status.HTTP_504_GATEWAY_TIMEOUT,
+            }
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        return _MineruClientError(
+            msg=(
+                f"私有化 MinerU 解析失败：{primary.msg}；"
+                f"公网 mineru.net 兜底失败：{fallback.msg}"
+            ),
+            status_code=status_code,
+            reason="fallback_failed",
+        )
