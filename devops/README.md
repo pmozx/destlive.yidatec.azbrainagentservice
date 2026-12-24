@@ -563,17 +563,17 @@ docker compose -f devops/common-server/docker-compose-agent.yml up -d
 cd ~/service_brain_agent
 
 # 部署：<env> <image_tag>（tag 取自 Jenkins 构建输出）
-bash devops/scripts/manual/deploy.sh uat 20261218150236
+bash devops/scripts/manual/deploy.sh uat 20261223163421
 
 # 回滚：拿历史 tag 重放（容器会被重建，数据卷不动）
 bash devops/scripts/manual/rollback.sh uat 20261029110000
 
 # 镜像仓库不是默认地址、或要换端口时，用环境变量覆盖（见第 7 节变量表）
 DOCKER_REPO_URL=registry.example.com DOCKER_REPO_NAMESPACE=team APP_PORT=8080 \
-    bash devops/scripts/manual/deploy.sh uat 20261218150236
+    bash devops/scripts/manual/deploy.sh uat 20261223163421
 
 # 无人值守（远程 ssh 一把梭）时跳过 y/N 确认
-yes | bash devops/scripts/manual/deploy.sh uat 20261218150236
+yes | bash devops/scripts/manual/deploy.sh uat 20261223163421
 ```
 
 脚本依次执行：创建共享网络 `service-brain-agent`（缺失时）→ 创建 `devops/data/logs` → `compose pull` → `up -d --remove-orphans`
