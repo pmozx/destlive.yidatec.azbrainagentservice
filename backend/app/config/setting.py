@@ -400,14 +400,16 @@ class Settings(BaseSettings):
     KB_GRADE_JUDGE_TIMEOUT: float = Field(
         default=8.0, description="二判超时（秒）；超时/上游异常/解析失败一律按「资料够答」处理，绝不因质检异常而拒答"
     )
-    KB_CONTEXT_MAX_CHARS: int = Field(default=6000, description="拼给模型的知识片段总字符上限")
-    KB_SNIPPET_CHARS: int = Field(default=160, description="引用来源摘要片段长度")
-    KB_HISTORY_TURNS: int = Field(default=4, description="带入多轮上下文的历史消息条数")
-    KB_HISTORY_MAX_CHARS: int = Field(
-        default=1200, description="历史正文字符总预算（从最新往旧累计，超出即停）：只按条数裁时一条超长回答就能挤出本轮证据"
+    KB_CONTEXT_MAX_CHARS: int = Field(
+        default=8000,
+        description="拼给模型的知识片段总字符上限（默认 8000，可完整容纳 8 条约 800 字切片及其标题）",
     )
-    KB_ANSWER_TEMPERATURE: float = Field(default=0.2, description="回答温度（知识问答建议低温）")
-    KB_ANSWER_MAX_TOKENS: int = Field(default=1500, description="回答最大 token 数")
+    KB_SNIPPET_CHARS: int = Field(default=160, description="引用来源摘要片段长度")
+    KB_HISTORY_TURNS: int = Field(default=6, description="带入多轮上下文的历史消息条数")
+    KB_HISTORY_MAX_CHARS: int = Field(
+        default=3000,
+        description="历史正文字符总预算（从最新往旧累计，超出即停）：只按条数裁时一条超长回答就能挤出本轮证据",
+    )
     KB_LLM_TIMEOUT: float = Field(default=90.0, description="单轮回答总预算（秒）：覆盖检索 + 生成 + 落库")
     KB_CHAT_SYNC_BUDGET_SECONDS: float = Field(
         default=55.0,

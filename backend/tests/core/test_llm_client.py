@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 
-from app.config.setting import settings
 from app.core.agents import PURPOSE_KB_ANSWER, ModelProfile, build_profile
 from app.core.agents import model_builder as builder_module
 from app.core.agents.model_builder import (
@@ -29,8 +28,14 @@ BASE_URL = "http://127.0.0.1:9"
 
 
 def _profile() -> ModelProfile:
-    """一份直接构造的档案：本文件只验客户端，不查配置表（ADR-0009 后也没有 env 可拼）。"""
-    return build_profile(PURPOSE_KB_ANSWER, key=MODEL, model=MODEL, base_url=BASE_URL)
+    """一份直接构造的档案：模拟模型配置行提供的默认采样参数，不查配置表。"""
+    return build_profile(
+        PURPOSE_KB_ANSWER,
+        key=MODEL,
+        model=MODEL,
+        base_url=BASE_URL,
+        model_defaults={"temperature": 0.2, "max_tokens": 4096},
+    )
 
 
 async def test_chat_model_merges_profile_params_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,15 +63,15 @@ async def test_chat_model_merges_profile_params_and_overrides(monkeypatch: pytes
     assert kwargs["model_provider"] == "openai"
     assert kwargs["base_url"] == BASE_URL
     assert kwargs["streaming"] is True and kwargs["stream_usage"] is True
-    assert kwargs["temperature"] == settings.KB_ANSWER_TEMPERATURE
-    assert kwargs["max_tokens"] == settings.KB_ANSWER_MAX_TOKENS
+    assert kwargs["temperature"] == 0.2
+    assert kwargs["max_tokens"] == 4096
     assert kwargs["timeout"] == DEFAULT_TIMEOUT_SECONDS, "行里没配 timeout 时用构造层内置保底"
     assert kwargs["max_retries"] == DEFAULT_MAX_RETRIES
 
     overridden = client.chat_model(profile, overrides={"max_tokens": 100})
     assert overridden is not first, "覆盖参数是另一份请求配置，不能复用实例"
     assert calls[1][1]["max_tokens"] == 100
-    assert calls[1][1]["temperature"] == settings.KB_ANSWER_TEMPERATURE, "覆盖只能改自己声明的键"
+    assert calls[1][1]["temperature"] == 0.2, "覆盖只能改自己声明的键"
 
     await client.aclose()
 

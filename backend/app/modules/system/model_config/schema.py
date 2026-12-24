@@ -34,7 +34,7 @@ ALLOWED_CONFIG_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
 
 #: 新建时的默认参数模板（按类型）：页面会预填同一份，服务端在这里兜底，避免库里出现空 ``{}``
 DEFAULT_CONFIG_BY_TYPE: dict[str, dict[str, Any]] = {
-    MODEL_TYPE_CHAT: {"temperature": 0.2, "max_tokens": 1500, "timeout": 60, "max_retries": 2},
+    MODEL_TYPE_CHAT: {"temperature": 0.2, "max_tokens": 4096, "timeout": 60, "max_retries": 2},
     MODEL_TYPE_EMBEDDING: {"timeout": 60, "batch_size": 16, "concurrency": 3, "max_retries": 2},
     MODEL_TYPE_RERANK: {"timeout": 30, "score_is_logit": True},
     MODEL_TYPE_ASR: {"timeout": 120, "max_retries": 2},

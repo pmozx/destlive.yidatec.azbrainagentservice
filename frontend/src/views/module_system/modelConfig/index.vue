@@ -323,7 +323,7 @@ const MODEL_TYPE_TAGS = { chat: 'primary', embedding: 'success', rerank: 'warnin
 
 /** 默认参数模板：与服务端 schema.DEFAULT_CONFIG_BY_TYPE 一致（页面预填，服务端兜底） */
 const DEFAULT_CONFIG_BY_TYPE = {
-  chat: { temperature: 0.2, max_tokens: 1500, timeout: 60, max_retries: 2 },
+  chat: { temperature: 0.2, max_tokens: 4096, timeout: 60, max_retries: 2 },
   embedding: { timeout: 60, batch_size: 16, concurrency: 3, max_retries: 2 },
   rerank: { timeout: 30, score_is_logit: true },
   asr: { timeout: 120, max_retries: 2 },

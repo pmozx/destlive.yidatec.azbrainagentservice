@@ -114,14 +114,9 @@ async def test_invalidate_forces_one_reload(monkeypatch: pytest.MonkeyPatch) -> 
     assert len(queries) == 2, "过期标记后必须重查一次"
 
 
-def test_merge_keeps_builtin_for_keys_the_table_omits(monkeypatch: pytest.MonkeyPatch) -> None:
-    """表里只写了 temperature 时，max_tokens 仍取用途内置默认——逐键兜底而非整份替换。"""
-    monkeypatch.setattr(settings, "KB_ANSWER_TEMPERATURE", 0.2)
-    monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)
-
-    merged: dict[str, Any] = merge_params(PURPOSE_KB_ANSWER, {"temperature": 0.7})
-
-    assert merged == {"temperature": 0.7, "max_tokens": 1500}
+def test_kb_answer_has_no_settings_sampling_fallback() -> None:
+    """问答采样/输出默认值统一来自模型行，settings 不再维护第二份默认值。"""
+    assert merge_params(PURPOSE_KB_ANSWER, {}) == {}
 
 
 def test_scene_params_beat_table_defaults() -> None:
@@ -140,7 +135,7 @@ def test_faq_uses_the_raised_row_max_tokens() -> None:
 
 
 def test_faq_falls_back_to_the_builtin_max_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
-    """行没写 max_tokens 时用可被覆盖的兜底 16384：不回落管理台新建行的 1500。"""
+    """行没写 max_tokens 时用可被覆盖的兜底 16384：不回落管理台新建行的 4096。"""
     monkeypatch.setattr(settings, "PARSE_FAQ_MAX_TOKENS", 16384)
 
     merged: dict[str, Any] = merge_params(PURPOSE_PARSE_FAQ, {})
@@ -156,14 +151,12 @@ def test_faq_row_max_tokens_beats_the_builtin() -> None:
     assert merged["max_tokens"] == 32768
 
 
-def test_chat_max_tokens_stays_on_the_purpose_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """问答与 FAQ 共用一行模型配置：行上的上限为 FAQ 放宽，问答口径仍由用途配置钉住。"""
-    monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)
-
+def test_kb_answer_uses_model_row_defaults() -> None:
+    """问答的 temperature / max_tokens 等默认值直接取模型行，场景不再覆盖。"""
     merged: dict[str, Any] = merge_params(PURPOSE_KB_ANSWER, {"max_tokens": 4096, "temperature": 0.7})
 
-    assert merged["max_tokens"] == 1500
-    assert merged["temperature"] == 0.7, "场景没声明的键照常沿用表值"
+    assert merged["max_tokens"] == 4096
+    assert merged["temperature"] == 0.7
 
 
 def test_unknown_config_keys_are_dropped_with_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,22 +184,17 @@ async def test_matching_key_supplies_connection_and_defaults(monkeypatch: pytest
     assert profile.label == "deepseek-flash", "指标按模型标识归集"
     assert (profile.provider, profile.base_url, profile.api_key) == ("openai", "http://gateway.local/v1", "sk-row")
     assert profile.params["temperature"] == 0.7
-    assert profile.params["max_tokens"] == settings.KB_ANSWER_MAX_TOKENS, (
-        "行上的 max_tokens 是给 FAQ 抽取放宽的；问答口径由用途配置钉住"
-    )
+    assert profile.params["max_tokens"] == 800, "问答的采样/输出默认参数直接取模型行"
     assert profile.timeout == settings.KB_LLM_TIMEOUT
 
 
-async def test_empty_table_defaults_keep_builtin_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """行里 ``default_config_json`` 为空时参数回落到用途内置默认，不改变生成效果。"""
+async def test_empty_table_defaults_do_not_recreate_settings_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """行里 ``default_config_json`` 为空时不再从 settings 补问答采样默认值。"""
     _install(monkeypatch, [_row(default_config_json={})])
-    monkeypatch.setattr(settings, "KB_ANSWER_TEMPERATURE", 0.2)
-    monkeypatch.setattr(settings, "KB_ANSWER_MAX_TOKENS", 1500)
 
     profile = await load_profile(PURPOSE_KB_ANSWER, key="deepseek-flash")
 
-    assert profile.params["temperature"] == 0.2
-    assert profile.params["max_tokens"] == 1500
+    assert profile.params == {}
 
 
 async def test_unknown_key_raises_even_with_a_default_row(monkeypatch: pytest.MonkeyPatch) -> None:

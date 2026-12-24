@@ -1,6 +1,6 @@
 """按用途钉选的模型档案（规范 14.1.2 / L27 的配置侧落地）。
 
-为什么需要这一层：三个消费点的口径本就不同——问答要低温且限 1500 token、二判要 8 秒硬超时且
+为什么需要这一层：三个消费点的口径本就不同——问答采样默认由模型配置行提供、二判要 8 秒硬超时且
 失败不升级、FAQ 提取要 300 秒预算。这些参数原先散落在 settings 与各调用点，日志与指标只能
 看到「用了哪个模型」，看不到「这条成本属于哪个用途」。
 
@@ -141,10 +141,9 @@ def scene_params(purpose: str) -> Mapping[str, Any]:
     FAQ 抽取与建议元数据是这里的条目：同一份文档要抽出一致的结果，低温是场景要求而不是
     模型的默认脾气，所以它不该被某个模型行改掉。
 
-    问答的 ``max_tokens`` 也钉在这里：问答与 FAQ 共用同一行模型配置，行上的输出上限要为
-    FAQ 放宽；问答的口径由 ``KB_ANSWER_MAX_TOKENS`` 决定，契约的
-    ``options.max_output_tokens`` 再作为最内层单次覆盖。因此问答的 ``temperature`` 走
-    :func:`builtin_params`（允许被模型行调），``max_tokens`` 只在这里钉一次。
+    问答的采样/输出默认参数不在这里重复维护，统一由模型配置行的
+    ``default_config_json`` 提供；契约的 ``options.max_output_tokens`` 仍在调用层作为
+    最内层单次覆盖（优先级最高）。
 
     Args:
         purpose: 模型用途标识，见 ``PURPOSES``。
@@ -152,8 +151,6 @@ def scene_params(purpose: str) -> Mapping[str, Any]:
     Returns:
         需要覆盖的生成参数；该用途没有硬性要求时是空映射。
     """
-    if purpose == PURPOSE_KB_ANSWER:
-        return {"max_tokens": settings.KB_ANSWER_MAX_TOKENS}
     if purpose == PURPOSE_PARSE_FAQ:
         return {"temperature": 0.1}
     if purpose == PURPOSE_PARSE_SUGGESTED:
@@ -167,8 +164,8 @@ def builtin_params(purpose: str) -> Mapping[str, Any]:
     这是**逐键**兜底而不是整份替换：既有部署普遍只改了配置表里的连接方式，没抄采样参数，
     整份替换会让问答默默从 ``temperature=0.2`` 变成网关默认值。
 
-    两处 ``max_tokens`` 分工不同：问答的上限由 :func:`scene_params` 单独钉住（口径不能被行
-    改掉）；FAQ 的上限放在这里做兜底——行写了就按行来，行没写不能回落管理台新建行的 1500。
+    问答的采样/输出默认参数统一由模型配置行提供，不在这里重复设置；FAQ 的上限放在这里做
+    兜底——行写了就按行来，行没写不能回落管理台新建行的 4096。
 
     Args:
         purpose: 模型用途标识，见 ``PURPOSES``。
@@ -176,8 +173,6 @@ def builtin_params(purpose: str) -> Mapping[str, Any]:
     Returns:
         该用途的内置生成参数；没有内置要求时是空映射。
     """
-    if purpose == PURPOSE_KB_ANSWER:
-        return {"temperature": settings.KB_ANSWER_TEMPERATURE}
     if purpose == PURPOSE_PARSE_FAQ:
         return {"max_tokens": settings.PARSE_FAQ_MAX_TOKENS}
     return {}

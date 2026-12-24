@@ -9,11 +9,11 @@
     "api_key": "sk-REPLACE-ME",
     "default_config_json": {
       "temperature": 0.2,
-      "max_tokens": 4096,
+      "max_tokens": 8192,
       "timeout": 60,
       "max_retries": 2
     },
-    "description": "问答 / 灰区二判 / 旅程话术 / 建议元数据共用；连接与密钥只看本行（ADR-0009），api_key 是占位符——部署后在「模型配置」页替换成真实密钥（新库种子不带真实密钥）。FAQ 抽取使用独立行 faq-extract（max_tokens=16384），与问答互不牵制；问答的上限由用途配置钉住（KB_ANSWER_MAX_TOKENS），不受本行影响",
+    "description": "问答 / 灰区二判 / 旅程话术 / 建议元数据共用；连接与密钥只看本行（ADR-0009），api_key 是占位符——部署后在「模型配置」页替换成真实密钥（新库种子不带真实密钥）。问答的采样与输出默认参数统一由本行 default_config_json 提供（当前 temperature=0.2、max_tokens=8192、timeout=60、max_retries=2）；#14/#16 契约传入的 options.max_output_tokens 按次覆盖，优先级最高。FAQ 抽取使用独立行 faq-extract（max_tokens=16384），与问答互不牵制",
     "enabled": true,
     "is_default": true,
     "sort": 0
