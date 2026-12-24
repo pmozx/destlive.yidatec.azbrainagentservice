@@ -19,6 +19,7 @@ from typing import Any, Protocol, runtime_checkable
 from fastapi import status
 
 from app.core.exceptions import CustomException
+from app.core.logger import logger
 
 _TEXT_ENCODINGS: tuple[str, ...] = ("utf-8-sig", "utf-8", "gb18030")
 
@@ -76,11 +77,24 @@ class DocumentParser(Protocol):
 
 
 def read_document_bytes(path: Path) -> bytes:
-    """读取文档字节；失败转成 400 可读异常（路径、权限、文件缺失都在这里收口）。"""
+    """读取文档字节；失败转成 400 可读异常（路径、权限、文件缺失都在这里收口）。
+
+    Args:
+        path: 待读取的本地文档路径。
+
+    Returns:
+        bytes: 文档原始字节。
+
+    Raises:
+        CustomException: 文件不可读时返回 400。
+    """
     try:
         return path.read_bytes()
     except OSError as exc:
-        raise CustomException(msg=f"文档读取失败：{path}（{exc}）", status_code=status.HTTP_400_BAD_REQUEST) from exc
+        logger.warning("文档读取失败：path={} error={}", path, exc)
+        raise CustomException(
+            msg="文档读取失败，请确认文件可读后重试。", status_code=status.HTTP_400_BAD_REQUEST
+        ) from exc
 
 
 class PlainTextParser:
@@ -203,10 +217,7 @@ def _resolve_parser(suffix: str) -> DocumentParser:
         if suffix in parser.suffixes:
             return parser
     raise CustomException(
-        msg=(
-            f"暂不支持解析 {suffix or '无后缀'} 文件；已接入：{'/'.join(supported_suffixes())}"
-            "（PDF/Office/图片需启用并安装 MinerU 解析器）"
-        ),
+        msg=f"暂不支持解析 {suffix or '无后缀'} 文件。",
         status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
     )
 

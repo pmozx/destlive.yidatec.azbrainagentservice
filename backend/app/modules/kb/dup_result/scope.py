@@ -38,6 +38,18 @@ async def build_scope_from_store(
     ``publication_ids`` 留空表示「全部生效发布单元」；给定时只治理这些发布单元，
     其中不存在的 ID 直接报错——静默忽略等于少比了内容还报成功。
     ``tenant_id`` 留空则按范围内发布单元的租户推导（混租户时要求显式指定）。
+
+    Args:
+        db: 异步数据库会话。
+        tenant_id: 调用方指定的租户；为空时由发布单元推导。
+        publication_ids: 限定治理范围的发布单元 ID 列表。
+
+    Returns:
+        tuple[ScopeData, str]: 治理范围快照与实际使用的租户标识。
+
+    Raises:
+        DupInvalidRequestError: 范围内无生效知识或跨租户未指定租户。
+        DupScopeTooLargeError: 范围内内容数超过治理上限。
     """
     stmt = (
         select(KbPublicationModel, KbRevisionModel.content_hash)
@@ -100,7 +112,7 @@ async def build_scope_from_store(
             f"治理范围最多 {limit} 条内容，本次命中 {len(merged)} 条，请指定 publication_ids 缩小范围。"
         )
     if tenant_id is None and len(tenants) > 1:
-        raise DupInvalidRequestError(f"治理范围包含多个租户 {sorted(tenants)}，请指定 tenant_id。")
+        raise DupInvalidRequestError("治理范围包含多个租户，请指定 tenant_id。")
 
     resources = tuple(
         SpotResource(

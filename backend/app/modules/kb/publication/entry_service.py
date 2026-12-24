@@ -408,7 +408,9 @@ class KbEntryService:
             publication_id=data.publication_id, chunk_ids=provided
         )
         if foreign:
-            raise EntryScopeError(f"切片 {sorted(foreign)} 属于其它发布单元，不能引用他人的 chunk_id。")
+            raise EntryScopeError(
+                f"存在 {len(foreign)} 个不属于当前发布单元的切片，不能引用其它发布单元的 chunk_id。"
+            )
 
     async def _build_chunk_rows(self, data: EntryWriteData) -> list[dict[str, Any]]:
         """切片 → 向量 → 行；向量条数不足/维度不符直接失败，不入库。

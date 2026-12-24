@@ -317,8 +317,11 @@ class LibreOfficeConverter:
                     stdout, stderr = process.communicate(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     _terminate(process)
+                    logger.warning(
+                        "LibreOffice 转换超时：timeout={}s binary={}", timeout, binary
+                    )
                     raise OfficeTimeoutError(
-                        f"文档转换超过 {timeout:.0f} 秒未完成，请拆分文档或稍后重试。"
+                        "文档转换超时，请拆分文档或稍后重试。"
                     ) from None
             finally:
                 if profile_root is not None:
@@ -347,7 +350,8 @@ class LibreOfficeConverter:
                 start_new_session=os.name != "nt",
             )
         except OSError as exc:
-            raise OfficeUnavailableError(f"无法启动 LibreOffice（{binary}）：{exc}") from exc
+            logger.warning("无法启动 LibreOffice：binary={} error={}", binary, exc)
+            raise OfficeUnavailableError() from exc
 
     @staticmethod
     def _collect(

@@ -23,7 +23,7 @@ class UnsupportedDocumentError(DocumentPreprocessError):
 class OfficeUnavailableError(DocumentPreprocessError):
     """运行环境没有可用的 LibreOffice。"""
 
-    def __init__(self, msg: str = "文档转换服务不可用（未安装 LibreOffice）。") -> None:
+    def __init__(self, msg: str = "文档转换服务暂不可用，请稍后重试。") -> None:
         super().__init__(msg=msg, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 

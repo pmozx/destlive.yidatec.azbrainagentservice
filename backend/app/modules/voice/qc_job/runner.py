@@ -159,12 +159,24 @@ def _failure_of(exc: Exception, step: str) -> tuple[str, str]:
     if isinstance(exc, RecordingError):
         return exc.code, exc.message
     if isinstance(exc, CustomException):
-        return default_code, exc.msg
+        logger.warning(
+            "语音质检业务异常：step={} status_code={} detail={}",
+            step,
+            exc.status_code,
+            exc.msg,
+        )
+        return default_code, default_message
     if isinstance(exc, gsi_contract.GsiContractError):
+        logger.warning("语音质检出站契约异常：step={} detail={}", step, exc)
         return default_code, default_message
     detail = str(exc).strip()
-    message = f"{type(exc).__name__}: {detail}" if detail else default_message
-    return default_code, message
+    logger.warning(
+        "语音质检步骤异常：step={} type={} detail={}",
+        step,
+        type(exc).__name__,
+        detail or "-",
+    )
+    return default_code, default_message
 
 
 class _VoiceStepAdapter:

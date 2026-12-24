@@ -257,10 +257,15 @@ def _from_validation_error(exc: RequestValidationError, request_id: str | None) 
 
 def _from_custom_exception(exc: CustomException) -> ContractApiError:
     """基座/客户端异常归一：保留 4xx 语义，5xx 与超时归为可重试的 `INTERNAL_ERROR`。"""
-    code = code_for_status(exc.status_code)
     if exc.status_code >= 500:
-        # 模型服务地址未配、向量化/生成超时等：契约里没有专用码，按 Q13 建议归 internal_error
-        code = INTERNAL_ERROR
+        # 模型地址、上游响应与配置细节只写服务端日志；对外统一内部错误与通用文案
+        logger.warning(
+            "[contract /v1] 基座异常：status_code={} detail={}",
+            exc.status_code,
+            exc.msg,
+        )
+        return ContractApiError(INTERNAL_ERROR, DEFAULT_MESSAGES[INTERNAL_ERROR])
+    code = code_for_status(exc.status_code)
     return ContractApiError(code, exc.msg, status_code=exc.status_code)
 
 

@@ -401,6 +401,28 @@ async def test_extract_fails_when_document_exceeds_the_page_limit(monkeypatch) -
     assert ledger.rows[STEP_EXTRACT]["status"] == "failed"
 
 
+async def test_extract_sanitizes_parser_failure_details(monkeypatch) -> None:
+    """解析器 5xx 失败：对外只给通用重试提示，不把内部地址或密钥写进失败原因。"""
+    ledger = _install_ledger(monkeypatch)
+
+    async def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise CustomException(
+            msg="MinerU 鉴权失败：MINERU_API_KEY 与 --api-key 不一致",
+            status_code=503,
+        )
+
+    monkeypatch.setattr(runner.pipeline, "parse_and_chunk", _boom)
+    state = ParseState(request=_request())
+    state.source = b"%PDF-1.4"
+
+    with pytest.raises(CustomException) as exc_info:
+        await runner._step_extract(state)
+
+    assert exc_info.value.msg == "文档解析服务暂不可用，请稍后重试。"
+    assert "MINERU_API_KEY" not in exc_info.value.msg
+    assert ledger.rows[STEP_EXTRACT]["status"] == "failed"
+
+
 def _faq_scene(monkeypatch) -> None:
     """FAQ 场景替身：模板渲染与档案固定，只验编排不验提示词。"""
     assets = SimpleNamespace(

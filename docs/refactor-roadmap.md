@@ -283,9 +283,9 @@
 
 **落地物**（六张票、七笔提交：`1538499`（01 抽出 `faq_answer`）/ `4971b9f`（02 预算归位）/ `1da1184`（03 `done_indexes`）/ `db4cd0e`（04 段级并发）/ `92a821b`（05 运维 SQL）/ `2ea78a2`（路线图补线）/ 本笔（06 实测回填））：
 
-- `backend/app/modules/kb/parse_job/faq_answer.py` —— 「一段正文怎么调一次模型」：结束原因判定、截断话术（带模型行键与当前 `max_tokens`）、JSON 数组提取、页码夹取、问答投影，以及「答案是不是半句话」的尾巴正则
+- `backend/app/modules/kb/parse_job/faq_answer.py` —— 「一段正文怎么调一次模型」：结束原因判定、截断日志（模型行键与当前 `max_tokens` 只进日志，对外话术保持通用）、JSON 数组提取、页码夹取、问答投影，以及「答案是不是半句话」的尾巴正则
 - `backend/app/modules/kb/parse_job/json_output.py` —— 「围栏 + 括号区间」提取唯一实现，FAQ 与建议元数据共用
-- `backend/app/modules/kb/parse_job/faq_extract.py` —— 编排：切段 → 按 `done_indexes` 只补缺段 → `Semaphore` + `TaskGroup` 并发（`PARSE_FAQ_CONCURRENCY`，设 1 即串行）→ 按段号合并；失败取消其余在飞段、保留已完成段写新形状快照，报错带「第 k/共 N 段失败」前缀
+- `backend/app/modules/kb/parse_job/faq_extract.py` —— 编排：切段 → 按 `done_indexes` 只补缺段 → `Semaphore` + `TaskGroup` 并发（`PARSE_FAQ_CONCURRENCY`，设 1 即串行）→ 按段号合并；失败取消其余在飞段、保留已完成段写新形状快照，对外报错只带「第 k/共 N 段（页码范围）」位置与通用提示，技术细节只写日志
 - `backend/app/core/agents/profiles.py` —— FAQ 输出上限兜底 `PARSE_FAQ_MAX_TOKENS=16384` 落在 `builtin` 层（行值优先，场景不钉死数字）
 - `faq-extract` 模型行与 `parse-faq` 场景绑定（原存量库运维脚本已清理，现由种子直接承载）——输出上限 16384 与场景指向随种子初始化；原模型配置补数脚本第 4 段的历史说明已随脚本清理
 - `docs/adr/0010`（页码归属）、`docs/adr/0011`（本线四个决策）；测试 `test_faq_extraction.py` / `test_faq_json_output.py` / `test_parse_runner.py`

@@ -31,6 +31,7 @@ from app.core.logger import logger
 
 from . import faq_answer
 from .faq_segments import FaqSegment, merge_faq_chunks, split_faq_segments
+from .page_marks import PAGE_MARKER_RE
 
 #: 段级尝试上限：首次 + 2 次重试。一次上游抖动不该让整份文档白跑一遍。
 SEGMENT_ATTEMPTS = 3
@@ -226,7 +227,7 @@ async def extract_faq(
         len(pending),
     )
 
-    failures: list[tuple[int, Exception]] = []
+    failures: list[tuple[FaqSegment, Exception]] = []
     started = time.perf_counter()
 
     async def run_segment(segment: FaqSegment) -> None:
@@ -241,10 +242,10 @@ async def extract_faq(
                 page_count=page_count,
             )
         except Exception as exc:  # noqa: BLE001 截断等直达异常也要带上段号
-            failures.append((segment.index, exc))
+            failures.append((segment, exc))
             raise
         if error is not None:
-            failures.append((segment.index, error))
+            failures.append((segment, error))
             raise error
         sink.mark_done(segment.index, chunks, warnings)
         if on_progress is not None:
@@ -279,15 +280,14 @@ async def extract_faq(
         time.perf_counter() - started,
     )
     if failures:
-        index, error = min(failures, key=lambda item: item[0])
-        raise _segment_failed(index, len(segments), error) from error
+        segment, error = min(failures, key=lambda item: item[0].index)
+        raise _segment_failed(segment, len(segments), error) from error
 
     merged, duplicates = merge_faq_chunks([sink.chunks])
     warnings = list(sink.warnings)
     if len(segments) > 1:
         warnings.append(
-            f"FAQ 分段抽取共 {len(segments)} 段，已完成 {len(sink.done_indexes)} 段"
-            f"（每段不超过 {settings.PARSE_FAQ_MAX_CHARS} 字符，段间重叠 1 页）。"
+            f"FAQ 分段抽取共 {len(segments)} 段，已完成 {len(sink.done_indexes)} 段。"
         )
     if duplicates:
         warnings.append(f"FAQ 分段合并时去掉 {duplicates} 条重复问题。")
@@ -299,28 +299,39 @@ async def extract_faq(
     return merged, warnings
 
 
-def _segment_failed(index: int, total: int, error: Exception) -> CustomException:
-    """把段级失败说清是「第几段/共几段」：整任务失败，缺口段留给续跑。
+def _segment_page_label(segment: FaqSegment) -> str:
+    """段的页码范围（``第 2-3 页``）：正文没有页标记时返回空串。"""
+    pages = [int(value) for value in PAGE_MARKER_RE.findall(segment.text)]
+    if not pages:
+        return ""
+    start, end = min(pages), max(pages)
+    return f"第 {start} 页" if start == end else f"第 {start}-{end} 页"
 
-    业务异常保留原类型与状态码（截断仍是截断），只给文案加段号前缀；非业务异常
-    （上游客户端报错等）包成 502。
+
+def _segment_failed(segment: FaqSegment, total: int, error: Exception) -> CustomException:
+    """把段级失败收敛成对外话术：只报段号与页码范围，模型/配置细节只进日志。
+
+    业务异常保留原类型与状态码（截断仍是截断）；非业务异常（上游客户端报错等）
+    包成 502。对外话术不拼接原始异常文本，避免把模型名称、max_tokens 等细节带给调用方。
 
     Args:
-        index: 失败段号（0 起）。
+        segment: 失败段（段号从 0 起）。
         total: 本次分段结果的总段数。
         error: 该段最后一次异常。
 
     Returns:
-        CustomException: 带段号前缀、可直接抛给调用方的业务异常。
+        CustomException: 带段号与页码位置、可直接抛给调用方的业务异常。
     """
-    prefix = f"第 {index + 1}/共 {total} 段失败："
-    if isinstance(error, CustomException):
-        error.msg = prefix + error.msg
-        return error
-    return CustomException(
-        msg=prefix + (str(error) or type(error).__name__),
-        status_code=status.HTTP_502_BAD_GATEWAY,
-    )
+    location = f"第 {segment.index + 1}/共 {total} 段失败"
+    pages = _segment_page_label(segment)
+    if pages:
+        location += f"（{pages}）"
+    logger.warning("FAQ 分段失败：{}；原因：{}", location, error)
+    msg = f"{location}，请稍后重试或联系管理员。"
+    if isinstance(error, faq_answer.FaqOutputTruncated):
+        return faq_answer.FaqOutputTruncated(msg=msg, status_code=error.status_code)
+    status_code = error.status_code if isinstance(error, CustomException) else status.HTTP_502_BAD_GATEWAY
+    return CustomException(msg=msg, status_code=status_code)
 
 
 async def _extract_segment(

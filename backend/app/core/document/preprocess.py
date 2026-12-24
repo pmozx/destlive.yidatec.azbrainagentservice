@@ -136,7 +136,7 @@ class DocumentPreprocessor:
                 data,
                 kind,
                 started,
-                warnings=(f"Office 转 PDF 失败（{exc.msg}），已按原文件继续解析。",),
+                warnings=("Office 转 PDF 失败，已按原文件继续解析。",),
             )
 
         name = f"{Path(file_name).stem or 'document'}.pdf"

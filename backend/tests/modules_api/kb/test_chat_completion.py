@@ -7,8 +7,15 @@
 
 import pytest
 
+from app.core.exceptions import CustomException
 from app.modules.kb.chat_session.service import ChatSessionNotFoundError
-from app.modules_api.base.errors import INVALID_REQUEST, NOT_FOUND, UNSUPPORTED_STREAM, ContractApiError
+from app.modules_api.base.errors import (
+    INTERNAL_ERROR,
+    INVALID_REQUEST,
+    NOT_FOUND,
+    UNSUPPORTED_STREAM,
+    ContractApiError,
+)
 from app.modules_api.kb.chat import service as chat_api
 from app.modules_api.kb.chat.schema import ChatCompletionRequest
 
@@ -62,6 +69,20 @@ class _NoSessionService:
         raise ChatSessionNotFoundError("会话不存在")
 
 
+class _LeakyGenerationService:
+    """模型装配/调用失败替身：原异常带内部模型键与 max_tokens，不能透给 #14 调用方。"""
+
+    def __init__(self, *, user_id: int, tenant_id: str) -> None:
+        self.user_id = user_id
+
+    async def completion(self, **kwargs: object) -> None:
+        """抛带内部细节的基座业务异常。"""
+        raise CustomException(
+            msg="模型 deepseek-v4-flash 不可用（装配期初始化失败）：max_tokens=4096",
+            status_code=503,
+        )
+
+
 async def test_completion_rejects_stream_before_anything_else(monkeypatch: pytest.MonkeyPatch) -> None:
     """``stream=true`` 在进入检索与模型调用之前拒绝：契约本期只支持非流式。"""
     ledger = _Ledger()
@@ -87,3 +108,22 @@ async def test_completion_accepts_deprecated_model_key(monkeypatch: pytest.Monke
     assert exc_info.value.code != INVALID_REQUEST, "不能再按模型标识白名单拒绝"
     assert ledger.started == ["req-001"], "废弃字段不影响正常流程"
     assert ledger.finished == [NOT_FOUND], "失败也要给台账收尾"
+
+
+async def test_completion_sanitizes_generation_failure_details(monkeypatch: pytest.MonkeyPatch) -> None:
+    """生成侧内部异常：台账记内部错误，对外只给通用文案，不透出模型键与参数。"""
+    ledger = _Ledger()
+    monkeypatch.setattr(chat_api, "_LEDGER", ledger)
+    monkeypatch.setattr(chat_api, "KbChatService", _LeakyGenerationService)
+
+    with pytest.raises(ContractApiError) as exc_info:
+        await chat_api.create_completion(_payload())
+
+    error = exc_info.value
+    assert error.code == INTERNAL_ERROR
+    assert error.status_code == 500
+    assert error.message == "问答生成暂不可用，请稍后重试。"
+    assert "deepseek" not in error.message
+    assert "max_tokens" not in error.message
+    assert ledger.started == ["req-001"]
+    assert ledger.finished == [INTERNAL_ERROR]

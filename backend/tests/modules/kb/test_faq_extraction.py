@@ -433,8 +433,40 @@ async def test_extract_faq_names_the_failed_segment_under_concurrency(monkeypatc
             sink=sink,
         )
 
-    assert "第 2/共 3 段失败" in exc_info.value.msg
+    assert "第 2/共 3 段失败（第 2 页），请稍后重试或联系管理员。" == exc_info.value.msg
+    assert "上游抖动" not in exc_info.value.msg, "内部异常文本不能带给调用方"
     assert 0 in sink.done_indexes, "先完成的段不能被取消带走"
+
+
+async def test_failed_segment_message_includes_page_range(monkeypatch) -> None:
+    """失败位置要能落到页码：跨页段报「第 2-3 页」，且不泄漏原始异常。"""
+    blocks = [f"<<<PAGE {page}>>>\n" + f"第{page}页正文。" * 6 for page in range(1, 5)]
+    text = "\n".join(blocks)
+    monkeypatch.setattr(settings, "PARSE_FAQ_MAX_CHARS", len(blocks[0]) * 2 + 2)
+    monkeypatch.setattr(settings, "PARSE_FAQ_CONCURRENCY", 1)
+    monkeypatch.setattr(faq_extract, "RETRY_BACKOFF", 0)
+
+    async def fake_build(chunk: str, **_kwargs) -> tuple[list[dict], list[str]]:
+        if _pages_of(chunk) == (2, 3):
+            raise CustomException(msg="上游报错 deepseek max_tokens=4096", status_code=502)
+        return [_row(_page_of(chunk))], []
+
+    monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
+
+    with pytest.raises(CustomException) as exc_info:
+        await faq_extract.extract_faq(
+            text,
+            prompt_text="提取 FAQ",
+            bone="FAQ 骨架",
+            profile=_profile(),
+            language="zh-CN",
+            page_count=4,
+            sink=faq_extract.FaqExtractionSink(),
+        )
+
+    assert exc_info.value.msg == "第 2/共 3 段失败（第 2-3 页），请稍后重试或联系管理员。"
+    assert "deepseek" not in exc_info.value.msg
+    assert "max_tokens" not in exc_info.value.msg
 
 
 async def test_extract_faq_backs_off_between_retryable_attempts(monkeypatch) -> None:
@@ -522,6 +554,7 @@ async def test_extract_faq_retries_a_failing_segment_then_raises(monkeypatch) ->
         )
 
     assert "第 2/共 3 段失败" in exc_info.value.msg
+    assert "上游抖动" not in exc_info.value.msg
     assert attempts == {1: 1, 2: faq_extract.SEGMENT_ATTEMPTS}
     assert [row["heading"] for row in sink.chunks] == ["第1页的问题？"]
     assert sink.done_indexes == {0}
@@ -540,7 +573,10 @@ async def test_extract_faq_does_not_retry_a_truncated_segment(monkeypatch) -> No
     async def fake_build(text: str, **_kwargs) -> tuple[list[dict], list[str]]:
         page = _page_of(text)
         attempts[page] = attempts.get(page, 0) + 1
-        raise faq_extract.faq_answer.FaqOutputTruncated(msg="FAQ 提取输出被截断。", status_code=502)
+        raise faq_extract.faq_answer.FaqOutputTruncated(
+            msg="FAQ 提取输出被截断：parse-faq 引用的模型行 deepseek-v4-flash 的 max_tokens=4096",
+            status_code=502,
+        )
 
     monkeypatch.setattr(faq_extract.faq_answer, "build_faq_chunks", fake_build)
     sink = faq_extract.FaqExtractionSink()
@@ -556,8 +592,8 @@ async def test_extract_faq_does_not_retry_a_truncated_segment(monkeypatch) -> No
             sink=sink,
         )
 
-    assert "第 1/共 3 段失败" in exc_info.value.msg
-    assert "截断" in exc_info.value.msg
+    assert exc_info.value.msg == "第 1/共 3 段失败（第 1 页），请稍后重试或联系管理员。"
+    assert "deepseek" not in exc_info.value.msg and "max_tokens" not in exc_info.value.msg
     assert attempts == {1: 1}, "截断不重试，且从第一段就直接失败"
     assert sink.chunks == [] and sink.done_indexes == set()
 

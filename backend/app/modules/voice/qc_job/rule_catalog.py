@@ -395,19 +395,13 @@ def build_rule_snapshot(job: VoiceQcJobSnapshot, document: dict[str, Any]) -> di
         release_id = preset
         preset_team = _find_team(document, first_team_id)
         if preset_team is None or str(preset_team.get("status")) != "1":
-            raise RuleCatalogError(
-                "RULE_RELEASE_NOT_FOUND", f"{RULE_RELEASE_NOT_FOUND_MESSAGE}：{preset}"
-            )
+            raise RuleCatalogError("RULE_RELEASE_NOT_FOUND", RULE_RELEASE_NOT_FOUND_MESSAGE)
         preset_ids = _parse_release_ids(preset)
         if preset_ids is None:
-            raise RuleCatalogError(
-                "RULE_RELEASE_NOT_FOUND", f"{RULE_RELEASE_NOT_FOUND_MESSAGE}：{preset}"
-            )
+            raise RuleCatalogError("RULE_RELEASE_NOT_FOUND", RULE_RELEASE_NOT_FOUND_MESSAGE)
         selected = _resolve_preset_selection(preset_team, preset_ids)
         if selected is None:
-            raise RuleCatalogError(
-                "RULE_RELEASE_NOT_FOUND", f"{RULE_RELEASE_NOT_FOUND_MESSAGE}：{preset}"
-            )
+            raise RuleCatalogError("RULE_RELEASE_NOT_FOUND", RULE_RELEASE_NOT_FOUND_MESSAGE)
         resolved_team = preset_team
     else:
         if recomputed is None or recomputed_selection is None or recomputed_team is None:

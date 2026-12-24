@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.agents import ignore_model_key
 from app.core.database import async_session_factory
+from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.request_body import get_json_body
 from app.modules.kb.chat import sse as chat_sse
@@ -376,6 +377,12 @@ async def create_completion(payload: ChatCompletionRequest) -> ChatCompletionRes
         logger.error("#14 问答检索向量化不可用：{}", exc)
         await _LEDGER.finish(request_id=payload.request_id, status=STATUS_FAILED, error_code=INTERNAL_ERROR)
         raise ContractApiError(INTERNAL_ERROR, "向量化依赖暂不可用，请稍后重试。") from exc
+    except CustomException as exc:
+        logger.warning(
+            "#14 问答生成失败：status_code={} detail={}", exc.status_code, exc.msg
+        )
+        await _LEDGER.finish(request_id=payload.request_id, status=STATUS_FAILED, error_code=INTERNAL_ERROR)
+        raise ContractApiError(INTERNAL_ERROR, "问答生成暂不可用，请稍后重试。") from exc
     except Exception:
         # 未预期的失败（模型端点 5xx / 超时等）：台账必须收尾，否则 #15 永远显示 pending
         await _LEDGER.finish(request_id=payload.request_id, status=STATUS_FAILED, error_code=INTERNAL_ERROR)

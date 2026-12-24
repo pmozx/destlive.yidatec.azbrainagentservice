@@ -23,8 +23,8 @@ from app.core.agents import ModelProfile
 from app.core.agents.assembly import compose_system_prompt
 from app.core.agents.profiles import purpose_timeout
 from app.core.clients import get_llm_client
-from app.core.clients.llm import empty_answer, model_failure
 from app.core.exceptions import CustomException
+from app.core.logger import logger
 from app.core.messages import content_text
 
 from .json_output import json_array
@@ -55,15 +55,19 @@ def _finish_reason(message: Any) -> str:
 
 
 def _truncated_error(profile: ModelProfile, answer: str) -> FaqOutputTruncated:
-    """把「撞上输出上限」说清是哪条模型行、当前上限多少、还能怎么改。"""
+    """记录截断的排障细节；对外只返回不暴露模型与配置的话术。"""
     limit = profile.params.get("max_tokens")
     cap = str(int(limit)) if isinstance(limit, int) else "未配置（厂商默认）"
+    logger.warning(
+        "FAQ 提取输出被截断：parse-faq 引用的模型行 {} 的 max_tokens={}，已收到 {} 字；"
+        "请调大该行的 max_tokens，或调小段预算 PARSE_FAQ_MAX_CHARS（当前 {} 字符）",
+        profile.label,
+        cap,
+        len(answer),
+        settings.PARSE_FAQ_MAX_CHARS,
+    )
     return FaqOutputTruncated(
-        msg=(
-            f"FAQ 提取输出被截断：parse-faq 引用的模型行 {profile.label} 的 max_tokens={cap}，"
-            f"已收到 {len(answer)} 字。请调大该行的 max_tokens，或调小段预算 "
-            f"PARSE_FAQ_MAX_CHARS（当前 {settings.PARSE_FAQ_MAX_CHARS} 字符）让每段更短。"
-        ),
+        msg="FAQ 提取输出不完整。",
         status_code=status.HTTP_502_BAD_GATEWAY,
     )
 
@@ -206,21 +210,30 @@ async def build_faq_chunks(
             timeout=timeout,
         )
     except TimeoutError as exc:
+        logger.warning("FAQ 提取超时（超过 {:.0f} 秒未返回）", timeout)
         raise CustomException(
-            msg=f"FAQ 提取超时（超过 {timeout:.0f} 秒未返回），请缩小文档或分段后重新提交。",
+            msg="FAQ 提取超时，请稍后重试。",
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
         ) from exc
     except CustomException:
         raise
-    except Exception as exc:  # noqa: BLE001 上游异常统一成可读的 502
-        raise model_failure(exc) from exc
+    except Exception as exc:  # noqa: BLE001 上游异常统一成对外简明话术，细节留在异常链与日志
+        logger.warning("FAQ 提取模型调用失败：{}", exc)
+        raise CustomException(
+            msg="FAQ 提取失败，请稍后重试或联系管理员。",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        ) from exc
     answer = content_text(message.content)
     if _finish_reason(message) in _TRUNCATED_FINISH:
         # 撞上输出上限时正文可能是半截 JSON，也可能一个字都没有（思考吃光了预算）：
         # 两种都必须报成「截断」，否则排障会被引向提示词或模型本身
         raise _truncated_error(profile, answer)
     if not answer:
-        raise empty_answer()
+        logger.warning("FAQ 提取模型返回空内容")
+        raise CustomException(
+            msg="FAQ 提取返回空内容。",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
     chunks, skipped, out_of_range = _faq_chunks(
         json_array(answer, msg="FAQ 提取结果不是合法的 JSON 数组。"),
         page_count=page_count,

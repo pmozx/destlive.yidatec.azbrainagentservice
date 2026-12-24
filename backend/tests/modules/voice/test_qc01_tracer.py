@@ -31,6 +31,7 @@ from app.core.agents import (
 from app.core.clients import gsi_contract
 from app.core.clients.asr import AsrResult
 from app.core.clients.download import DownloadError, DownloadInfo
+from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.security_signature import (
     HEADER_CLIENT_ID,
@@ -2282,7 +2283,7 @@ async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monke
         assert job is not None
         assert job.status == "failed"
         assert job.error_code == "RULE_RELEASE_NOT_FOUND"
-        assert job.error_message == "预选规则版本不存在：categories:999"
+        assert job.error_message == "预选规则版本不存在"
         assert job.rule_release_id is None
         assert job.rule_set_snapshot is None
         steps = rows["steps"]
@@ -2294,7 +2295,7 @@ async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monke
         ]
         assert [step.status for step in steps] == ["succeeded", "succeeded", "succeeded", "failed"]
         assert steps[3].error_code == "RULE_RELEASE_NOT_FOUND"
-        assert steps[3].error_message == "预选规则版本不存在：categories:999"
+        assert steps[3].error_message == "预选规则版本不存在"
         assert rows["result"] is None
         assert rows["report"] is None
         assert _ledger_kinds(rows) == [
@@ -2305,7 +2306,7 @@ async def test_qc04_preset_missing_in_catalog_fails_with_release_not_found(monke
         failed_payload = rows["ledgers"][-1].request_payload
         assert failed_payload["status"] == "failed"
         assert failed_payload["error_code"] == "RULE_RELEASE_NOT_FOUND"
-        assert failed_payload["error_message"] == "预选规则版本不存在：categories:999"
+        assert failed_payload["error_message"] == "预选规则版本不存在"
         assert len(_catalog_requests(outbound)) == 1
         assert [sent["body"]["status"] for sent in _callback_requests(outbound)] == [
             "accepted",
@@ -3230,9 +3231,9 @@ async def test_qc05_missing_scene_row_fails_with_503_semantics_without_fallback(
         assert raised and raised[0].status_code == 503
         assert job.status == "failed"
         assert job.error_code == "LLM_FAILED"
-        assert job.error_message == raised[0].msg
-        assert "场景 qc-rule-judge 未登记" in job.error_message
-        assert "sbp_ai_system_agent_config" in job.error_message
+        assert job.error_message == "规则执行失败：模型服务不可用"
+        assert "场景 qc-rule-judge 未登记" not in job.error_message
+        assert "sbp_ai_system_agent_config" not in job.error_message
         steps = rows["steps"]
         assert [step.step for step in steps][-1] == "judge_rules"
         assert steps[-1].status == "failed"
@@ -5593,3 +5594,20 @@ async def test_qc_report_summary_pipeline_degrades_to_deterministic_template(
             assert len(events.summary_calls) == 1
     finally:
         await _cleanup_qc_jobs([job_id])
+
+
+def test_qc_step_failure_sanitizes_custom_and_unexpected_errors() -> None:
+    """步骤失败对外只给该步兜底文案：基座 5xx 与未知异常都不透出内部细节。"""
+    custom = runner_module._failure_of(
+        CustomException(
+            msg="场景 qc-rule-judge 未登记：请检查 sbp_ai_system_agent_config",
+            status_code=503,
+        ),
+        "judge_rules",
+    )
+    unexpected = runner_module._failure_of(
+        RuntimeError("upstream http://10.0.0.8:9000 failed"), "judge_rules"
+    )
+
+    assert custom == ("LLM_FAILED", "规则执行失败：模型服务不可用")
+    assert unexpected == custom

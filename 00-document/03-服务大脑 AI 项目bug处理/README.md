@@ -22,7 +22,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000230 |
 | 环境 | sit |
 | 严重程度 / 优先级 | serious / high |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-zx |
@@ -95,7 +95,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000222 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-zx |
@@ -134,7 +134,7 @@
 
 - 结论：非代码缺陷，已确认按“测试数据问题”关闭。
 - 处理建议：在 UAT 清理/补充「赵」文档正文；如果产品希望“命中标题即可回答标题本身”，需要另行明确产品口径，当前不建议为此放宽无依据拒答规则。
-- 状态：已确认（用户确认非代码缺陷，按测试数据问题关闭）。
+- 状态：已解决（TAPD 已流转至已解决，待报告人验证；按测试数据问题口径处理）。
 
 ---
 
@@ -149,7 +149,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000205 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-zx |
@@ -190,7 +190,7 @@
 2. 新增纯函数单测 `test_dedupe_resource_publications_keeps_best_publication_chunks` 与数据库集成用例 `test_chat_ask_dedupes_duplicate_publications_of_same_resource`，校验同一资源多个发布单元只产生 1 条引用、且保留排序最前发布单元。
 3. 本地已通过 `check_docstrings.py`、`ruff` 与新增单测/`test_chat_turn.py`；数据库集成用例依赖测试库，待有库环境执行。
 
-状态：已修复（本地代码，待部署与数据库环境回归验证）。
+状态：已解决（TAPD 已流转至已解决，待报告人验证）。
 
 ---
 
@@ -205,7 +205,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000181 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 创建时间 | 2026-12-17 15:55:07 |
@@ -242,7 +242,7 @@
 3. **测试补充**：新增宽泛查询识别、枚举问句关键词抽取、标题优先与每发布单元限流纯函数用例，以及宽泛查询列出多篇标题命中文档的数据库用例；本地通过纯函数单测、`check_docstrings.py`、`ruff`，数据库集成用例需有测试库时执行。
 4. **后续数据/产品事项**：UAT 中大量“回归”文档正文仍为占位字母或无关模板，需清理或补充真实内容；跨文档枚举是否作为独立产品能力仍需与产品确认。宽泛查询返回的证据分数是关键词相对分而非精排绝对分，问答层会按降级证据固定走充分性二判，避免无关内容直接进入回答。
 
-状态：已修复（本地代码，待部署与数据库环境回归验证；UAT 占位数据需治理）。
+状态：已解决（TAPD 已流转至已解决，待报告人验证；UAT 占位数据需治理）。
 
 ---
 
@@ -257,7 +257,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000163 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-zx |
@@ -301,7 +301,7 @@
 3. **测试补充**：新增 FAQ 与文档候选合并授权、`invisibleTeams` 命中拒绝、`expireAt` 过期拒绝等纯函数用例；本地通过纯函数单测、`check_docstrings.py`、`ruff`，数据库集成用例需有测试库时执行。
 4. **后续事项**：UAT 中 FAQ-0000189「怎么查找部门成员」当前答案正文仍是 `<p>测试-查找-测试</p>` 占位内容，需补充真实答案后才能问答命中；管理端调试台/引用预览/历史消息若需展示 FAQ 主题与来源信息，后续再按统一授权入口同步确认。
 
-状态：已修复（本地代码，待部署与数据库环境回归验证；FAQ 占位正文需补真实内容）。
+状态：已解决（TAPD 已流转至已解决，待报告人验证；FAQ 占位正文需补真实内容）。
 
 ---
 
@@ -316,7 +316,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000155 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-zx |
@@ -364,7 +364,7 @@
 3. **不采用文本关键字后处理**：拒答时不提供参考资料的约束通过生成前充分性二判落实，避免用“无法/未找到”等关键字误伤正文中正常出现“资料未提及……”的合法回答；二判场景不可用/失败时仍按既有方案 fail-open，不影响问答可用性。
 4. **测试补充**：新增降级必判（开关关闭、`top_score=1.0` 仍判且判定不足转拒答清引用）、精排高分不额外判、以及 `test_chat_grade.py` 端到端数据库用例；本地通过纯函数单测、`check_docstrings.py`、`ruff`，数据库集成用例需有测试库时执行。
 
-状态：已修复（本地代码，待部署与数据库环境回归验证）。
+状态：已解决（TAPD 已流转至已解决，待报告人验证）。
 
 ---
 
@@ -379,7 +379,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000137 |
 | 环境 | uat |
 | 严重程度 / 优先级 | prompt / low |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 创建时间 | 2026-12-15 13:11:01 |
@@ -414,7 +414,7 @@
 - 代码修复：已完成（`6defb4d`），无需新增改动。
 - 部署与数据：需部署包含该提交的版本，并对已解析的「交接文档」等存量文档重跑切片步骤或重新解析；重跑后第 1 条为空切片会消失，标题正文成为第 1 条。
 - 验证：部署后重新解析「岗位工作交接知识文档.docx」，确认知识详情不再出现内容为空的第 1 条 Chunk。
-- 状态：代码已修复，待部署与重跑验证。
+- 状态：已解决（TAPD 已流转至已解决，待重跑验证）。
 
 ---
 
@@ -429,7 +429,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000133 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-au |
@@ -468,7 +468,7 @@
 
 - 结论：非 AI 解析/切片缺陷，无需修改 AI 侧代码，按“无需处理”关闭。
 - 处理建议：GSI 前端渲染切片内容时使用 Markdown 渲染（代码围栏应渲染为代码块）；AI 侧继续保留切片原始 Markdown，不做围栏剥离，避免破坏代码块内容与检索语义。
-- 状态：已确认（用户确认无需处理，建议 GSI 侧前端使用 Markdown 渲染切片）。
+- 状态：已解决（GSI 侧吴强处理，TAPD 已流转至已解决）。
 
 ---
 
@@ -483,7 +483,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000132 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-au |
@@ -516,7 +516,7 @@
 
 - 代码修复：已完成（`6defb4d`），不需要新增代码。
 - 部署与数据：部署后重新解析 KB-0000087「测试-API接口」或重跑切片步骤，确认第 1 条为「Postman 测试文档 — Chat 接口 / 项目：AZ / 模块：Chat（智能对话）」。
-- 状态：代码已修复，待部署与重跑验证。
+- 状态：已解决（TAPD 已流转至已解决，待重跑验证）。
 
 ---
 
@@ -531,7 +531,7 @@
 | TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000131 |
 | 环境 | uat |
 | 严重程度 / 优先级 | normal / medium |
-| 状态 | new |
+| 状态 | resolved |
 | 报告人 | peifei.jia |
 | 处理人 | xingxu.meng |
 | 测试账号 | test-au |
@@ -577,4 +577,66 @@
    - 对解析结果增加质量校验（例如检测正文中的非法转义、明显缺失的尖括号内容、JSON 块结构损坏），必要时对任务标记警告或人工复核；
    - 与 133 同一文档一起做回归用例，避免只修围栏不修内容保真。
 
-状态：待确认（需先重跑新解析器验证）。
+状态：已解决（TAPD 已流转至已解决，待报告人重跑新解析器验证）。
+
+---
+
+## 1152751166001000248
+
+【知识平台- 知识管理-FAQ管理】文档解析上传文件后，解析会报错
+
+### 基本信息
+
+| 项目 | 内容 |
+| --- | --- |
+| TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000248 |
+| 环境 | uat |
+| 严重程度 / 优先级 | 未填写 |
+| 状态 | new |
+| 报告人 | peifei.jia |
+| 处理人 | xingxu.meng |
+| 测试账号 | test-au |
+| 创建时间 | 2026-12-23 14:33:21 |
+
+### 现象与复现
+
+在 FAQ 解析上传文档后任务失败。失败提示中带出了内部模型 / 配置信息（如 `deepseek`、模型行与 `max_tokens` 等），没有清晰告诉用户失败的是哪一段。吴强评论：
+
+> AI来修改返回值，不要告诉用户太多，比如deepseek什么的，告诉失败的那一段位置
+
+报告人另建议提供上传文件模板，并让解析失败提示更通俗。
+
+### 排查过程
+
+1. **配置根因（用户已修正）**：`parse-faq` 智能体此前引用的是默认模型行 `deepseek-v4-flash`（`max_tokens=4096`），不是 FAQ 专用行 `faq-extract`（`max_tokens=16384`）。长文档按段抽取 FAQ 时输出容易撞上 4096 上限而截断；用户已在环境与种子中把 `parse-faq` 改指向 `faq-extract`（对应提交 `1ba45e0`，场景种子一致性用例已覆盖）。
+2. **错误话术根因**：
+   - `faq_answer._truncated_error` 原先把 `parse-faq`、模型行键、`max_tokens`、`PARSE_FAQ_MAX_CHARS` 全拼进异常文案；模型调用失败还会通过 `model_failure` 带出上游异常原文（可能包含 `deepseek` 等模型名）。
+   - `faq_extract._segment_failed` 直接把原异常文本拼在段号后面，最终由解析任务 `error_message` 原样通过 `#02` 返回给 GSI，内部配置与上游细节因此对用户可见。
+3. **同类场景巡检**：7 个场景种子与引用模型行均存在且启用；除 `parse-faq` 外，`kb-answer`、`parse-suggest`、`kb-grade-judge`、`qc-rule-judge`、`qc-report-summary`、`dec-answer` 仍共用默认 `deepseek-v4-flash`。其中 `kb-answer` 的输出上限由 `KB_ANSWER_MAX_TOKENS=1500` 钉住、与行值无关；`parse-suggest` / `kb-grade-judge` / `dec-answer` 输出很短且有降级；`qc-rule-judge` 失败时已是固定对外文案；`qc-report-summary` 输出相对最长但失败会静默降级为确定性摘要。目前没有第二个场景像 `parse-faq` 一样「需要大输出上限却共用默认行」的硬故障；后续若质检报告规模明显变大，可再给 `qc-report-summary` 评估独立模型行。
+
+### 定位结论
+
+问题由两部分叠加：一是 `parse-faq` 之前绑定了默认模型行（小输出上限）导致长文档 FAQ 抽取失败，已在环境与种子修正；二是 FAQ 提取失败时对外文案暴露了模型 / 配置 / 上游异常细节，且失败位置不够突出。前者靠配置与种子对齐解决；后者在本轮改为只返回失败段号与页码位置，细节仅记服务端日志。
+
+### 代码定位
+
+- `backend/app/modules/kb/parse_job/faq_answer.py`：截断、超时、模型调用失败、空返回对外只给通用话术；模型行键与 `max_tokens` 等排障细节改记日志。
+- `backend/app/modules/kb/parse_job/faq_extract.py`：`_segment_failed` 只返回「第 k/共 N 段失败（第 X-Y 页），请稍后重试或联系管理员」，不拼接原始异常文本；`_segment_page_label` 从页标记计算页码范围。
+- `backend/app/modules/kb/parse_job/runner.py`：`_step_faq` 的场景 / 模板不可用也收敛为对外的通用提示，细节留在日志。
+- 测试：`backend/tests/modules/kb/test_faq_extraction.py`、`backend/tests/modules/kb/test_parse_job.py`；文档：`docs/adr/0011-large-doc-faq-extraction.md`、`docs/refactor-roadmap.md`。
+
+### 修复方向与状态
+
+- 配置：`parse-faq` 指向 `faq-extract`（`max_tokens=16384`），环境与种子已对齐；存量环境需确认完成重载或重建配置表重放种子。
+- 话术：已改为只带失败段位置与通用重试提示，不暴露模型名称、模型行键、`max_tokens`、环境变量名或上游异常原文。
+- 状态：代码已修复（本地），待部署回归验证；TAPD 状态待流转。
+
+### 关联巡检优化（2026-12-24）
+
+按同一口径顺手收敛了其余对 GSI 的冗长异常信息（细节写服务端日志，对外给通用重试提示）：
+
+1. `/v1` 基座 5xx：`_from_custom_exception` 统一归 `INTERNAL_ERROR` 500 + 通用文案；`#14` 生成失败台账收尾后返回「问答生成暂不可用，请稍后重试。」。
+2. `#02` 解析：解析步 5xx 失败不再透出 MinerU 鉴权 / 档位 / 地址、LibreOffice 路径或文件系统路径；不支持的类型只报后缀；FAQ 分段告警去掉段大小与重叠配置细节；Office 回退告警只保留「转 PDF 失败」。
+3. 知识发布与重复治理：越权切片与处置/分组/租户类错误改为数量或通用描述，不再拼内部 chunk_id / hit_id / 租户列表。
+4. 语音质检：步骤失败对外统一使用该步兜底文案（不再拼接场景键、配置表名或未知异常类型），预选规则版本错误不再回显预选值。
+5. 测试：`backend/tests/modules_api/base/test_contract_seams.py`、`backend/tests/modules_api/kb/test_chat_completion.py`、`backend/tests/modules/kb/test_parse_runner.py`、`backend/tests/modules/kb/test_parse_job.py`、`backend/tests/modules/voice/test_qc01_tracer.py`。

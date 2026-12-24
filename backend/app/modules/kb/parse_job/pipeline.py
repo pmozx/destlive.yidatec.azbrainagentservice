@@ -86,12 +86,19 @@ def max_file_bytes() -> int:
 
 
 def validate_file_request(file_name: str, file_size: int | None) -> None:
-    """类型白名单与声明大小的前置校验（拉取前失败，不产生任务行）。"""
+    """类型白名单与声明大小的前置校验（拉取前失败，不产生任务行）。
+
+    Args:
+        file_name: 调用方提供的原始文件名，用来取后缀。
+        file_size: 声明大小；为空时只校验类型。
+
+    Raises:
+        ParseInvalidRequestError: 后缀不在白名单内。
+        ParseFileTooLargeError: 声明大小超过单文件上限。
+    """
     suffix = Path(file_name).suffix.lower()
     if suffix not in supported_suffixes():
-        raise ParseInvalidRequestError(
-            f"暂不支持解析 {suffix or '无后缀'} 文件；已接入：{'/'.join(supported_suffixes())}。"
-        )
+        raise ParseInvalidRequestError(f"暂不支持解析 {suffix or '无后缀'} 文件。")
     limit = max_file_bytes()
     if file_size is not None and file_size > limit:
         raise ParseFileTooLargeError(f"文件超过 {limit // (1024 * 1024)}MB 上限。")

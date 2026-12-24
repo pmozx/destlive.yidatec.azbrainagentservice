@@ -393,7 +393,24 @@ async def _step_extract(state: ParseState) -> None:
         )
         parse_data = preprocessed.data if preprocessed is not None else state.source
         # 走 pipeline 模块属性：测试会替换 pipeline.parse_and_chunk
-        chunked = await pipeline.parse_and_chunk(Path(parse_name), data=parse_data)
+        try:
+            chunked = await pipeline.parse_and_chunk(Path(parse_name), data=parse_data)
+        except CustomException as exc:
+            if exc.status_code < 500:
+                raise
+            logger.warning(
+                "文档解析失败（job_id={}）status_code={} detail={}",
+                request.job_id,
+                exc.status_code,
+                exc.msg,
+            )
+            if isinstance(exc, TimeoutError) or exc.status_code == status.HTTP_504_GATEWAY_TIMEOUT:
+                message = "文档解析超时，请稍后重试或拆分文档后重试。"
+            elif exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                message = "文档解析服务暂不可用，请稍后重试。"
+            else:
+                message = "文档解析失败，请稍后重试。"
+            raise CustomException(msg=message, status_code=exc.status_code) from exc
         state.chunked = chunked
         state.document = chunked.document
         text = state.document.text.strip()
@@ -494,15 +511,22 @@ async def _step_faq(state: ParseState) -> None:
                 msg="FAQ 解析缺少 prompt_text。",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
-        assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
-        # 页号上界来自解析步快照的总页数；模板 v2 的 {{page_count}} 与 v1 的 {{language}}
-        # 都按本轮重渲染
-        page_count = state.page_count
-        bone = assets.template.render(
-            {"language": request.language, "page_count": max(page_count, 1)}
-        )
-        # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
-        profile = assets.profile
+        try:
+            assets = await get_agent_runtime().scene(SCENE_PARSE_FAQ)
+            # 页号上界来自解析步快照的总页数；模板 v2 的 {{page_count}} 与 v1 的 {{language}}
+            # 都按本轮重渲染
+            page_count = state.page_count
+            bone = assets.template.render(
+                {"language": request.language, "page_count": max(page_count, 1)}
+            )
+            # 模型只来自场景行：契约 model_key 已废弃，取值不参与选型（ADR-0009）
+            profile = assets.profile
+        except Exception as exc:  # noqa: BLE001 配置细节留在日志，对外只报服务暂不可用
+            logger.warning("FAQ 提取场景或模板不可用：{}", exc)
+            raise CustomException(
+                msg="FAQ 提取服务暂不可用，请稍后重试或联系管理员。",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from exc
         sink = faq_extract.FaqExtractionSink.from_snapshot(state.faq_resume)
         try:
             chunks, faq_warnings = await faq_extract.extract_faq(

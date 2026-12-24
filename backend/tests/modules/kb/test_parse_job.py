@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage
 from app.config.setting import settings
 from app.core.agents import PURPOSE_PARSE_SUGGESTED, SCENES, SceneAssets, build_profile
 from app.core.clients.s3 import S3ClientError
+from app.core.logger import logger
 from app.core.rag import TextChunk, embedding_text, split_text
 from app.core.rag.chunker import count_tokens
 from app.core.rag.parsers import ParsedPage
@@ -1047,7 +1048,7 @@ def test_faq_segment_budget_defaults_to_20000() -> None:
 
 @pytest.mark.parametrize("answer", ['[{"question": "问题", "answer": "答案写到一半被截', ""])
 async def test_faq_extraction_reports_output_truncation(monkeypatch, answer: str) -> None:
-    """撞上输出上限时说「截断」，不要冒充「非法 JSON」或「空内容」。
+    """撞上输出上限时对外不暴露模型与预算细节，排障信息只进日志。
 
     真实症状（模型行 max_tokens=1500）：长段落的输出要么停在 JSON 中途（旧文案「FAQ
     提取结果不是合法的 JSON 数组」），要么思考就吃光预算、正文一个字没有（旧文案「LLM
@@ -1056,25 +1057,29 @@ async def test_faq_extraction_reports_output_truncation(monkeypatch, answer: str
     from app.core.agents import PURPOSE_PARSE_FAQ
     from app.modules.kb.parse_job.faq_answer import FaqOutputTruncated
 
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING")
     _stub_chat_model(monkeypatch, answer=answer, finish_reason="length")
+    try:
+        with pytest.raises(FaqOutputTruncated) as exc_info:
+            await faq_answer.build_faq_chunks(
+                "文档正文",
+                prompt_text="从文档中提取 FAQ。",
+                bone="FAQ 提取骨架",
+                profile=build_profile(
+                    PURPOSE_PARSE_FAQ, key="default", model="default", model_defaults={"max_tokens": 1500}
+                ),
+                language="zh-CN",
+                page_count=0,
+            )
+    finally:
+        logger.remove(handler)
 
-    with pytest.raises(FaqOutputTruncated) as exc_info:
-        await faq_answer.build_faq_chunks(
-            "文档正文",
-            prompt_text="从文档中提取 FAQ。",
-            bone="FAQ 提取骨架",
-            profile=build_profile(
-                PURPOSE_PARSE_FAQ, key="default", model="default", model_defaults={"max_tokens": 1500}
-            ),
-            language="zh-CN",
-            page_count=0,
-        )
-
-    assert "截断" in exc_info.value.msg
-    assert "1500" in exc_info.value.msg, "当前 max_tokens 必须印出来"
-    assert "default" in exc_info.value.msg, "必须指出是哪条模型行"
-    assert "20000" in exc_info.value.msg, "段预算要一起给出"
-    assert "patch_model_config_no_env.sql" not in exc_info.value.msg, "不再指向运维 SQL"
+    assert exc_info.value.msg == "FAQ 提取输出不完整。"
+    assert "default" not in exc_info.value.msg, "模型行键不能出现在对外话术里"
+    assert "1500" not in exc_info.value.msg and "max_tokens" not in exc_info.value.msg
+    assert "PARSE_FAQ_MAX_CHARS" not in exc_info.value.msg
+    assert any("max_tokens=1500" in line and "default" in line for line in messages), "排障细节必须留在日志"
 
 
 async def test_faq_extraction_still_reports_empty_answer_after_a_normal_stop(monkeypatch) -> None:
@@ -1157,7 +1162,9 @@ async def test_parse_failure_is_task_result(monkeypatch) -> None:
     from app.core.exceptions import CustomException
 
     async def boom(*args, **kwargs):
-        raise CustomException(msg="解析器不可用。", status_code=500)
+        raise CustomException(
+            msg="MinerU 鉴权失败：MINERU_API_KEY 与 --api-key 不一致", status_code=500
+        )
 
     monkeypatch.setattr(pipeline, "parse_and_chunk", boom)
 
@@ -1177,7 +1184,8 @@ async def test_parse_failure_is_task_result(monkeypatch) -> None:
             payload = detail.json()
             assert payload["status"] == "failed"
             assert payload["error_code"] == contract_errors.PARSE_FAILED
-            assert payload["error_message"] == "解析器不可用。"
+            assert payload["error_message"] == "文档解析失败，请稍后重试。"
+            assert "MINERU_API_KEY" not in payload["error_message"]
     finally:
         await _cleanup_parse_job(job_id)
 

@@ -387,9 +387,9 @@ class KbDupResultService:
         row = await KbDupResultCRUD(session).get_by_result_id(result_id)
         # 租户/用户不符按「不存在」处理：不泄露他人检测结果的存在
         if row is None or row.tenant_id != tenant_id or row.user_id != user_id:
-            raise DupResultNotFoundError(f"检测结果 {result_id} 不存在或不属于当前租户。")
+            raise DupResultNotFoundError("检测结果不存在或不属于当前租户。")
         if self._as_utc(row.expires_at) <= datetime.now(UTC):
-            raise DupResultExpiredError(f"检测结果 {result_id} 已超过 {RESULT_TTL} 的保留期，请重新发起检测。")
+            raise DupResultExpiredError(f"检测结果已超过 {RESULT_TTL} 的保留期，请重新发起检测。")
 
         stored_kinds = tuple(row.kinds or ())
         if kinds is not None and sorted(kinds) != sorted(stored_kinds):
@@ -405,7 +405,7 @@ class KbDupResultService:
         for payload in row.groups or []:
             if str(payload.get("group_id")) == group_id:
                 return payload
-        raise DupResultNotFoundError(f"分组 {group_id} 不在检测结果 {row.uuid} 中。")
+        raise DupResultNotFoundError("分组不存在或不属于当前检测结果。")
 
     @staticmethod
     def _coverage_of(row: KbDupResultModel) -> DuplicateCoverage:
@@ -437,14 +437,12 @@ class KbDupResultService:
         for hit in group.items:
             item = items.get(hit.resource.identity)
             if item is None:
-                raise DupSourceChangedError(f"资源 {hit.resource.identity} 已不在本次授权范围内，请重新发起检测。")
+                raise DupSourceChangedError("资源已不在本次授权范围内，请重新发起检测。")
             if (
                 item.resource.record_id != hit.resource.record_id
                 or item.resource.content_hash != hit.resource.content_hash
             ):
-                raise DupSourceChangedError(
-                    f"资源 {hit.resource.identity} 的生效快照或内容摘要已变化，请重新发起检测。"
-                )
+                raise DupSourceChangedError("资源的生效快照或内容摘要已变化，请重新发起检测。")
 
     @staticmethod
     def _text_of(item: GovernanceItem, hit: DuplicateHit) -> str:
@@ -456,7 +454,7 @@ class KbDupResultService:
                 return chunk.content[:FULL_TEXT_LIMIT]
             if not hit.chunk_id and hit.source_seq is not None and chunk.seq == hit.source_seq:
                 return chunk.content[:FULL_TEXT_LIMIT]
-        raise DupSourceChangedError(f"资源 {hit.resource.identity} 的切片 {hit.chunk_id or hit.source_seq} 已不存在。")
+        raise DupSourceChangedError("资源的切片已不存在，请重新发起检测。")
 
     def _enrich_full_text(
         self, group: DuplicateGroup, items: dict[str, GovernanceItem]
@@ -473,21 +471,21 @@ class KbDupResultService:
         """校验处置动作并生成合并预览（纯计算，不写库）。"""
         hits = {hit.hit_id: hit for hit in group.items}
         if data.keep_hit_id not in hits:
-            raise DupInvalidRequestError(f"主项 {data.keep_hit_id} 不在分组 {group.group_id} 内。")
+            raise DupInvalidRequestError("指定的主项不在分组内。")
 
         actions: dict[str, str] = {}
         merged_answers: dict[str, str] = {}
         for action in data.actions:
             if action.target_hit_id not in hits:
-                raise DupInvalidRequestError(f"处置目标 {action.target_hit_id} 不在分组 {group.group_id} 内。")
+                raise DupInvalidRequestError("处置目标不在分组内。")
             if action.target_hit_id in actions:
-                raise DupInvalidRequestError(f"处置目标 {action.target_hit_id} 重复出现，每个成员只能有一个动作。")
+                raise DupInvalidRequestError("同一处置目标重复出现，每个成员只能有一个动作。")
             actions[action.target_hit_id] = action.action
             if action.merged_answer_html:
                 merged_answers[action.target_hit_id] = action.merged_answer_html
         missing = [hit_id for hit_id in hits if hit_id not in actions]
         if missing:
-            raise DupInvalidRequestError(f"分组内成员 {', '.join(sorted(missing))} 未指定处置动作。")
+            raise DupInvalidRequestError(f"分组内有 {len(missing)} 名成员未指定处置动作。")
         if actions.get(data.keep_hit_id) != "keep":
             raise DupInvalidRequestError("被指定为主项的成员，其处置动作必须是 keep。")
 

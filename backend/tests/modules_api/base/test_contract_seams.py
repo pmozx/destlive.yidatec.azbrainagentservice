@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config.setting import settings
+from app.core.exceptions import CustomException
 from app.modules.system.idempotency import service as idempotency_service
 from app.modules.system.idempotency.service import IdempotencyOutcome
 from app.modules_api.base import common, deps, idempotency
@@ -18,6 +19,7 @@ from app.modules_api.base.errors import (
     AUTHORIZATION_UNAVAILABLE,
     CATALOG_UNAVAILABLE,
     CONFIG_NOT_FOUND,
+    DEFAULT_MESSAGES,
     ERROR_CODE_STATUS,
     FACTS_EXPIRED,
     IDEMPOTENCY_CONFLICT,
@@ -29,6 +31,7 @@ from app.modules_api.base.errors import (
     SHORTCUT_UNAVAILABLE,
     VERSION_MISMATCH,
     ContractApiError,
+    _from_custom_exception,
     code_for_status,
 )
 from app.modules_api.base.signature import SignatureMaterial, VerifiedRequest
@@ -73,6 +76,19 @@ def test_dec_error_code_contract_mapping(
     assert exc.message == expected_message
     assert exc.retryable is expected_retryable
     assert (code in RETRYABLE_CODES) is expected_retryable
+
+
+def test_custom_exception_5xx_is_sanitized_to_internal_error() -> None:
+    """基座 5xx 异常只保留内部错误码与通用文案，不把上游细节透给 /v1 调用方。"""
+    mapped = _from_custom_exception(
+        CustomException(msg="模型 deepseek max_tokens=4096 调用失败", status_code=503)
+    )
+
+    assert mapped.code == INTERNAL_ERROR
+    assert mapped.status_code == 500
+    assert mapped.retryable is True
+    assert mapped.message == DEFAULT_MESSAGES[INTERNAL_ERROR]
+    assert "deepseek" not in mapped.message
 
 
 def test_contract_router_default_keeps_verified_signature_dependency() -> None:
