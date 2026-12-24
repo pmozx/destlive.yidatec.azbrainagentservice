@@ -6,7 +6,7 @@
     "model_name": "deepseek-ai/DeepSeek-V4-Flash",
     "model_provider": "",
     "base_url": "https://api.siliconflow.cn/v1",
-    "api_key": "sk-REPLACE-ME",
+    "api_key": "pk-rzjazspbnvrcqxnqszsuukxqjpbydszekyoooqafaesnymho",
     "default_config_json": {
       "temperature": 0.2,
       "max_tokens": 8192,
@@ -30,7 +30,7 @@
     "model_name": "deepseek-ai/DeepSeek-V4-Flash",
     "model_provider": "",
     "base_url": "https://api.siliconflow.cn/v1",
-    "api_key": "sk-REPLACE-ME",
+    "api_key": "pk-rzjazspbnvrcqxnqszsuukxqjpbydszekyoooqafaesnymho",
     "default_config_json": {
       "temperature": 0.2,
       "max_tokens": 16384,
@@ -90,7 +90,7 @@
     "model_name": "XingChenAGI/XingChenASR-V3.2-Ultra",
     "model_provider": "openai",
     "base_url": "https://api.siliconflow.cn/v1",
-    "api_key": "sk-REPLACE-ME",
+    "api_key": "pk-rzjazspbnvrcqxnqszsuukxqjpbydszekyoooqafaesnymho",
     "default_config_json": {
       "timeout": 120,
       "max_retries": 2
