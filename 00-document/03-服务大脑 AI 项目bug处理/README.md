@@ -693,3 +693,49 @@ test-zx 在座席端知识库发起 AI 提问「医药相关小知识」，界�
    - `agent-runtime/reload` 同步调用 `invalidate_model_config_cache()`，重载时重新读取模型配置；
    - 回归测试：`backend/tests/core/test_agent_assembly.py`（模型名不变但换端点/密钥必须重建图）、`backend/tests/modules/system/test_agent_runtime_admin.py`（重载同时失效模型快照）。
 3. 状态：代码已修复（本地），待部署回归验证；文档待同步 TAPD。
+
+---
+
+## 1152751166001000267
+
+【业务平台-座席端-知识库】现阶段的AI问答需要调优，会时常出现没有权限，找不到内容等情况
+
+### 基本信息
+
+| 项目 | 内容 |
+| --- | --- |
+| TAPD 链接 | https://www.tapd.cn/tapd_fe/52751166/bug/detail/1152751166001000267 |
+| 环境 | sit |
+| 严重程度 / 优先级 | normal / medium |
+| 状态 | new |
+| 报告人 | peifei.jia |
+| 处理人 | xingxu.meng |
+| 测试账号 | test-zx |
+| 创建时间 | 2026-12-24 16:26:36 |
+
+### 现象与复现
+
+账号 `test-zx` 在座席端知识库会话「2026年分析报告」中提问，第一次回答返回固定拒答「在您有权访问的知识库中没有找到足以回答这个问题的依据」，紧接着用同一问题再次提问又能正常回答报告内容。
+
+### 排查过程
+
+1. **指标核对**（SIT `sbp_ai_kb_chat_turn_metric`）：该会话 `a0d1d9ab-e187-4c81-a981-3929f226a961` 第一次提问命中 3 条证据、top_score=0.9755、tokens_in=1201、tokens_out=0、generate_ms=1771、no_evidence=false、finish_reason=stop、error_code=None，但落库回答是 53 字的 `NO_EVIDENCE_ANSWER` 且 citations 为空；同日 02:25「医药相关小知识」也出现 tokens_out=1024、无正文却返回拒答的轮次，2 分钟后同问题恢复正常。
+2. **根因链**：`deepseek-v4-flash`（SiliconFlow）默认开启思考模式，隐藏 reasoning token 会占用输出预算；GSI 请求固定传 `options.max_output_tokens=1024`（覆盖模型行 8192），复杂提示词下思考耗尽预算、没有正文输出。流式消费 `_stream_answer` 跳过空正文分片，`turn.py` 又把空正文兜底成 `NO_EVIDENCE_ANSWER`，并错误标记 `no_evidence=false / finish_reason=stop`，对外表现为「有证据却无权限/找不到内容」的假拒答；非流式路径则会返回 502 空内容。
+3. **实测验证**：关闭思考后 `extra_body={"thinking":{"type":"disabled"}}`，模型响应从约 4.8s / 93 output tokens 降到约 1.8s / 6 tokens，且不再出现只消耗隐藏 reasoning token 的情况。
+
+### 定位结论
+
+- 模型侧：DeepSeek V4 Flash 默认思考模式与 GSI 的 1024 输出上限叠加，导致生成阶段无正文。
+- 代码侧：流式分支把模型空正文伪装成「无证据拒答」，且未按失败记录 `error_code`；非流式分支的空回答 502 口径与流式不一致。
+
+### 代码定位
+
+- `backend/app/modules/kb/chat/turn.py`：流式生成完成后先校验原始正文，空/纯空白按 `empty_answer()` 502 抛出，不再替换成 `NO_EVIDENCE_ANSWER`，由流式适配器记录 `MODEL_FAILED` 并发送错误帧。
+- `backend/sql/sbp_ai_system_model_config.json`：`deepseek-v4-flash` 与 `faq-extract` 行 `default_config_json` 均增加 `extra_body={"thinking":{"type":"disabled"}}`。
+- `backend/tests/modules/kb/test_chat_turn.py`、`backend/tests/modules/kb/test_chat_generation.py`、`backend/tests/modules/system/test_scene_registry.py`：覆盖空正文/空白正文模型失败、流式中断错误帧与 `error_code=MODEL_FAILED`、种子关闭思考的回归断言。
+
+### 修复方向与状态
+
+1. 代码已修复（本地）：流式空正文不再伪装拒答，改为模型失败并写入指标 `error_code=MODEL_FAILED`，不落库；非流式保持原 502 空内容口径。
+2. 配置已处理：种子 `deepseek-v4-flash` 与 `faq-extract` 行均增加关闭思考参数；SIT 数据库同名两行已补 `extra_body`（保留原 `temperature/max_tokens/timeout/max_retries`）。
+3. 验证：定向单测 61 passed，`check_docstrings.py` 与 `ruff check app tests` 通过；SIT 需部署新代码并重启/重载模型运行时，使已装配的问答图重新读取该参数后回归验证。

@@ -32,6 +32,7 @@ from app.modules.kb.chat.generation import (
 )
 from app.modules.kb.chat.schema import ChatEvidence
 from app.modules.kb.chat.service import KbChatService
+from app.modules.kb.chat.turn import TurnSnapshot, TurnSteps
 from app.modules.kb.chat_metric.meter import MODE_SYNC, TurnMeter
 
 TENANT = "tenant-1"
@@ -262,6 +263,81 @@ class _EchoGenerator:
 def _meter() -> TurnMeter:
     """指标对象的空壳：本轮不落库，只验证编排与接缝的接线。"""
     return TurnMeter(session_id="s-1", tenant_id=TENANT, user_id=USER_ID, mode=MODE_SYNC, model="stub-model")
+
+
+async def test_stream_empty_answer_reports_model_failed_with_error_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """流式只吐思考/用量、没有正文：按模型失败收尾并记录 error_code，不落库。"""
+    saved: list[dict[str, Any]] = []
+
+    async def fake_save(self: TurnMeter, **kwargs: Any) -> None:
+        saved.append(kwargs)
+
+    monkeypatch.setattr(TurnMeter, "save", fake_save)
+
+    async def fake_profile() -> Any:
+        return build_profile(PURPOSE_KB_ANSWER, key="stub-model", model="stub-model")
+
+    monkeypatch.setattr(chat_service, "_answer_profile", fake_profile)
+
+    class _EmptyStreamGenerator:
+        async def answer(self, request: GenerationRequest) -> str:
+            raise AssertionError("流式路径不应调用一次性生成 answer()")
+
+        async def stream(self, request: GenerationRequest) -> AsyncIterator[AnswerChunk]:
+            yield AnswerChunk(delta="", reasoning="思考耗尽输出预算", tokens_in=1201, tokens_out=1024)
+
+    monkeypatch.setattr(chat_service, "get_answer_generator", lambda: _EmptyStreamGenerator())
+
+    async def fake_snapshot(session_id: str) -> TurnSnapshot:
+        return TurnSnapshot(status="active", history=())
+
+    async def fake_retrieve(
+        question: str, *, meter: TurnMeter, timing: dict[str, Any] | None = None
+    ) -> list[ChatEvidence]:
+        return [_evidence()]
+
+    async def fake_insufficient(
+        question: str, evidences: list[ChatEvidence], *, on_model_call: Any = None
+    ) -> bool:
+        return False
+
+    async def fake_generate(**kwargs: Any) -> str:
+        raise AssertionError("流式路径不应调用一次性生成")
+
+    async def fake_persist(**kwargs: Any) -> tuple[str, str]:
+        raise AssertionError("空回答不能落库")
+
+    service = KbChatService(user_id=USER_ID, tenant_id=TENANT)
+
+    def fake_steps() -> TurnSteps:
+        return TurnSteps(
+            snapshot=fake_snapshot,
+            retrieve=fake_retrieve,
+            insufficient=fake_insufficient,
+            generate=fake_generate,
+            stream_answer=service._stream_answer,
+            persist=fake_persist,
+        )
+
+    monkeypatch.setattr(service, "_steps", fake_steps)
+
+    frames = [
+        frame
+        async for frame in service.completion_stream(
+            session_id="s-1",
+            question="如何申请 VPN？",
+            prompt_text="只依据参考资料回答。",
+            request_id="req-empty",
+        )
+    ]
+
+    assert "done" not in [frame["event"] for frame in frames]
+    error = next(frame["data"] for frame in frames if frame["event"] == "error")
+    assert error["code"] == "MODEL_FAILED"
+    assert error["retryable"] is True
+    assert saved == [{"error_code": "MODEL_FAILED"}]
 
 
 async def test_orchestration_runs_on_a_fake_seam(monkeypatch: pytest.MonkeyPatch) -> None:

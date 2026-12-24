@@ -22,6 +22,7 @@ from app.config.setting import settings
 from app.core.agents import ModelProfile
 from app.core.chat.cite import cited_indexes, sanitize_citations
 from app.core.chat.streaming import TICK, iter_with_heartbeat
+from app.core.clients.llm import empty_answer
 from app.core.logger import logger
 
 from ..chat_metric.meter import TurnMeter
@@ -211,6 +212,7 @@ async def run_turn(
 
     Raises:
         TimeoutError: 整轮预算耗尽（检索 / 二判 / 生成任一段）。
+        CustomException: 模型调用失败或流式生成返回空正文（502）。
     """
     meter = options.meter
     observation = options.observation
@@ -291,9 +293,13 @@ async def run_turn(
                     profile=profile,
                 ):
                     yield delta
+                # 模型只吐思考不吐正文时不能伪装成「无证据拒答」：按模型失败处理并记录错误码
+                raw_answer = "".join(parts)
+                if not raw_answer.strip():
+                    raise empty_answer()
                 # 已发出的字节收不回来：越界引用编号与多余空白在落库前统一清洗，
                 # 终稿随 done 帧下发，客户端以它为准覆盖渲染（规范 S14）。
-                answer, invalid = sanitize_citations("".join(parts), len(evidences))
+                answer, invalid = sanitize_citations(raw_answer, len(evidences))
                 meter.invalid_citations = len(invalid)
                 if invalid:
                     logger.warning("模型引用了不存在的证据编号，已摘除：user_id={} invalid={}", meter.user_id, invalid)

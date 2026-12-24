@@ -9,8 +9,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from fastapi import status
 
 from app.core.agents import PURPOSE_KB_ANSWER, build_profile
+from app.core.exceptions import CustomException
 from app.modules.kb.chat import observability as obs_module
 from app.modules.kb.chat.observability import TURN_OBSERVE_TAG, ChatTurnObservation
 from app.modules.kb.chat.schema import (
@@ -300,6 +302,25 @@ async def test_judge_rejection_goes_to_refusal_and_counts_model_call(
     assert fields["model_calls"] == 1, "二判一次模型调用要计入本轮（判后拒答不显示 0）"
     assert fields["generate_ms"] is None
     assert isinstance(fields["judge_ms"], int) and fields["judge_ms"] >= 0
+
+
+@pytest.mark.parametrize("deltas", [(), ("   ", "\n")])
+async def test_streaming_empty_answer_is_model_failure(
+    save_calls: list[dict[str, Any]],
+    deltas: tuple[str, ...],
+) -> None:
+    """流式模型没吐正文（含只吐空白）：按模型失败处理，不伪装成无证据拒答，也不落库。"""
+    steps = _Steps(evidences=[_evidence()], deltas=deltas)
+    with pytest.raises(CustomException) as exc_info:
+        await _run(
+            steps,
+            TurnOptions(meter=_meter(MODE_STREAM), budget_seconds=10.0, streaming=True),
+        )
+
+    assert exc_info.value.status_code == status.HTTP_502_BAD_GATEWAY
+    assert "空内容" in exc_info.value.msg
+    assert "persist" not in steps.calls
+    assert save_calls == []
 
 
 async def test_zero_budget_stops_before_retrieve(

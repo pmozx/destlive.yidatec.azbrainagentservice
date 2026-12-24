@@ -138,6 +138,14 @@ def test_faq_scene_uses_dedicated_model_row() -> None:
     assert faq_model["default_config_json"]["max_tokens"] == 16384
 
 
+def test_deepseek_seed_disables_thinking_for_empty_output_budget() -> None:
+    """DeepSeek 模型种子行关闭思考：默认思考会占满输出预算，导致没有正文。"""
+    models = {row["model_config_key"]: row for row in _rows(MODEL_SEED)}
+    for key in ("deepseek-v4-flash", "faq-extract"):
+        config = models[key]["default_config_json"]
+        assert config["extra_body"] == {"thinking": {"type": "disabled"}}, key
+
+
 def test_dec_answer_seed_rows_are_consistent() -> None:
     """dec-answer 的模板与场景种子字段完整、启用且非默认。"""
     template_rows = [row for row in _rows(TEMPLATE_SEED) if row["name"] == "dec_answer"]
